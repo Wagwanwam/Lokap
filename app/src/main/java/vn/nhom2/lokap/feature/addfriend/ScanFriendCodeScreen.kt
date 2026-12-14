@@ -33,7 +33,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashlightOff
@@ -67,8 +69,12 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -84,12 +90,17 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.WidthClass
 import vn.nhom2.lokap.core.designsystem.component.PinkButton
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.domain.model.FriendCode
 import vn.nhom2.lokap.feature.camera.CameraPermissionState
 
-private val FrameSize = 260.dp
+/** Cạnh khung quét (dp) theo cạnh ngắn của vùng trống: 62%, kẹp 200–[maxDp] (Compact 260dp như cũ, màn rộng 320dp). */
+internal fun scanFrameSizeDp(minSideDp: Float, maxDp: Float = 320f): Float =
+    (minSideDp * 0.62f).coerceIn(200f, maxDp)
+
 private val Scrim = Color.Black.copy(alpha = 0.6f)
 private val Glass = Color.Black.copy(alpha = 0.45f)
 
@@ -208,12 +219,34 @@ fun ScanFriendCodeScreen(
 ) {
     var torchOn by rememberSaveable { mutableStateOf(false) }
     var hasTorch by remember { mutableStateOf(false) }
+    // Chiều cao thanh trên: inset hệ thống + nút 48dp + đệm 2 × 8dp
+    val topBarSpace = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() + 64.dp
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
+        // Màn thấp (điện thoại ngang): khung dời xuống dưới thanh trên, nhãn sang phải, "Mã của tôi" sang trái
+        val short = maxHeight < 480.dp && maxWidth > maxHeight
+        val frameRoom = if (short) maxHeight - topBarSpace else maxHeight
+        val frameMax = if (LokapTheme.windowClass.width == WidthClass.COMPACT) 260f else 320f
+        val frame = scanFrameSizeDp(min(maxWidth, frameRoom).value, frameMax).dp
+        val frameShiftY = if (short) topBarSpace / 2 else 0.dp
+        val labelModifier = if (short) {
+            Modifier
+                .align(Alignment.CenterEnd)
+                .offset(y = frameShiftY)
+                .width(((maxWidth - frame) / 2).coerceAtLeast(0.dp))
+                .padding(horizontal = LokapTheme.spacing.lg)
+                .wrapContentWidth()
+        } else {
+            Modifier
+                .align(Alignment.Center)
+                .offset(y = frame / 2 + 48.dp)
+                .padding(horizontal = LokapTheme.spacing.lg)
+        }
+
         if (permission == CameraPermissionState.GRANTED) {
             QrCameraPreview(
                 torchOn = torchOn,
@@ -222,15 +255,17 @@ fun ScanFriendCodeScreen(
                 onRawCode = onRawCode,
                 modifier = Modifier.fillMaxSize()
             )
-            ScanOverlay(modifier = Modifier.fillMaxSize())
+            ScanOverlay(
+                frame = frame,
+                offsetY = frameShiftY,
+                modifier = Modifier.fillMaxSize()
+            )
 
             AnimatedVisibility(
                 visible = showInvalid,
                 enter = fadeIn(),
                 exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .offset(y = FrameSize / 2 + 48.dp)
+                modifier = labelModifier
             ) {
                 GlassLabel(
                     icon = Icons.Filled.ErrorOutline,
@@ -241,9 +276,7 @@ fun ScanFriendCodeScreen(
             if (!showInvalid) {
                 GlassLabel(
                     text = "Đưa mã QR vào khung",
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .offset(y = FrameSize / 2 + 48.dp)
+                    modifier = labelModifier
                 )
             }
         } else {
@@ -258,7 +291,7 @@ fun ScanFriendCodeScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = LokapTheme.spacing.lg, vertical = LokapTheme.spacing.sm),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -269,6 +302,8 @@ fun ScanFriendCodeScreen(
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             if (hasTorch && permission == CameraPermissionState.GRANTED) {
@@ -285,9 +320,12 @@ fun ScanFriendCodeScreen(
 
         Row(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = LokapTheme.spacing.xxl)
+                .align(if (short) Alignment.BottomStart else Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .padding(
+                    start = if (short) LokapTheme.spacing.lg else 0.dp,
+                    bottom = if (short) LokapTheme.spacing.lg else LokapTheme.spacing.xxl
+                )
                 .clip(CircleShape)
                 .background(Glass)
                 .clickable(role = Role.Button, onClick = onClose)
@@ -305,15 +343,20 @@ fun ScanFriendCodeScreen(
                 text = "Mã của tôi",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White
+                color = Color.White,
+                maxLines = 1
             )
         }
     }
 }
 
-/** Phủ tối quanh khung vuông bo góc, 4 góc hồng và vạch quét chạy lên xuống. */
+/** Phủ tối quanh khung vuông [frame] bo góc, 4 góc hồng và vạch quét chạy lên xuống; tâm khung dời [offsetY]. */
 @Composable
-private fun ScanOverlay(modifier: Modifier = Modifier) {
+private fun ScanOverlay(
+    frame: Dp,
+    modifier: Modifier = Modifier,
+    offsetY: Dp = 0.dp
+) {
     val primary = LokapTheme.colors.primary
     val transition = rememberInfiniteTransition(label = "scanLine")
     val progress by transition.animateFloat(
@@ -326,23 +369,24 @@ private fun ScanOverlay(modifier: Modifier = Modifier) {
     Canvas(
         modifier = modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     ) {
-        val frame = FrameSize.toPx()
-        val radius = 28.dp.toPx()
-        val left = (size.width - frame) / 2
-        val top = (size.height - frame) / 2
-        val right = left + frame
-        val bottom = top + frame
+        val side = frame.toPx()
+        // Bo góc, cạnh góc và lề vạch quét theo tỉ lệ khung (khung 260dp: 28, 44, 20dp)
+        val radius = side * 0.108f
+        val left = (size.width - side) / 2
+        val top = (size.height - side) / 2 + offsetY.toPx()
+        val right = left + side
+        val bottom = top + side
 
         drawRect(Scrim)
         drawRoundRect(
             color = Color.Transparent,
             topLeft = Offset(left, top),
-            size = androidx.compose.ui.geometry.Size(frame, frame),
+            size = androidx.compose.ui.geometry.Size(side, side),
             cornerRadius = CornerRadius(radius),
             blendMode = BlendMode.Clear
         )
 
-        val arm = 44.dp.toPx()
+        val arm = side * 0.17f
         val corners = Path().apply {
             moveTo(left, top + arm); lineTo(left, top + radius)
             quadraticTo(left, top, left + radius, top); lineTo(left + arm, top)
@@ -355,8 +399,8 @@ private fun ScanOverlay(modifier: Modifier = Modifier) {
         }
         drawPath(corners, primary, style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round))
 
-        val lineY = top + frame * progress
-        val inset = 20.dp.toPx()
+        val lineY = top + side * progress
+        val inset = side * 0.077f
         drawLine(
             brush = Brush.horizontalGradient(
                 listOf(Color.Transparent, primary, Color.Transparent),
@@ -413,7 +457,14 @@ private fun GlassLabel(
         if (icon != null) {
             Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(30.dp))
         }
-        Text(text = text, style = MaterialTheme.typography.labelLarge, color = Color.White)
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -425,7 +476,9 @@ private fun CameraPermissionPrompt(
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = modifier.padding(LokapTheme.spacing.xl),
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(LokapTheme.spacing.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(LokapTheme.spacing.lg)
     ) {
@@ -577,6 +630,22 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Preview(name = "Quét mã", showBackground = true)
 @Composable
 private fun ScanFriendCodePreview() {
+    LokapTheme {
+        ScanFriendCodeScreen(
+            permission = CameraPermissionState.GRANTED,
+            isScanning = true,
+            showInvalid = false,
+            onRawCode = {},
+            onRequestPermission = {},
+            onOpenSettings = {},
+            onClose = {}
+        )
+    }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun ScanFriendCodeAdaptivePreview() {
     LokapTheme {
         ScanFriendCodeScreen(
             permission = CameraPermissionState.GRANTED,

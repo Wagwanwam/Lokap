@@ -9,6 +9,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import vn.nhom2.lokap.core.image.ImageProcessor
@@ -67,6 +68,53 @@ class CameraFilterTest {
         FilterRing.filters.indices.forEach { i ->
             val p = FilterRing.itemOffset(i, radiusPx = 400f)
             assertEquals(i, FilterRing.indexAt(p.x, p.y, activationPx = activation))
+        }
+    }
+
+    // ---------- Vòng theo bề rộng và cung trái ----------
+
+    @Test
+    fun `máy 320dp thì vòng nhỏ lại, hai đầu cung vẫn nằm trong màn`() {
+        val item = 54f
+        val radius = FilterRing.radiusFor(320f, item)
+        assertTrue("r = $radius", radius < 136f)
+        listOf(0, last).forEach { i ->
+            val x = 160f + FilterRing.itemOffset(i, radiusPx = radius).x
+            assertTrue("nút $i: x = $x", x in 0f..320f)
+            // Kể cả khi nút đang trỏ phóng 1.25 lần
+            assertTrue("nút $i chạm mép", x - item * 1.25f / 2f >= 0f && x + item * 1.25f / 2f <= 320f)
+        }
+    }
+
+    @Test
+    fun `máy 448dp giữ vòng 136dp`() {
+        assertEquals(136f, FilterRing.radiusFor(448f, 54f), 0.001f)
+    }
+
+    @Test
+    fun `nút trên vòng 48dp ở máy hẹp, 54dp ở máy thường`() {
+        assertEquals(48f, FilterRing.itemSizeFor(320f), 0f)
+        assertEquals(54f, FilterRing.itemSizeFor(448f), 0f)
+    }
+
+    @Test
+    fun `cung trái - sang trái là giữa cung, lên là nút đầu, xuống là nút cuối, sang phải thì bỏ`() {
+        val left = FilterArc.Left
+        val mid = FilterRing.indexAt(dx = -300f, dy = 0f, activationPx = activation, arc = left)!!
+        assertTrue("giữa cung: $mid", mid == last / 2 || mid == (last + 1) / 2)
+        assertEquals(0, FilterRing.indexAt(dx = 0f, dy = -300f, activationPx = activation, arc = left))
+        assertEquals(last, FilterRing.indexAt(dx = 0f, dy = 300f, activationPx = activation, arc = left))
+        assertNull(FilterRing.indexAt(dx = 300f, dy = 0f, activationPx = activation, arc = left))
+        // Lệch sang phải một chút ở hai đầu vẫn chọn nút đầu / cuối
+        assertEquals(0, FilterRing.indexAt(dx = 100f, dy = -300f, activationPx = activation, arc = left))
+        assertEquals(last, FilterRing.indexAt(dx = 100f, dy = 300f, activationPx = activation, arc = left))
+    }
+
+    @Test
+    fun `cung trái - mỗi nút trên vòng chọn đúng chính nó`() {
+        FilterRing.filters.indices.forEach { i ->
+            val p = FilterRing.itemOffset(i, radiusPx = 400f, arc = FilterArc.Left)
+            assertEquals(i, FilterRing.indexAt(p.x, p.y, activationPx = activation, arc = FilterArc.Left))
         }
     }
 

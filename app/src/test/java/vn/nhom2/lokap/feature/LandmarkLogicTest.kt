@@ -25,6 +25,7 @@ import vn.nhom2.lokap.data.fake.FakeLandmarkRepository
 import vn.nhom2.lokap.data.fake.FakeLocationRepository
 import vn.nhom2.lokap.data.fake.FakePostRepository
 import vn.nhom2.lokap.data.fake.FakePostStore
+import vn.nhom2.lokap.data.fake.FakeSettingsRepository
 import vn.nhom2.lokap.data.fake.FakeSocialRepository
 import vn.nhom2.lokap.data.fake.SampleData
 import vn.nhom2.lokap.data.fake.SampleData2
@@ -258,7 +259,7 @@ class LandmarkLogicTest {
                 return Result.success("moi")
             }
         }
-        val vm = ComposerViewModel(repo, FakeLocationRepository(), FakeLandmarkRepository(listOf(landmark)))
+        val vm = ComposerViewModel(repo, FakeLocationRepository(), FakeLandmarkRepository(listOf(landmark)), FakeSettingsRepository())
         vm.initImagePath("/tmp/anh.jpg")
         vm.initLandmark(landmark.id)
         advanceUntilIdle()
@@ -285,7 +286,7 @@ class LandmarkLogicTest {
 
     @Test
     fun `composer chua tai duoc dia danh thi chua cho gui`() = runTest(dispatcher) {
-        val vm = ComposerViewModel(FakePostRepository(), FakeLocationRepository(), FakeLandmarkRepository())
+        val vm = ComposerViewModel(FakePostRepository(), FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository())
         vm.initImagePath("/tmp/anh.jpg")
         vm.initLandmark("vm_khong_co")
         advanceUntilIdle()

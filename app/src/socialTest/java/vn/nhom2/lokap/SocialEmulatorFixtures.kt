@@ -38,19 +38,20 @@ internal class SocialEmulatorFixture private constructor(
     private val preferencePrefix: String
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val session = EmulatorSession(user)
+    val session: AuthRepository = EmulatorSession(user)
     private val lazyDb = Lazy { db }
     private val testContext = object : ContextWrapper(context) {
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
             context.getSharedPreferences(preferencePrefix + name, mode)
     }
-    private val graph = FirestoreGraph(lazyDb, SessionPrefs(testContext))
+    val graph = FirestoreGraph(lazyDb, SessionPrefs(testContext), session, scope)
     private val unusedPosts = Lazy<PostRepository> { error("This test must not mutate posts") }
-    val content = FirestoreContentRepository(lazyDb, session)
+    private val push = vn.nhom2.lokap.core.notifications.PushTrigger(Lazy { error("Emulator push is disabled") })
+    val content = FirestoreContentRepository(lazyDb, session, push, graph)
     val social = anotherSocialRepository()
 
     /** Separate mutation gate: exercises real transaction races across independent callers. */
-    fun anotherSocialRepository() = FirestoreSocialRepository(lazyDb, session, graph, unusedPosts, scope)
+    fun anotherSocialRepository() = FirestoreSocialRepository(lazyDb, session, graph, unusedPosts, scope, push)
 
     suspend fun close() {
         scope.cancel()

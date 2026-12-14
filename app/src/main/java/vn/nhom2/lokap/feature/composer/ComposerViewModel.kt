@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import vn.nhom2.lokap.data.location.ProvinceCatalog
+import vn.nhom2.lokap.data.location.PublicPlaceSearch
 import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.LocationLevel
 import vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH
@@ -28,6 +30,7 @@ import vn.nhom2.lokap.domain.repository.LandmarkRepository
 import vn.nhom2.lokap.domain.repository.LocationRepository
 import vn.nhom2.lokap.domain.repository.PostDraft
 import vn.nhom2.lokap.domain.repository.PostRepository
+import vn.nhom2.lokap.domain.repository.SettingsRepository
 
 /**
  * Soạn bài: gửi qua PostRepository.createPost (lưu bài "Đang gửi" vào máy rồi upload nền).
@@ -39,7 +42,8 @@ import vn.nhom2.lokap.domain.repository.PostRepository
 class ComposerViewModel @Inject constructor(
     private val posts: PostRepository,
     private val location: LocationRepository,
-    private val landmarks: LandmarkRepository
+    private val landmarks: LandmarkRepository,
+    private val settings: SettingsRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -53,27 +57,60 @@ class ComposerViewModel @Inject constructor(
     /** Toạ độ GPS gốc, không đưa vào UiState (không cần hiện, tránh lộ qua log/preview). */
     private var deviceLocation: DeviceLocation? = null
     private var placeSearchJob: Job? = null
+    private var placeDetailJob: Job? = null
     private var landmarkJob: Job? = null
+    private var locationJob: Job? = null
+    /** Mức vị trí mặc định đã đọc ở lần đầu; thử lại vị trí không hỏi server lần nữa. */
+    private var preferredLevel: LocationLevel? = null
 
     init {
         loadLocation()
     }
 
-    private fun loadLocation() {
-        viewModelScope.launch {
-            val loc = location.currentLocation().getOrNull()
-            val region = loc?.let { location.resolveRegion(it.lat, it.lng).getOrNull() }
-            if (loc == null || region == null) {
-                // Không có vị trí: chỉ đăng được ở mức "Việt Nam" (ảnh địa danh vẫn lấy vị trí của địa danh)
+    /** [userInitiated]: người dùng chạm nhãn vị trí để thử lại → báo lỗi nếu vẫn không lấy được. */
+    private fun loadLocation(userInitiated: Boolean = false) {
+        locationJob?.cancel()
+        locationJob = viewModelScope.launch {
+            // Chờ cài đặt của phiên hiện tại. Nếu không xác nhận được, không lấy GPS hay đính kèm tỉnh.
+            val preferred = preferredLevel ?: (withTimeoutOrNull(SETTINGS_TIMEOUT_MS) {
+                settings.refresh().getOrNull()?.let { settings.settings.value.defaultLocationLevel }
+            } ?: LocationLevel.COUNTRY).also { preferredLevel = it }
+            if (_uiState.value.isLandmarkMode) return@launch
+            if (preferred == LocationLevel.COUNTRY) {
+                // Người dùng chọn "Việt Nam": không lấy GPS, không có gì để thử lại
                 _uiState.update {
                     it.copy(
                         locationStatus = LocationAcquisitionState.UNAVAILABLE,
-                        locationLevel = if (it.isLandmarkMode) LocationLevel.PLACE else LocationLevel.COUNTRY
+                        locationLevel = if (it.isLandmarkMode) LocationLevel.PLACE else LocationLevel.COUNTRY,
+                        canRetryLocation = false
                     )
                 }
                 return@launch
             }
+            val located = location.currentLocation()
+            val loc = located.getOrNull()
+            val resolved = loc?.let { location.resolveRegion(it.lat, it.lng) }
+            val region = resolved?.getOrNull()
+            if (loc == null || region == null) {
+                // Không có vị trí (chưa cấp quyền, tắt GPS): tạm đăng ở mức "Việt Nam", chạm nhãn để thử lại
+                _uiState.update {
+                    it.copy(
+                        locationStatus = LocationAcquisitionState.UNAVAILABLE,
+                        locationLevel = if (it.isLandmarkMode) LocationLevel.PLACE else LocationLevel.COUNTRY,
+                        canRetryLocation = !it.isLandmarkMode
+                    )
+                }
+                if (userInitiated) {
+                    val error = located.exceptionOrNull() ?: resolved?.exceptionOrNull()
+                    sendEffect(ComposerEffect.ShowMessage(error?.message ?: "Không lấy được vị trí"))
+                }
+                return@launch
+            }
+            if (_uiState.value.isLandmarkMode) return@launch
             deviceLocation = loc
+            val level = if (preferred == LocationLevel.WARD && region.wardCode.isNullOrBlank()) {
+                LocationLevel.PROVINCE
+            } else preferred
             _uiState.update { state ->
                 state.copy(
                     locationStatus = LocationAcquisitionState.READY,
@@ -81,17 +118,12 @@ class ComposerViewModel @Inject constructor(
                     currentProvinceName = region.provinceName,
                     currentWardCode = region.wardCode.orEmpty(),
                     currentWardName = region.wardName.orEmpty(),
-                    // Không biết phường (chưa có key VietMap) thì lùi về mức tỉnh
-                    locationLevel = if (state.isLandmarkMode) {
-                        LocationLevel.PLACE
-                    } else if (state.locationLevel == LocationLevel.WARD && region.wardCode == null) {
-                        LocationLevel.PROVINCE
-                    } else {
-                        state.locationLevel
-                    }
+                    locationLevel = level,
+                    canRetryLocation = false,
+                    isPlaceSheetOpen = level == LocationLevel.PLACE
                 )
             }
-            searchPlaces("")
+            if (level == LocationLevel.PLACE) searchPlaces("")
         }
     }
 
@@ -101,14 +133,24 @@ class ComposerViewModel @Inject constructor(
         }
     }
 
+    fun initDirectRecipient(recipient: DirectRecipient) {
+        _uiState.update { state ->
+            if (state.isLandmarkMode || state.directRecipient != null) state
+            else state.copy(directRecipient = recipient, audience = Audience.DIRECT)
+        }
+    }
+
     /**
      * Đưa ảnh lên địa danh [landmarkId] (mở từ màn Địa danh): khoá Công khai, vị trí = điểm của địa danh.
      * Rules chỉ nhận bài gắn địa danh khi là bài public có toạ độ hiển thị trùng toạ độ địa danh.
      */
     fun initLandmark(landmarkId: String?) {
-        if (landmarkId.isNullOrBlank() || _uiState.value.isLandmarkMode) return
+        if (landmarkId.isNullOrBlank() || _uiState.value.isLandmarkMode || _uiState.value.directRecipient != null) return
+        placeSearchJob?.cancel()
+        placeDetailJob?.cancel()
         _uiState.update {
-            it.copy(isLandmarkMode = true, audience = Audience.PUBLIC, locationLevel = LocationLevel.PLACE)
+            it.copy(isLandmarkMode = true, audience = Audience.PUBLIC, locationLevel = LocationLevel.PLACE,
+                isPlaceSheetOpen = false)
         }
         landmarkJob = viewModelScope.launch {
             launch {
@@ -131,6 +173,7 @@ class ComposerViewModel @Inject constructor(
             }
 
             is ComposerAction.OnSelectAudience -> {
+                if (_uiState.value.directRecipient != null) return
                 if (_uiState.value.isLandmarkMode && action.audience != Audience.PUBLIC) {
                     sendEffect(ComposerEffect.ShowMessage("Ảnh ở địa danh luôn công khai"))
                     return
@@ -157,6 +200,8 @@ class ComposerViewModel @Inject constructor(
                     return
                 }
                 if (action.level == LocationLevel.WARD && current.currentWardCode.isBlank()) return
+                placeDetailJob?.cancel()
+                placeSearchJob?.cancel()
                 val openSheet = action.level == LocationLevel.PLACE && current.selectedPlace == null
                 _uiState.update {
                     it.copy(
@@ -164,6 +209,7 @@ class ComposerViewModel @Inject constructor(
                         isPlaceSheetOpen = openSheet
                     )
                 }
+                if (openSheet) searchPlaces(current.placeSearchQuery)
             }
 
             ComposerAction.OnOpenPlaceSheet -> {
@@ -172,11 +218,14 @@ class ComposerViewModel @Inject constructor(
             }
 
             ComposerAction.OnDismissPlaceSheet -> {
+                placeDetailJob?.cancel()
+                placeSearchJob?.cancel()
                 _uiState.update { it.copy(isPlaceSheetOpen = false) }
             }
 
             is ComposerAction.OnPlaceSearchQueryChange -> {
-                _uiState.update { it.copy(placeSearchQuery = action.query) }
+                placeDetailJob?.cancel()
+                _uiState.update { it.copy(placeSearchQuery = action.query, filteredPlaces = emptyList()) }
                 searchPlaces(action.query, debounce = true)
             }
 
@@ -184,6 +233,15 @@ class ComposerViewModel @Inject constructor(
 
             is ComposerAction.OnSelectPublishDelay -> {
                 _uiState.update { it.copy(publishDelay = action.delay) }
+            }
+
+            ComposerAction.OnRetryLocation -> {
+                val current = _uiState.value
+                if (!current.canRetryLocation || current.isLandmarkMode || current.isSubmitting) return
+                _uiState.update {
+                    it.copy(locationStatus = LocationAcquisitionState.FETCHING, canRetryLocation = false)
+                }
+                loadLocation(userInitiated = true)
             }
 
             ComposerAction.OnCancelClick -> {
@@ -207,30 +265,45 @@ class ComposerViewModel @Inject constructor(
         }
     }
 
-    /** Tìm địa điểm quanh vị trí hiện tại (VietMap); gõ liên tục thì chỉ gọi sau khi ngừng 300 ms. */
+    /**
+     * Tìm địa điểm quanh vị trí hiện tại (VietMap); gõ liên tục thì chỉ gọi sau khi ngừng 300 ms.
+     * Chỉ lấy địa điểm công khai (POI), bỏ địa chỉ số nhà: toạ độ địa điểm sẽ hiện công khai trên bài.
+     */
     private fun searchPlaces(query: String, debounce: Boolean = false) {
         placeSearchJob?.cancel()
         placeSearchJob = viewModelScope.launch {
             if (debounce) delay(300)
-            location.searchPlaces(query, deviceLocation).onSuccess { places ->
+            val result = (location as? PublicPlaceSearch)?.searchPublicPlaces(query, deviceLocation)
+                ?: location.searchPlaces(query, deviceLocation)
+            result.onSuccess { places ->
                 _uiState.update { if (it.placeSearchQuery == query) it.copy(filteredPlaces = places) else it }
             }
         }
     }
 
-    /** Kết quả tìm kiếm chưa có toạ độ: hỏi VietMap Place rồi mới chọn. */
+    /**
+     * Kết quả tìm kiếm chưa có toạ độ: hỏi VietMap Place rồi mới chọn.
+     * Tỉnh/phường của bài lấy theo toạ độ ĐỊA ĐIỂM (không theo GPS, tránh lộ phường người chụp đang đứng).
+     * Không xác định được thì không chọn, không rơi về phường của GPS.
+     */
     private fun selectPlace(place: Place) {
-        viewModelScope.launch {
-            location.placeDetail(place).fold(
-                onSuccess = { detailed ->
-                    _uiState.update {
-                        it.copy(selectedPlace = detailed, locationLevel = LocationLevel.PLACE, isPlaceSheetOpen = false)
-                    }
-                },
-                onFailure = { error ->
-                    sendEffect(ComposerEffect.ShowMessage(error.message ?: "Không chọn được địa điểm này"))
-                }
-            )
+        placeDetailJob?.cancel()
+        placeDetailJob = viewModelScope.launch {
+            val detailed = location.placeDetail(place).getOrElse { error ->
+                sendEffect(ComposerEffect.ShowMessage(error.message ?: "Không chọn được địa điểm này"))
+                return@launch
+            }
+            val region = location.resolveRegion(detailed.lat, detailed.lng).getOrNull()
+                ?.takeIf { it.provinceCode.isNotBlank() }
+            if (region == null) {
+                sendEffect(ComposerEffect.ShowMessage("Không xác định được tỉnh của địa điểm này"))
+                return@launch
+            }
+            _uiState.update {
+                // Người dùng có thể đã đổi sang Toàn quốc trong lúc chờ phản hồi.
+                if (it.locationLevel != LocationLevel.PLACE || it.isLandmarkMode || it.isSubmitting) it
+                else it.copy(selectedPlace = detailed, selectedPlaceRegion = region, isPlaceSheetOpen = false)
+            }
         }
     }
 
@@ -243,12 +316,13 @@ class ComposerViewModel @Inject constructor(
             imagePath = state.imagePath,
             caption = state.caption.trim().ifEmpty { null },
             audience = state.audience,
+            recipientId = state.directRecipient?.id,
             location = buildPostLocation(state),
             placeId = state.selectedPlace?.id?.takeIf { state.locationLevel == LocationLevel.PLACE && !state.isLandmarkMode },
             // Hẹn giờ chỉ có nghĩa với bài public
             publishDelay = if (state.audience == Audience.PUBLIC) state.publishDelay else PublishDelay.NOW,
             // Chọn "Việt Nam" thì không lưu cả toạ độ gốc
-            exactLocation = deviceLocation.takeIf { state.locationLevel != LocationLevel.COUNTRY }
+            exactLocation = deviceLocation.takeIf { !state.isLandmarkMode && state.locationLevel != LocationLevel.COUNTRY }
         )
 
         viewModelScope.launch {
@@ -281,12 +355,14 @@ class ComposerViewModel @Inject constructor(
         return when (state.locationLevel) {
             LocationLevel.PLACE -> {
                 val place = state.selectedPlace
+                // Tỉnh/phường của địa điểm (canSend đã bắt buộc có), không phải nơi người chụp đang đứng
+                val region = state.selectedPlaceRegion
                 PostLocation(
                     level = LocationLevel.PLACE,
-                    provinceCode = state.currentProvinceCode,
-                    provinceName = state.currentProvinceName,
-                    wardCode = state.currentWardCode.ifBlank { null },
-                    wardName = state.currentWardName.ifBlank { null },
+                    provinceCode = region?.provinceCode,
+                    provinceName = region?.provinceName,
+                    wardCode = region?.wardCode?.ifBlank { null },
+                    wardName = region?.wardName?.ifBlank { null },
                     placeName = place?.name,
                     landmarkId = null,
                     // Địa điểm công khai (quán, công viên…): toạ độ của địa điểm, không phải của người chụp
@@ -351,6 +427,7 @@ class ComposerViewModel @Inject constructor(
     }
 
     private companion object {
+        const val SETTINGS_TIMEOUT_MS = 3_000L
         const val WARD_GRID = 0.02
     }
 }

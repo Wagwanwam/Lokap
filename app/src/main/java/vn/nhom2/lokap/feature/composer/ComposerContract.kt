@@ -2,6 +2,7 @@ package vn.nhom2.lokap.feature.composer
 
 import androidx.compose.runtime.Immutable
 import vn.nhom2.lokap.domain.model.*
+import vn.nhom2.lokap.domain.repository.ResolvedRegion
 enum class LocationAcquisitionState {
     READY,
     FETCHING,
@@ -29,10 +30,14 @@ enum class PhotoWatermarkStamp(val labelVi: String) {
 }
 
 @Immutable
+data class DirectRecipient(val id: String, val name: String)
+
+@Immutable
 data class ComposerUiState(
     val imagePath: String = "",
     val caption: String = "",
     val audience: Audience = Audience.FRIENDS,
+    val directRecipient: DirectRecipient? = null,
     val locationLevel: LocationLevel = LocationLevel.PROVINCE,
     val locationStatus: LocationAcquisitionState = LocationAcquisitionState.READY,
     val currentProvinceCode: String = "",
@@ -40,6 +45,10 @@ data class ComposerUiState(
     val currentWardCode: String = "",
     val currentWardName: String = "",
     val selectedPlace: Place? = null,
+    /** Tỉnh/phường của ĐỊA ĐIỂM đã chọn (theo toạ độ địa điểm, không theo GPS); null thì chưa gửi được mức Địa điểm. */
+    val selectedPlaceRegion: ResolvedRegion? = null,
+    /** Không lấy được vị trí vì quyền/GPS (không phải do chọn "Việt Nam"): chạm nhãn vị trí để thử lại. */
+    val canRetryLocation: Boolean = false,
     val isPlaceSheetOpen: Boolean = false,
     val placeSearchQuery: String = "",
     val filteredPlaces: List<Place> = emptyList(),
@@ -55,10 +64,14 @@ data class ComposerUiState(
 ) {
     val canSend: Boolean
         get() = !isSubmitting && when {
+            directRecipient != null && (directRecipient.id.isBlank() || directRecipient.name.isBlank() ||
+                audience != Audience.DIRECT || isLandmarkMode) -> false
+            audience == Audience.DIRECT && directRecipient == null -> false
             // Vị trí lấy từ địa danh nên không cần chờ GPS
             isLandmarkMode -> landmark != null
             else -> locationStatus != LocationAcquisitionState.FETCHING &&
-                (locationLevel != LocationLevel.PLACE || selectedPlace?.lat?.isNaN() == false)
+                (locationLevel != LocationLevel.PLACE ||
+                    (selectedPlace?.lat?.isNaN() == false && selectedPlaceRegion != null))
         }
 
     /** Tên vị trí sẽ gắn vào bài, đúng mức đang chọn (mặc định: tỉnh). */
@@ -86,6 +99,8 @@ sealed interface ComposerAction {
     data class OnPlaceSearchQueryChange(val query: String) : ComposerAction
     data class OnSelectPlace(val place: Place) : ComposerAction
     data class OnSelectPublishDelay(val delay: PublishDelay) : ComposerAction
+    /** Vừa cấp quyền vị trí (hoặc bật lại GPS): lấy vị trí lần nữa. */
+    data object OnRetryLocation : ComposerAction
     data object OnCancelClick : ComposerAction
     data object OnDismissDiscardDialog : ComposerAction
     data object OnConfirmDiscard : ComposerAction

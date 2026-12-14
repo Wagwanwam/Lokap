@@ -1,5 +1,10 @@
 package vn.nhom2.lokap.feature.settings
 
+import kotlinx.coroutines.launch
+import androidx.compose.material3.CircularProgressIndicator
+import vn.nhom2.lokap.feature.auth.rememberGoogleSignInLauncher
+import vn.nhom2.lokap.feature.auth.GoogleSignInResult
+import vn.nhom2.lokap.domain.repository.ReauthMethod
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -28,7 +33,6 @@ import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Circle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DataSaverOn
@@ -64,8 +68,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +95,10 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import vn.nhom2.lokap.core.designsystem.adaptive.ListMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.ThemeMode
@@ -119,6 +129,7 @@ fun SettingsRoute(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val appVersionLabel = remember(context) { resolveAppVersion(context) }
+    val googleSignIn = rememberGoogleSignInLauncher()
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -165,6 +176,7 @@ fun SettingsRoute(
                 SettingsEffect.NavigateToLogin -> onNavigateToLogin()
                 SettingsEffect.RequestNotificationPermissionOrOpenSettings -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        vn.nhom2.lokap.core.permissions.NotificationPermission.markRequested(context)
                         permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else {
                         openAppNotificationSettings(context)
@@ -180,6 +192,15 @@ fun SettingsRoute(
                     context.startActivity(intent)
                 }
                 is SettingsEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
+                SettingsEffect.LaunchGoogleReauth -> launch {
+                    // Màn bị huỷ giữa chừng vẫn báo Cancelled để hộp thoại hết trạng thái "Đang xoá"
+                    var result: GoogleSignInResult = GoogleSignInResult.Cancelled
+                    try {
+                        result = googleSignIn.launch()
+                    } finally {
+                        viewModel.onAction(SettingsAction.DeleteGoogleReauthFinished(result))
+                    }
+                }
             }
         }
     }
@@ -206,7 +227,8 @@ fun SettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding(),
+            // Thanh hệ thống + tai thỏ (máy ngang); ô nhập nằm trong hộp thoại/sheet riêng
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
         containerColor = colors.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
@@ -229,7 +251,9 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 20.sp
                     ),
-                    color = colors.textPrimary
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -237,7 +261,8 @@ fun SettingsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .centeredMaxWidth(ListMaxWidth),
             contentPadding = PaddingValues(
                 start = spacing.md,
                 end = spacing.md,
@@ -263,8 +288,7 @@ fun SettingsScreen(
                         AvatarRing(
                             avatarUrl = user.avatarUrl,
                             displayName = user.displayName,
-                            size = 46.dp,
-                            isOnline = uiState.isOnlineStatusVisible
+                            size = 46.dp
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -289,6 +313,7 @@ fun SettingsScreen(
                             shape = CircleShape,
                             color = colors.primary.copy(alpha = 0.12f),
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .clickable { onAction(SettingsAction.OpenEditProfileSheet) }
                         ) {
@@ -301,7 +326,7 @@ fun SettingsScreen(
                                     imageVector = Icons.Rounded.Edit,
                                     contentDescription = null,
                                     tint = colors.primary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
                                 Text(
                                     text = "Sửa",
@@ -404,23 +429,8 @@ fun SettingsScreen(
                         onClick = { onAction(SettingsAction.OpenLocationLevelDialog) }
                     )
 
-                    SettingsItemRow(
-                        icon = Icons.Rounded.Circle,
-                        iconTint = Color(0xFF10B981),
-                        title = "Hiện Online",
-                        trailingContent = {
-                            Switch(
-                                checked = uiState.isOnlineStatusVisible,
-                                onCheckedChange = { onAction(SettingsAction.ToggleOnlineStatus(it)) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = colors.primary,
-                                    uncheckedThumbColor = colors.textSecondary,
-                                    uncheckedTrackColor = colors.surfaceHigh
-                                )
-                            )
-                        }
-                    )
+                    // "Hiện Online" đã ẩn: app chưa có trạng thái online ở đâu nên công tắc không có tác dụng
+                    // (giữ trường showOnline trong dữ liệu để không vỡ rules/test)
 
                     SettingsItemRow(
                         icon = Icons.Rounded.Block,
@@ -571,6 +581,8 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = spacing.lg, vertical = spacing.md)
             ) {
                 Text(
@@ -778,7 +790,12 @@ fun SettingsScreen(
                         color = colors.textSecondary
                     )
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         uiState.blockedUsers.forEach { user ->
                             BlockedUserItemRow(
                                 user = user,
@@ -797,7 +814,7 @@ fun SettingsScreen(
     }
 
     if (uiState.showRecoveryPhoneDialog) {
-        var phoneInput by remember { mutableStateOf(uiState.recoveryPhone ?: "") }
+        var phoneInput by rememberSaveable { mutableStateOf(uiState.recoveryPhone ?: "") }
         val phoneError = SettingsValidators.validateRecoveryPhone(phoneInput)
         AlertDialog(
             onDismissRequest = { onAction(SettingsAction.DismissRecoveryPhoneDialog) },
@@ -852,7 +869,7 @@ fun SettingsScreen(
     }
 
     if (uiState.showLinkedEmailsDialog) {
-        var newEmailInput by remember { mutableStateOf("") }
+        var newEmailInput by rememberSaveable { mutableStateOf("") }
         val emailError = SettingsValidators.validateLinkedEmail(newEmailInput)
         AlertDialog(
             onDismissRequest = { onAction(SettingsAction.DismissLinkedEmailsDialog) },
@@ -938,9 +955,10 @@ fun SettingsScreen(
     }
 
     if (uiState.showChangePasswordDialog) {
-        var oldPassword by remember { mutableStateOf("") }
-        var newPassword by remember { mutableStateOf("") }
-        var confirmPassword by remember { mutableStateOf("") }
+        // Giữ nội dung đã gõ khi xoay màn
+        var oldPassword by rememberSaveable { mutableStateOf("") }
+        var newPassword by rememberSaveable { mutableStateOf("") }
+        var confirmPassword by rememberSaveable { mutableStateOf("") }
         // Cùng luật với Đăng ký (AuthValidators): ≥ 8 ký tự, có cả chữ và số
         val canSave = !uiState.isChangingPassword && oldPassword.isNotBlank() && AuthValidators.validatePassword(newPassword) == null && newPassword == confirmPassword
 
@@ -955,7 +973,10 @@ fun SettingsScreen(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(
                         value = oldPassword,
                         onValueChange = { oldPassword = it },
@@ -1023,7 +1044,12 @@ fun SettingsScreen(
         DeleteAccountConfirmDialog(
             confirmInput = uiState.deleteConfirmTextInput,
             isConfirmEnabled = uiState.isDeleteConfirmEnabled,
+            reauthMethod = uiState.deleteReauthMethod,
+            password = uiState.deletePasswordInput,
+            isDeleting = uiState.isDeletingAccount,
+            error = uiState.deleteAccountError,
             onInputChange = { onAction(SettingsAction.ChangeDeleteConfirmText(it)) },
+            onPasswordChange = { onAction(SettingsAction.ChangeDeletePassword(it)) },
             onDismiss = { onAction(SettingsAction.DismissDeleteAccountDialog) },
             onConfirm = { onAction(SettingsAction.ConfirmDeleteAccount) }
         )
@@ -1079,6 +1105,10 @@ private fun SettingsItemRow(
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
+    val largeFont = isLargeFont()
+    // Chữ lớn hoặc máy hẹp: giá trị xuống dưới tên mục để tên không bị cắt còn "Giao…"
+    val stackTrailing = trailingContent == null && !trailingText.isNullOrBlank() &&
+        (largeFont || LokapTheme.windowClass.isNarrow)
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1106,9 +1136,18 @@ private fun SettingsItemRow(
                         fontSize = 16.sp
                     ),
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = if (largeFont) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (stackTrailing) {
+                    Text(
+                        text = trailingText.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.5.sp),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (trailingContent != null) {
@@ -1118,11 +1157,14 @@ private fun SettingsItemRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (!trailingText.isNullOrBlank()) {
+                    if (!stackTrailing && !trailingText.isNullOrBlank()) {
                         Text(
                             text = trailingText,
                             style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.5.sp),
-                            color = colors.textSecondary
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                     if (onClick != null) {
@@ -1130,7 +1172,7 @@ private fun SettingsItemRow(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
                             tint = colors.textTertiary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
@@ -1212,18 +1254,29 @@ private fun BlockedUserItemRow(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.5.sp
                 ),
-                color = colors.textPrimary
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = "@${user.username}",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
-                color = colors.textSecondary
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        GhostButton(
-            text = "Bỏ chặn",
-            onClick = onUnblock
-        )
+        IconButton(
+            onClick = onUnblock,
+            modifier = Modifier.size(48.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Block,
+                contentDescription = "Bỏ chặn",
+                tint = colors.primary,
+                modifier = Modifier.size(24.dp)
+            )
+        }
     }
 }
 
@@ -1265,15 +1318,28 @@ private fun LogoutConfirmDialog(
 private fun DeleteAccountConfirmDialog(
     confirmInput: String,
     isConfirmEnabled: Boolean,
+    reauthMethod: ReauthMethod,
+    password: String,
+    isDeleting: Boolean,
+    error: String?,
     onInputChange: (String) -> Unit,
+    onPasswordChange: (String) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.error,
+        unfocusedBorderColor = colors.outline,
+        cursorColor = colors.error,
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary
+    )
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        // Đang xoá thì không đóng được: chờ kết quả (lỗi hiện tại đây, xong thì về màn Đăng nhập)
+        onDismissRequest = { if (!isDeleting) onDismiss() },
         containerColor = colors.surface,
         titleContentColor = colors.textPrimary,
         textContentColor = colors.textSecondary,
@@ -1285,7 +1351,7 @@ private fun DeleteAccountConfirmDialog(
             )
         },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     text = "Xoá vĩnh viễn, không khôi phục được.",
                     style = MaterialTheme.typography.bodySmall,
@@ -1305,24 +1371,49 @@ private fun DeleteAccountConfirmDialog(
                 OutlinedTextField(
                     value = confirmInput,
                     onValueChange = onInputChange,
+                    enabled = !isDeleting,
                     singleLine = true,
                     placeholder = {
                         Text(text = "XOÁ", color = colors.textTertiary)
                     },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.error,
-                        unfocusedBorderColor = colors.outline,
-                        cursorColor = colors.error,
-                        focusedTextColor = colors.textPrimary,
-                        unfocusedTextColor = colors.textPrimary
-                    ),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Spacer(modifier = Modifier.height(spacing.md))
+
+                when (reauthMethod) {
+                    ReauthMethod.PASSWORD -> OutlinedTextField(
+                        value = password,
+                        onValueChange = onPasswordChange,
+                        enabled = !isDeleting,
+                        singleLine = true,
+                        label = { Text("Mật khẩu") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    ReauthMethod.GOOGLE -> Text(
+                        text = "Bấm Xoá rồi chọn lại tài khoản Google của bạn",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+
+                if (error != null) {
+                    Spacer(modifier = Modifier.height(spacing.xs))
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error
+                    )
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = "Huỷ", color = colors.textSecondary)
+            TextButton(onClick = onDismiss, enabled = !isDeleting) {
+                Text(text = "Huỷ", color = if (isDeleting) colors.textTertiary else colors.textSecondary)
             }
         },
         confirmButton = {
@@ -1330,9 +1421,17 @@ private fun DeleteAccountConfirmDialog(
                 onClick = onConfirm,
                 enabled = isConfirmEnabled
             ) {
+                if (isDeleting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.error
+                    )
+                    Spacer(modifier = Modifier.width(spacing.xs))
+                }
                 Text(
-                    text = "Xoá vĩnh viễn",
-                    color = if (isConfirmEnabled) colors.error else colors.textTertiary,
+                    text = if (isDeleting) "Đang xoá…" else "Xoá vĩnh viễn",
+                    color = if (isConfirmEnabled || isDeleting) colors.error else colors.textTertiary,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -1340,15 +1439,24 @@ private fun DeleteAccountConfirmDialog(
     )
 }
 
-private fun hasPostNotificationsPermission(context: Context): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-    } else {
-        true
+@Preview(name = "Cài đặt", showBackground = true)
+@Composable
+private fun SettingsScreenPreview() {
+    LokapTheme {
+        SettingsScreen(uiState = SettingsUiState(), onAction = {})
     }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun SettingsScreenAdaptivePreview() {
+    LokapTheme {
+        SettingsScreen(uiState = SettingsUiState(), onAction = {})
+    }
+}
+
+private fun hasPostNotificationsPermission(context: Context): Boolean {
+    return vn.nhom2.lokap.core.permissions.NotificationPermission.isGranted(context)
 }
 
 private fun openAppNotificationSettings(context: Context) {

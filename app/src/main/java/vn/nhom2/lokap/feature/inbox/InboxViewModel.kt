@@ -23,15 +23,20 @@ class InboxViewModel @Inject constructor(private val messages: MessagingReposito
         observer?.cancel()
         observer = viewModelScope.launch {
             combine(messages.observeInbox(), social.graph) { result, graph -> result to graph }.collect { (result, graph) ->
+                // Ẩn cuộc trò chuyện với người mình chặn hoặc đã chặn mình (graph giữ cả hai chiều)
+                val visible = result.getOrDefault(emptyList()).filterNot { conv ->
+                    conv.friend.id in graph.excludedUserIds || graph.statusOf(conv.friend.id) == FriendStatus.BLOCKED
+                }
                 _uiState.update { it.copy(isLoading = false, errorMessage = result.exceptionOrNull()?.message,
-                    items = result.getOrDefault(emptyList()).map { conv -> InboxConversationItem(conv, conv.lastMessagePreview.ifBlank { "Bắt đầu cuộc trò chuyện" }) },
-                    friends = graph.usersWith(FriendStatus.FRIENDS), now = Instant.now()) }
+                    items = visible.map { conv -> InboxConversationItem(conv, conv.lastMessagePreview.ifBlank { "Bắt đầu cuộc trò chuyện" }) },
+                    friends = graph.usersWith(FriendStatus.FRIENDS).filter { graph.canMessageUser(it.id) },
+                    now = Instant.now()) }
             }
         }
         refreshFriends()
     }
     private fun refreshFriends() {
-        // Refresh có thể chờ ghi friendCount khi offline. Tin nhắn/cache phải hiện độc lập,
+        // Refresh có thể chờ mạng. Tin nhắn/cache phải hiện độc lập,
         // còn Retry / mở danh sách bạn không được xếp thêm các lần refresh đang chờ.
         if (refreshJob?.isActive == true) return
         refreshJob = viewModelScope.launch {
@@ -42,11 +47,13 @@ class InboxViewModel @Inject constructor(private val messages: MessagingReposito
     }
     fun onAction(action: InboxAction) { when(action) {
         is InboxAction.OpenConversation -> _effects.trySend(InboxEffect.NavigateToChat(action.conversationId))
-        is InboxAction.MarkAsRead -> viewModelScope.launch { messages.markRead(action.conversationId).onFailure { e -> _uiState.update { it.copy(errorMessage = e.message) } } }
+        is InboxAction.MarkAsRead -> viewModelScope.launch { messages.markRead(action.conversationId, action.through).onFailure { e -> _uiState.update { it.copy(errorMessage = e.message) } } }
         InboxAction.OpenNewMessageSheet -> { _uiState.update { it.copy(isNewMessageSheetOpen = true) }; refreshFriends() }
         InboxAction.DismissNewMessageSheet -> _uiState.update { it.copy(isNewMessageSheetOpen = false) }
         is InboxAction.SelectFriendToChat -> viewModelScope.launch {
+            if (!social.graph.value.canMessageUser(action.friend.id)) return@launch
             messages.openConversation(action.friend.id).fold(onSuccess = { id ->
+                if (!social.graph.value.canMessageUser(action.friend.id)) return@launch
                 _uiState.update { it.copy(isNewMessageSheetOpen = false) }; _effects.send(InboxEffect.NavigateToChat(id))
             }, onFailure = { e -> _uiState.update { it.copy(errorMessage = e.message) } })
         }

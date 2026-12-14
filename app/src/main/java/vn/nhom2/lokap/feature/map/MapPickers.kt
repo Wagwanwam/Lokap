@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,7 +52,9 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.asin
 import kotlin.math.cos
@@ -70,13 +73,24 @@ import vn.nhom2.lokap.domain.model.User
 /** Hai nút kéo ở cạnh phải bản đồ. */
 internal enum class MapPicker { AUDIENCE, FRIEND }
 
-/** Một lựa chọn trên vòng: icon (Tất cả, Bạn bè…) hoặc avatar của một người bạn. */
+/** Một lựa chọn trên vòng: icon (Tất cả, Bạn bè…), avatar của một người bạn, hoặc ô "+N" ([moreCount] > 0). */
 @Immutable
 internal data class MapPickerOption(
     val label: String,
     val icon: ImageVector? = null,
-    val user: User? = null
+    val user: User? = null,
+    val moreCount: Int = 0
 )
+
+/**
+ * Vòng chỉ đủ [slots] chỗ mà danh sách dài hơn: ô cuối thành "+N" (thả tay ở đó mở danh sách đầy đủ),
+ * lựa chọn 0 luôn giữ. Đủ chỗ (hoặc chỉ có 1 chỗ) thì trả nguyên danh sách.
+ */
+internal fun ringOptionsWithMore(options: List<MapPickerOption>, slots: Int): List<MapPickerOption> {
+    if (slots >= options.size || slots < 2) return options
+    val hidden = options.size - (slots - 1)
+    return options.take(slots - 1) + MapPickerOption(label = "Xem thêm $hidden", moreCount = hidden)
+}
 
 val MapAudienceFilter.icon: ImageVector
     get() = when (this) {
@@ -88,7 +102,7 @@ val MapAudienceFilter.icon: ImageVector
 /**
  * Hình học vòng chọn của bản đồ. Nút nằm sát cạnh phải nên các lựa chọn xếp trên cung tròn
  * phía bên trái nút (góc 0 = thẳng sang trái, dương = xuống dưới). Cung trong hết chỗ thì sang cung ngoài,
- * nên đủ chỗ cho 20 bạn bè + "Tất cả bạn bè".
+ * nên đủ chỗ cho 20 bạn bè + "Tất cả bạn bè" (máy hẹp chỉ còn N lựa chọn đầu, xem [layout]).
  */
 internal object MapPickerRing {
     val ButtonSize = 52.dp
@@ -108,6 +122,9 @@ internal object MapPickerRing {
     /**
      * Tâm từng lựa chọn so với tâm nút (px; y hướng xuống).
      * [maxUpPx], [maxDownPx]: khoảng trống phía trên / dưới tâm nút để lựa chọn không tràn khỏi phần bản đồ thấy được.
+     * [maxLeftPx]: khoảng trống bên trái tâm nút; không dùng cung có bán kính lớn hơn (cung đầu luôn dùng).
+     * Không đủ chỗ thì xếp lại sát hơn ([tightSpacingPx], [tightGapPx]); vẫn thiếu thì chỉ trả vị trí
+     * cho các lựa chọn đầu (lựa chọn 0 luôn có). Mặc định cho kết quả như cũ.
      */
     fun layout(
         count: Int,
@@ -115,12 +132,31 @@ internal object MapPickerRing {
         ringGapPx: Float,
         spacingPx: Float,
         maxUpPx: Float,
-        maxDownPx: Float
+        maxDownPx: Float,
+        maxLeftPx: Float = Float.MAX_VALUE,
+        tightSpacingPx: Float = spacingPx,
+        tightGapPx: Float = ringGapPx
     ): List<Offset> {
         if (count <= 0) return emptyList()
+        val loose = arcs(count, firstRadiusPx, ringGapPx, spacingPx, maxUpPx, maxDownPx, maxLeftPx)
+        if (loose.size >= count) return loose
+        val tight = arcs(count, firstRadiusPx, tightGapPx, tightSpacingPx, maxUpPx, maxDownPx, maxLeftPx)
+        return if (tight.size > loose.size) tight else loose
+    }
+
+    /** Xếp lần lượt từng cung từ trong ra ngoài, dừng khi đủ [count] hoặc cung kế tiếp vượt [maxLeftPx]. */
+    private fun arcs(
+        count: Int,
+        firstRadiusPx: Float,
+        ringGapPx: Float,
+        spacingPx: Float,
+        maxUpPx: Float,
+        maxDownPx: Float,
+        maxLeftPx: Float
+    ): List<Offset> {
         val out = ArrayList<Offset>(count)
         var radius = firstRadiusPx.toDouble()
-        while (out.size < count) {
+        while (out.size < count && (out.isEmpty() || radius <= maxLeftPx)) {
             val up = maxTiltDeg(maxUpPx, radius)
             val down = maxTiltDeg(maxDownPx, radius)
             val range = up + down
@@ -321,6 +357,7 @@ internal fun BoxScope.MapPickerRingOverlay(
     val itemPx = with(density) { MapPickerRing.ItemSize.toPx() }
     val labelGapPx = with(density) { 12.dp.toPx() }
     val marginPx = with(density) { 12.dp.toPx() }
+    // Máy hẹp: positions có thể ít hơn options, chỉ vẽ N lựa chọn đầu (chạm nhanh vẫn xoay hết danh sách)
     val count = min(options.size, positions.size)
 
     // Mỗi lựa chọn bật ra từ tâm nút, lệch nhau một chút cho cảm giác "nở" ra
@@ -421,6 +458,15 @@ private fun MapRingItem(
                 avatarUrl = user.avatarUrl,
                 displayName = user.displayName,
                 size = MapPickerRing.ItemSize - 8.dp
+            )
+        } else if (option.moreCount > 0) {
+            // Ô "+N": còn N lựa chọn không đủ chỗ trên vòng
+            Text(
+                text = "+${option.moreCount}",
+                color = LokapTheme.colors.primary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
             )
         }
     }

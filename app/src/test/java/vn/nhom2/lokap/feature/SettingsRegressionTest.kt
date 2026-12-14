@@ -1,5 +1,8 @@
 package vn.nhom2.lokap.feature
 
+import vn.nhom2.lokap.feature.auth.GoogleSignInResult
+import vn.nhom2.lokap.domain.repository.AuthStoreException
+import vn.nhom2.lokap.domain.repository.ReauthMethod
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -228,6 +231,80 @@ class SettingsRegressionTest {
         vm.onAction(SettingsAction.ClearCache)
         assertEquals(SettingsEffect.ShowMessage("Không xoá được bộ nhớ đệm ảnh"), vm.effects.first())
         assertFalse(vm.uiState.value.isClearingCache)
+    }
+
+    // ---------- Xoá tài khoản: xác thực lại ngay trong hộp thoại (14/12) ----------
+
+    @Test fun `xoa tai khoan can mat khau dung, sai thi bao loi ngay trong hop thoai`() = runTest(dispatcher) {
+        val auth = DeleteAuth(ReauthMethod.PASSWORD)
+        val vm = settings(auth = auth)
+        vm.onAction(SettingsAction.OpenDeleteAccountDialog)
+        vm.onAction(SettingsAction.ChangeDeleteConfirmText("XOÁ"))
+        assertFalse("chưa nhập mật khẩu", vm.uiState.value.isDeleteConfirmEnabled)
+
+        vm.onAction(SettingsAction.ChangeDeletePassword("sai-mat-khau"))
+        vm.onAction(SettingsAction.ConfirmDeleteAccount)
+        assertEquals(0, auth.deletes)
+        assertTrue(vm.uiState.value.showDeleteAccountDialog)
+        assertFalse(vm.uiState.value.isDeletingAccount)
+        assertEquals("Mật khẩu không đúng", vm.uiState.value.deleteAccountError)
+        assertEquals("ô mật khẩu xoá trắng để nhập lại", "", vm.uiState.value.deletePasswordInput)
+
+        vm.onAction(SettingsAction.ChangeDeletePassword(FakeAuthRepository.FAKE_PASSWORD))
+        assertNull("gõ lại thì ẩn lỗi", vm.uiState.value.deleteAccountError)
+        vm.onAction(SettingsAction.ConfirmDeleteAccount)
+        assertEquals(1, auth.deletes)
+        assertFalse(vm.uiState.value.showDeleteAccountDialog)
+        assertEquals(SettingsEffect.NavigateToLogin, vm.effects.first())
+    }
+
+    @Test fun `tai khoan Google xac thuc lai bang hop chon tai khoan, huy thi khong xoa`() = runTest(dispatcher) {
+        val auth = DeleteAuth(ReauthMethod.GOOGLE)
+        val vm = settings(auth = auth)
+        vm.onAction(SettingsAction.OpenDeleteAccountDialog)
+        assertEquals(ReauthMethod.GOOGLE, vm.uiState.value.deleteReauthMethod)
+        vm.onAction(SettingsAction.ChangeDeleteConfirmText("XOÁ"))
+        assertTrue("Google không cần ô mật khẩu", vm.uiState.value.isDeleteConfirmEnabled)
+
+        vm.onAction(SettingsAction.ConfirmDeleteAccount)
+        assertEquals(SettingsEffect.LaunchGoogleReauth, vm.effects.first())
+        assertTrue(vm.uiState.value.isDeletingAccount)
+        vm.onAction(SettingsAction.DismissDeleteAccountDialog)
+        assertTrue("đang xoá thì không đóng hộp thoại", vm.uiState.value.showDeleteAccountDialog)
+
+        vm.onAction(SettingsAction.DeleteGoogleReauthFinished(GoogleSignInResult.Cancelled))
+        assertFalse(vm.uiState.value.isDeletingAccount)
+        assertEquals(0, auth.deletes)
+
+        vm.onAction(SettingsAction.ConfirmDeleteAccount)
+        assertEquals(SettingsEffect.LaunchGoogleReauth, vm.effects.first())
+        vm.onAction(SettingsAction.DeleteGoogleReauthFinished(GoogleSignInResult.Success("id-token")))
+        assertEquals(1, auth.deletes)
+        assertEquals(SettingsEffect.NavigateToLogin, vm.effects.first())
+    }
+
+    @Test fun `xoa loi sau khi xac thuc thi giu hop thoai va bao loi`() = runTest(dispatcher) {
+        val auth = DeleteAuth(ReauthMethod.PASSWORD, deleteResult = Result.failure(AuthStoreException.NetworkError()))
+        val vm = settings(auth = auth)
+        vm.onAction(SettingsAction.OpenDeleteAccountDialog)
+        vm.onAction(SettingsAction.ChangeDeleteConfirmText("XOÁ"))
+        vm.onAction(SettingsAction.ChangeDeletePassword(FakeAuthRepository.FAKE_PASSWORD))
+        vm.onAction(SettingsAction.ConfirmDeleteAccount)
+        assertTrue(vm.uiState.value.showDeleteAccountDialog)
+        assertEquals(AuthStoreException.NetworkError().message, vm.uiState.value.deleteAccountError)
+    }
+
+    private class DeleteAuth(
+        private val method: ReauthMethod,
+        private val deleteResult: Result<Unit> = Result.success(Unit),
+        private val base: FakeAuthRepository = FakeAuthRepository()
+    ) : AuthRepository by base {
+        var deletes = 0
+        override fun reauthMethod() = method
+        override suspend fun deleteAccount(): Result<Unit> {
+            deletes++
+            return deleteResult
+        }
     }
 
     private class PasswordAuth : AuthRepository by FakeAuthRepository() {

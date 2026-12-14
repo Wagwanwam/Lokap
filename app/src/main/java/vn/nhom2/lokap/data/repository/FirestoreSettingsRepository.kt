@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.data.repository
 
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import javax.inject.Inject
@@ -9,7 +10,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
@@ -23,7 +26,7 @@ import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.AuthSession
 import vn.nhom2.lokap.domain.repository.SettingsRepository
 
-/** Mức vị trí mặc định + công tắc thông báo ở `users/{uid}/private/profile` (chỉ chủ đọc/ghi). */
+/** Mức vị trí, trạng thái trực tuyến và thông báo ở `users/{uid}/private/profile`. */
 @Singleton
 class FirestoreSettingsRepository @Inject constructor(
     private val dbLazy: dagger.Lazy<FirebaseFirestore>,
@@ -41,44 +44,47 @@ class FirestoreSettingsRepository @Inject constructor(
             auth.session
                 .map { (it as? AuthSession.SignedIn)?.user?.id }
                 .distinctUntilChanged()
-                .collect { uid -> if (uid == null) _settings.value = AppSettingsData() else refresh() }
+                .collectLatest { uid ->
+                    _settings.value = AppSettingsData()
+                    if (uid == null) return@collectLatest
+                    // Giữ cài đặt đã biết trong lúc kết nối lại, bỏ listener khi đổi tài khoản.
+                    privateProfile(uid).watch()
+                        .retryListen<DocumentSnapshot?>(fallback = null)
+                        .filterNotNull()
+                        .collect { doc ->
+                            if (auth.currentUser.value?.id == uid) _settings.value = doc.toSettings()
+                        }
+                }
         }
     }
 
     override suspend fun refresh(): Result<Unit> = appCall {
-        val doc = privateProfile().get().await()
-        _settings.value = AppSettingsData(
-            defaultLocationLevel = doc.getString(Fs.DEFAULT_LEVEL)
-                ?.let { runCatching { LocationLevel.valueOf(it.uppercase()) }.getOrNull() }
-                ?: LocationLevel.PROVINCE,
-            notifyNewPhotos = doc.getBoolean(Fs.NOTIFY_NEW_PHOTOS) ?: true,
-            notifyReactions = doc.getBoolean(Fs.NOTIFY_REACTIONS) ?: true,
-            notifyMessages = doc.getBoolean(Fs.NOTIFY_MESSAGES) ?: true,
-            notifyFriendRequests = doc.getBoolean(Fs.NOTIFY_FRIEND_REQUESTS) ?: true
-        )
+        val uid = requireMe()
+        val updated = privateProfile(uid).get().await().toSettings()
+        if (requireMe() != uid) throw AppException("Phiên đăng nhập đã thay đổi", AppException.Reason.NOT_SIGNED_IN)
+        _settings.value = updated
     }
 
-    override suspend fun update(transform: (AppSettingsData) -> AppSettingsData): Result<Unit> {
+    override suspend fun update(transform: (AppSettingsData) -> AppSettingsData): Result<Unit> = appCall {
+        val uid = requireMe()
         val before = _settings.value
         val after = transform(before)
-        if (after == before) return Result.success(Unit)
-        _settings.value = after
-        return appCall {
-            privateProfile().set(
-                mapOf(
-                    Fs.DEFAULT_LEVEL to after.defaultLocationLevel.name,
-                    Fs.NOTIFY_NEW_PHOTOS to after.notifyNewPhotos,
-                    Fs.NOTIFY_REACTIONS to after.notifyReactions,
-                    Fs.NOTIFY_MESSAGES to after.notifyMessages,
-                    Fs.NOTIFY_FRIEND_REQUESTS to after.notifyFriendRequests
-                ),
-                SetOptions.merge()
-            ).await()
-            Unit
-        }.onFailure { _settings.value = before }
+        val changes = after.changesFrom(before)
+        if (changes.isEmpty()) return@appCall
+        // Chỉ ghi phần thay đổi. Snapshot listener cũng nhận cập nhật cục bộ và rollback của SDK.
+        _settings.compareAndSet(before, after)
+        try {
+            privateProfile(uid).set(changes, SetOptions.merge()).await()
+        } catch (e: Exception) {
+            if (e !is CancellationException && auth.currentUser.value?.id == uid) {
+                _settings.compareAndSet(after, before)
+            }
+            throw e
+        }
+        Unit
     }
 
-    private fun privateProfile() = db.collection(Fs.USERS).document(requireMe())
+    private fun privateProfile(uid: String) = db.collection(Fs.USERS).document(uid)
         .collection(Fs.PRIVATE).document(Fs.PROFILE)
 
     private fun requireMe(): String = auth.currentUser.value?.id
@@ -91,4 +97,24 @@ class FirestoreSettingsRepository @Inject constructor(
     } catch (e: Exception) {
         Result.failure(e.toAppException())
     }
+}
+
+private fun DocumentSnapshot.toSettings() = AppSettingsData(
+    defaultLocationLevel = (get(Fs.DEFAULT_LEVEL) as? String)
+        ?.let { level -> LocationLevel.entries.firstOrNull { it.name.equals(level, ignoreCase = true) } }
+        ?: LocationLevel.PROVINCE,
+    showOnline = get(Fs.SHOW_ONLINE) as? Boolean ?: true,
+    notifyNewPhotos = get(Fs.NOTIFY_NEW_PHOTOS) as? Boolean ?: true,
+    notifyReactions = get(Fs.NOTIFY_REACTIONS) as? Boolean ?: true,
+    notifyMessages = get(Fs.NOTIFY_MESSAGES) as? Boolean ?: true,
+    notifyFriendRequests = get(Fs.NOTIFY_FRIEND_REQUESTS) as? Boolean ?: true
+)
+
+internal fun AppSettingsData.changesFrom(before: AppSettingsData): Map<String, Any> = buildMap {
+    if (defaultLocationLevel != before.defaultLocationLevel) put(Fs.DEFAULT_LEVEL, defaultLocationLevel.name)
+    if (showOnline != before.showOnline) put(Fs.SHOW_ONLINE, showOnline)
+    if (notifyNewPhotos != before.notifyNewPhotos) put(Fs.NOTIFY_NEW_PHOTOS, notifyNewPhotos)
+    if (notifyReactions != before.notifyReactions) put(Fs.NOTIFY_REACTIONS, notifyReactions)
+    if (notifyMessages != before.notifyMessages) put(Fs.NOTIFY_MESSAGES, notifyMessages)
+    if (notifyFriendRequests != before.notifyFriendRequests) put(Fs.NOTIFY_FRIEND_REQUESTS, notifyFriendRequests)
 }

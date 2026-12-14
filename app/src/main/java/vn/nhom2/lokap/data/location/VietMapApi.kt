@@ -34,7 +34,9 @@ data class VmResult(
     val name: String = "",
     val address: String = "",
     val display: String = "",
-    val boundaries: List<VmBoundary> = emptyList()
+    val boundaries: List<VmBoundary> = emptyList(),
+    /** Mã loại POI (quán, khách sạn…); rỗng với số nhà, tên đường và một số địa danh (vd cầu). */
+    val categories: List<String> = emptyList()
 )
 
 @Serializable
@@ -63,10 +65,19 @@ class VietMapApi @Inject constructor() {
         call<List<VmResult>>("reverse/v4", listOf("lat" to lat.toString(), "lng" to lng.toString(), "display_type" to "1"))
             .firstOrNull()
 
-    /** Autocomplete v4: tối đa 10 kết quả, KHÔNG kèm toạ độ. */
-    suspend fun autocomplete(text: String, focusLat: Double?, focusLng: Double?): List<VmResult> {
+    /**
+     * Autocomplete v4: tối đa 10 kết quả, KHÔNG kèm toạ độ.
+     * Kết quả không có trường "loại" (số nhà hay quán…): muốn lọc thì truyền [layers] (vd "POI").
+     */
+    suspend fun autocomplete(
+        text: String,
+        focusLat: Double?,
+        focusLng: Double?,
+        layers: String? = null
+    ): List<VmResult> {
         val params = mutableListOf("text" to text, "display_type" to "1")
         if (focusLat != null && focusLng != null) params += "focus" to "$focusLat,$focusLng"
+        if (!layers.isNullOrBlank()) params += "layers" to layers
         return call("autocomplete/v4", params)
     }
 

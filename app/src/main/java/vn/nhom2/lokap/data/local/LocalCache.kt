@@ -1,14 +1,17 @@
 package vn.nhom2.lokap.data.local
 
 import android.content.Context
+import android.util.Log
 import androidx.work.WorkManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import vn.nhom2.lokap.data.repository.clearSingletonImageCaches
 import vn.nhom2.lokap.data.worker.UploadPostWorker
 
 /** Dữ liệu của người đang đăng nhập nằm trên máy. Đăng xuất / xoá tài khoản thì xoá sạch. */
@@ -29,6 +32,29 @@ class LocalCache @Inject constructor(
         // Máy đã trống: lần mở màn sau phải tải lại dù vừa tải chưa tới 30 giây
         refreshThrottles.resetAll()
         pendingImagesDir.deleteRecursively()
+        // Ảnh của người vừa đăng xuất: ảnh nháp camera, bản chép từ thư viện (còn EXIF GPS), ảnh đã tải
+        deleteImageDrafts(context.cacheDir)
+        try {
+            clearSingletonImageCaches(context)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Không dọn được cache ảnh", e)
+        }
         Unit
     }
+
+    private companion object {
+        const val TAG = "LocalCache"
+    }
+}
+
+/**
+ * Xoá ảnh nháp trong cacheDir: lokap_*.jpg (ảnh vừa chụp, ảnh đã lọc màu, ảnh đại diện tạm)
+ * và thư mục gallery/ (ảnh chép từ thư viện, còn nguyên EXIF có toạ độ GPS).
+ */
+internal fun deleteImageDrafts(cacheDir: File) {
+    cacheDir.listFiles { file -> file.isFile && file.name.startsWith("lokap_") && file.name.endsWith(".jpg") }
+        ?.forEach { it.delete() }
+    File(cacheDir, "gallery").deleteRecursively()
 }

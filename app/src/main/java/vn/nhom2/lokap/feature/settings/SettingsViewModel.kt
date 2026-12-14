@@ -1,5 +1,7 @@
 package vn.nhom2.lokap.feature.settings
 
+import vn.nhom2.lokap.feature.auth.GoogleSignInResult
+import vn.nhom2.lokap.domain.repository.ReauthMethod
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -80,6 +82,7 @@ class SettingsViewModel @Inject constructor(
                     it.copy(
                         isLoading = false,
                         defaultLocationLevel = settings.defaultLocationLevel,
+                        isOnlineStatusVisible = settings.showOnline,
                         notifyNewPhotos = settings.notifyNewPhotos,
                         notifyReactions = settings.notifyReactions,
                         notifyMessages = settings.notifyMessages,
@@ -112,7 +115,7 @@ class SettingsViewModel @Inject constructor(
             }
 
             is SettingsAction.ToggleOnlineStatus -> {
-                _uiState.update { it.copy(isOnlineStatusVisible = action.enabled) }
+                updateSettings { it.copy(showOnline = action.enabled) }
             }
 
             SettingsAction.OpenThemeDialog -> _uiState.update { it.copy(showThemeDialog = true) }
@@ -302,16 +305,23 @@ class SettingsViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         showDeleteAccountDialog = true,
-                        deleteConfirmTextInput = ""
+                        deleteConfirmTextInput = "",
+                        deletePasswordInput = "",
+                        deleteAccountError = null,
+                        deleteReauthMethod = auth.reauthMethod()
                     )
                 }
             }
 
             SettingsAction.DismissDeleteAccountDialog -> {
+                // Đang xoá dở thì không đóng: kết quả (lỗi hoặc về màn Đăng nhập) phải hiện ra
+                if (_uiState.value.isDeletingAccount) return
                 _uiState.update {
                     it.copy(
                         showDeleteAccountDialog = false,
-                        deleteConfirmTextInput = ""
+                        deleteConfirmTextInput = "",
+                        deletePasswordInput = "",
+                        deleteAccountError = null
                     )
                 }
             }
@@ -320,23 +330,64 @@ class SettingsViewModel @Inject constructor(
                 _uiState.update { it.copy(deleteConfirmTextInput = action.text) }
             }
 
+            is SettingsAction.ChangeDeletePassword -> {
+                _uiState.update { it.copy(deletePasswordInput = action.text, deleteAccountError = null) }
+            }
+
             SettingsAction.ConfirmDeleteAccount -> {
-                if (!_uiState.value.isDeleteConfirmEnabled) return
-                val userId = auth.currentUser.value?.id
-                _uiState.update { it.copy(showDeleteAccountDialog = false, deleteConfirmTextInput = "") }
-                viewModelScope.launch {
-                    auth.deleteAccount().fold(
-                        onSuccess = {
-                            userId?.let(accountContacts::clear)
-                            _effects.send(SettingsEffect.NavigateToLogin)
-                        },
-                        onFailure = { error ->
-                            _effects.send(SettingsEffect.ShowMessage(error.message ?: "Không xoá được tài khoản, thử lại sau"))
-                        }
-                    )
+                val state = _uiState.value
+                if (!state.isDeleteConfirmEnabled) return
+                _uiState.update { it.copy(isDeletingAccount = true, deleteAccountError = null) }
+                when (state.deleteReauthMethod) {
+                    ReauthMethod.GOOGLE -> _effects.trySend(SettingsEffect.LaunchGoogleReauth)
+                    ReauthMethod.PASSWORD -> viewModelScope.launch {
+                        deleteAfterReauth(auth.reauthenticate(state.deletePasswordInput))
+                    }
+                }
+            }
+
+            is SettingsAction.DeleteGoogleReauthFinished -> {
+                if (!_uiState.value.isDeletingAccount) return
+                when (val result = action.result) {
+                    is GoogleSignInResult.Success -> viewModelScope.launch {
+                        deleteAfterReauth(auth.reauthenticateWithGoogle(result.idToken))
+                    }
+                    GoogleSignInResult.Cancelled -> _uiState.update { it.copy(isDeletingAccount = false) }
+                    is GoogleSignInResult.Failure -> _uiState.update {
+                        it.copy(isDeletingAccount = false, deleteAccountError = result.message)
+                    }
                 }
             }
         }
+    }
+
+    /** Xác thực lại xong mới xoá; lỗi (sai mật khẩu, mất mạng…) hiện ngay trong hộp thoại để thử lại. */
+    private suspend fun deleteAfterReauth(reauth: Result<Unit>) {
+        val userId = auth.currentUser.value?.id
+        val deleted = reauth.fold(onSuccess = { auth.deleteAccount() }, onFailure = { Result.failure(it) })
+        deleted.fold(
+            onSuccess = {
+                userId?.let(accountContacts::clear)
+                _uiState.update {
+                    it.copy(
+                        showDeleteAccountDialog = false,
+                        isDeletingAccount = false,
+                        deleteConfirmTextInput = "",
+                        deletePasswordInput = ""
+                    )
+                }
+                _effects.send(SettingsEffect.NavigateToLogin)
+            },
+            onFailure = { error ->
+                _uiState.update {
+                    it.copy(
+                        isDeletingAccount = false,
+                        deletePasswordInput = "",
+                        deleteAccountError = error.message ?: "Không xoá được tài khoản, thử lại sau"
+                    )
+                }
+            }
+        )
     }
 
     private fun updateContacts(

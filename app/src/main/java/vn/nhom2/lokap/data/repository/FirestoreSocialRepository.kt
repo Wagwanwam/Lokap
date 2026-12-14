@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.data.repository
 
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
@@ -12,12 +13,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import vn.nhom2.lokap.core.notifications.PushTrigger
 import vn.nhom2.lokap.data.remote.Fs
+import vn.nhom2.lokap.data.remote.isPermissionDenied
 import vn.nhom2.lokap.data.remote.toAppException
 import vn.nhom2.lokap.data.remote.toUser
 import vn.nhom2.lokap.di.ApplicationScope
@@ -25,7 +27,6 @@ import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.domain.repository.AppException
 import vn.nhom2.lokap.domain.repository.AuthRepository
-import vn.nhom2.lokap.domain.repository.AuthSession
 import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.domain.repository.SocialGraph
 import vn.nhom2.lokap.domain.repository.SocialRepository
@@ -34,7 +35,7 @@ import vn.nhom2.lokap.domain.repository.SocialRepository
  * Bạn bè / chặn trên Firestore. Mỗi cặp bạn là 1 document `friendships/{uidNhỏ_uidLớn}` (pending → accepted),
  * chặn là `blocks/{người chặn_người bị chặn}`. Rules kiểm tra: chỉ người trong cặp đọc/xoá được, chỉ người
  * được mời mới chấp nhận được, không mời được khi một bên đã chặn bên kia.
- * Giới hạn 20 bạn kiểm ở app (Rules không đếm được số document).
+ * Giao dịch và Rules đối chiếu bộ đếm của cả hai người khi thay đổi quan hệ.
  */
 @Singleton
 class FirestoreSocialRepository @Inject constructor(
@@ -43,12 +44,13 @@ class FirestoreSocialRepository @Inject constructor(
     private val graphSource: FirestoreGraph,
     // Lazy: chỉ cần khi huỷ kết bạn / chặn, tránh vòng phụ thuộc khi khởi tạo
     private val postsLazy: dagger.Lazy<PostRepository>,
-    @ApplicationScope private val appScope: CoroutineScope
+    @ApplicationScope private val appScope: CoroutineScope,
+    private val push: PushTrigger
 ) : SocialRepository {
 
     private val db: FirebaseFirestore get() = dbLazy.get()
 
-    override val maxFriends: Int = 20
+    override val maxFriends: Int = FRIEND_LIMIT
 
     private val mutationGate = SocialMutationGate()
 
@@ -60,25 +62,32 @@ class FirestoreSocialRepository @Inject constructor(
 
     init {
         appScope.launch {
-            auth.session
-                .map { (it as? AuthSession.SignedIn)?.user?.id }
-                .distinctUntilChanged()
-                .collect { uid ->
-                    if (uid == null) {
-                        _graph.value = SocialGraph()
-                        knownUsers.value = emptyMap()
-                    } else {
-                        refresh()
-                    }
+            graphSource.live.collectLatest { state ->
+                if (state == null) {
+                    _graph.value = SocialGraph()
+                    knownUsers.value = emptyMap()
+                } else {
+                    appCall { publish(state) }
                 }
+            }
         }
     }
 
     override suspend fun refresh(): Result<Unit> = appCall {
         val me = requireMe()
+        val before = graphSource.live.value
+        val current = graphSource.currentRelations(me)
+        if (graphSource.live.value === before) publish(current)
+        else graphSource.live.value?.takeIf { it.uid == me }?.let { publish(it) }
+        Unit
+    }
+
+    private suspend fun publish(state: FirestoreGraph.Relations) {
+        val me = state.uid
+        if (auth.currentUser.value?.id != me) return
         val statuses = mutableMapOf<String, FriendStatus>()
         val pendingCreatedAt = mutableMapOf<String, Instant>()
-        graphSource.friendshipsOf(me).forEach { doc ->
+        state.links.forEach { doc ->
             val other = graphSource.otherUser(doc, me) ?: return@forEach
             statuses[other] = when {
                 doc.getString(Fs.STATUS) == Fs.ACCEPTED -> FriendStatus.FRIENDS
@@ -89,17 +98,15 @@ class FirestoreSocialRepository @Inject constructor(
                 doc.getTimestamp(Fs.CREATED_AT)?.toDate()?.toInstant()?.let { pendingCreatedAt[other] = it }
             }
         }
-        graphSource.blockedIds(me).forEach { statuses[it] = FriendStatus.BLOCKED }
-
-        val users = fetchUsers(statuses.keys.toList())
-        if (auth.currentUser.value?.id != me) return@appCall
-        remember(users)
+        state.blockedByMe.forEach { statuses[it] = FriendStatus.BLOCKED }
+        // Khóa thao tác ngay khi mất quan hệ, không đợi tra tên và ảnh.
         _graph.value = SocialGraph(statuses = statuses, users = knownUsers.value,
-            pendingRequestCreatedAt = pendingCreatedAt.filterKeys { statuses[it] == FriendStatus.REQUEST_RECEIVED })
-
-        // Người khác đọc số bạn ở hồ sơ công khai của mình (Rules không cho đếm friendships của người khác)
-        val friendCount = statuses.values.count { it == FriendStatus.FRIENDS }
-        runCatching { db.collection(Fs.USERS).document(me).update(Fs.FRIEND_COUNT, friendCount).await() }
+            pendingRequestCreatedAt = pendingCreatedAt.filterKeys { statuses[it] == FriendStatus.REQUEST_RECEIVED },
+            excludedUserIds = state.excluded)
+        val users = fetchUsers(statuses.keys.toList())
+        if (auth.currentUser.value?.id != me) return
+        remember(users)
+        _graph.update { it.copy(users = knownUsers.value) }
     }
 
     override suspend fun search(query: String): Result<List<User>> = appCall {
@@ -111,7 +118,7 @@ class FirestoreSocialRepository @Inject constructor(
         val byUsername = users.orderBy(Fs.USERNAME).startAt(q).endAt(q + "").limit(SEARCH_LIMIT).get().await()
         val key = Fs.searchKey(q)
         val byName = users.orderBy(Fs.SEARCH_NAME).startAt(key).endAt(key + "").limit(SEARCH_LIMIT).get().await()
-        val blocked = _graph.value.usersWith(FriendStatus.BLOCKED).map { it.id }.toSet()
+        val blocked = _graph.value.excludedUserIds
         val found = (byUsername.documents + byName.documents)
             .distinctBy { it.id }
             .filter { it.id != me && it.id !in blocked }
@@ -140,7 +147,7 @@ class FirestoreSocialRepository @Inject constructor(
         val uid = db.collection(Fs.USERNAMES).document(name).get().await().getString(Fs.UID)
             ?: return@appCall null
         if (uid == me) return@appCall auth.currentUser.value
-        if (_graph.value.statusOf(uid) == FriendStatus.BLOCKED) return@appCall null
+        if (uid in _graph.value.excludedUserIds) return@appCall null
         db.collection(Fs.USERS).document(uid).get().await().toUser()?.also { remember(listOf(it)) }
     }
 
@@ -151,18 +158,19 @@ class FirestoreSocialRepository @Inject constructor(
 
     override suspend fun sendFriendRequest(userId: String): Result<FriendStatus> = mutate(userId) { me ->
         val ref = db.collection(Fs.FRIENDSHIPS).document(Fs.pairId(me, userId))
-        // Transaction có thể chạy lại callback. Cùng một thao tác luôn dùng cùng document thông báo.
-        // Thu hồi rồi gửi lại là thao tác mới, vẫn tạo thông báo mới như trước.
-        val notice = db.collection(Fs.USERS).document(userId).collection("notifications").document()
-        val status = db.runTransaction { tx ->
+        val inbox = db.collection(Fs.USERS).document(userId).collection("notifications")
+        // Lời mời: id cố định theo cặp (rules ép) → mời / thu hồi liên tục không tạo thêm thông báo.
+        // Chấp nhận: id ngẫu nhiên, tạo 1 lần cho mỗi thao tác (transaction chạy lại callback vẫn dùng chung).
+        val requestNotice = inbox.document("friendreq_${ref.id}")
+        val acceptNotice = inbox.document()
+        // Chỉ nhánh có ghi thông báo mới cần push. Đặt lại mỗi lần transaction chạy lại callback.
+        var notice: DocumentReference? = null
+        suspend fun attempt(withRequestNotice: Boolean) = db.runTransaction { tx ->
+            notice = null
             val current = tx.get(ref).friendStatus(me)
             when (current) {
                 FriendStatus.NONE -> {
-                    ensureFriendCapacity()
-                    val otherCount = tx.get(db.collection(Fs.USERS).document(userId)).getLong(Fs.FRIEND_COUNT) ?: 0L
-                    if (otherCount >= maxFriends) {
-                        throw AppException("Người này đã đủ $maxFriends bạn", AppException.Reason.FRIEND_LIMIT_OTHER)
-                    }
+                    tx.checkFriendCapacity(db, me, userId, accepting = false)
                     tx.set(
                         ref,
                         mapOf(
@@ -173,23 +181,32 @@ class FirestoreSocialRepository @Inject constructor(
                             Fs.CREATED_AT to FieldValue.serverTimestamp()
                         )
                     )
-                    tx.set(notice, notificationData("FRIEND_REQUEST", me, sourceId = ref.id))
+                    if (withRequestNotice) {
+                        tx.set(requestNotice, notificationData("FRIEND_REQUEST", me, sourceId = ref.id))
+                        notice = requestNotice
+                    }
                     FriendStatus.REQUEST_SENT
                 }
                 // Người kia đã mời mình trước: mời lại = chấp nhận luôn.
                 FriendStatus.REQUEST_RECEIVED -> {
-                    ensureFriendCapacity()
-                    val otherCount = tx.get(db.collection(Fs.USERS).document(userId)).getLong(Fs.FRIEND_COUNT) ?: 0L
-                    if (otherCount >= maxFriends) {
-                        throw AppException("Người này đã đủ $maxFriends bạn", AppException.Reason.FRIEND_LIMIT_OTHER)
-                    }
+                    tx.checkFriendCapacity(db, me, userId, accepting = true)
                     tx.update(ref, mapOf(Fs.STATUS to Fs.ACCEPTED, Fs.ACCEPTED_AT to FieldValue.serverTimestamp()))
-                    tx.set(notice, notificationData("FRIEND_ACCEPTED", me, sourceId = ref.id))
+                    tx.set(acceptNotice, notificationData("FRIEND_ACCEPTED", me, sourceId = ref.id))
+                    notice = acceptNotice
                     FriendStatus.FRIENDS
                 }
                 else -> current // Retry / màn khác đã gửi: không ghi thêm lời mời hoặc thông báo.
             }
         }.await()
+        val status = try {
+            attempt(withRequestNotice = true)
+        } catch (e: Exception) {
+            // Thông báo lời mời lần trước vẫn còn trong hộp thư người kia (mời → thu hồi → mời lại):
+            // rules không cho tạo lại, nên gửi lời mời không kèm thông báo mới.
+            if (!e.isPermissionDenied) throw e
+            attempt(withRequestNotice = false)
+        }
+        notice?.let { push.notify(me, userId, it.id) }
         setStatus(userId, status)
         status
     }
@@ -201,20 +218,23 @@ class FirestoreSocialRepository @Inject constructor(
         val ref = db.collection(Fs.FRIENDSHIPS).document(Fs.pairId(me, userId))
         val notice = db.collection(Fs.USERS).document(userId).collection("notifications").document()
         // Đọc lại lời mời: thông báo cũ có thể đã thu hồi hoặc đã chấp nhận trên máy khác.
+        var wroteNotice = false
         val status = db.runTransaction { tx ->
+            wroteNotice = false
             val current = tx.get(ref).friendStatus(me)
             if (current == FriendStatus.REQUEST_RECEIVED) {
-                ensureFriendCapacity()
+                tx.checkFriendCapacity(db, me, userId, accepting = true)
                 tx.update(ref, mapOf(Fs.STATUS to Fs.ACCEPTED, Fs.ACCEPTED_AT to FieldValue.serverTimestamp()))
                 tx.set(notice, notificationData("FRIEND_ACCEPTED", me, sourceId = ref.id))
+                wroteNotice = true
                 FriendStatus.FRIENDS
             } else {
                 current
             }
         }.await()
+        if (wroteNotice) push.notify(me, userId, notice.id)
         setStatus(userId, status)
         when (status) {
-            // Bài cũ sẽ thêm bạn mới vào viewerIds ở lần làm mới feed kế tiếp (FirestoreGraph).
             FriendStatus.FRIENDS -> Unit
             FriendStatus.REQUEST_SENT -> throw AppException("Bạn đang chờ người này chấp nhận lời mời")
             else -> throw AppException("Lời mời này đã bị thu hồi", AppException.Reason.NOT_FOUND)
@@ -228,30 +248,34 @@ class FirestoreSocialRepository @Inject constructor(
         deleteFriendship(userId, expected = FriendStatus.FRIENDS)
 
     override suspend fun block(userId: String): Result<Unit> = mutate(userId) { me ->
-        db.batch()
-            .set(
+        val ref = db.collection(Fs.FRIENDSHIPS).document(Fs.pairId(me, userId))
+        db.runTransaction { tx ->
+            tx.deleteRelationship(db, me, userId, tx.get(ref))
+            // Hai phía chỉ nhận mã cặp cần ẩn. Thông tin người chặn nằm riêng.
+            tx.set(db.collection(Fs.FEED_EXCLUSIONS).document(ref.id),
+                mapOf(Fs.PAIR_USERS to listOf(me, userId).sorted()))
+            tx.set(
                 db.collection(Fs.BLOCKS).document(Fs.blockId(me, userId)),
                 mapOf(Fs.BLOCKER to me, Fs.BLOCKED to userId, Fs.CREATED_AT to FieldValue.serverTimestamp())
             )
-            .delete(db.collection(Fs.FRIENDSHIPS).document(Fs.pairId(me, userId)))
-            .commit()
-            .await()
+        }.await()
         setStatus(userId, FriendStatus.BLOCKED)
-        runCatching { graphSource.detachViewers(me, userId) }
-        dropPostsOf(userId)
+        revokeAccess(me, userId)
     }
 
     override suspend fun unblock(userId: String): Result<Unit> = mutate(userId) { me ->
-        db.collection(Fs.BLOCKS).document(Fs.blockId(me, userId)).delete().await()
-        setStatus(userId, FriendStatus.NONE)
+        db.removeBlock(me, userId)
+        refresh().getOrThrow()
+        appScope.launch { postsLazy.get().refreshFeeds(force = true) }
     }
 
     private suspend fun deleteFriendship(userId: String, expected: FriendStatus): Result<Unit> = mutate(userId) { me ->
         val ref = db.collection(Fs.FRIENDSHIPS).document(Fs.pairId(me, userId))
         val status = db.runTransaction { tx ->
-            val current = tx.get(ref).friendStatus(me)
+            val pair = tx.get(ref)
+            val current = pair.friendStatus(me)
             if (current == expected) {
-                tx.delete(ref)
+                tx.deleteRelationship(db, me, userId, pair)
                 FriendStatus.NONE
             } else {
                 current
@@ -264,8 +288,7 @@ class FirestoreSocialRepository @Inject constructor(
         }
         // Hết là bạn: hai bên không còn thấy bài bạn bè của nhau.
         if (expected == FriendStatus.FRIENDS) {
-            runCatching { graphSource.detachViewers(me, userId) }
-            dropPostsOf(userId)
+            revokeAccess(me, userId)
         }
     }
 
@@ -275,12 +298,6 @@ class FirestoreSocialRepository @Inject constructor(
         getString(Fs.STATUS) == Fs.PENDING && getString(Fs.REQUESTER) == me -> FriendStatus.REQUEST_SENT
         getString(Fs.STATUS) == Fs.PENDING && getString(Fs.ADDRESSEE) == me -> FriendStatus.REQUEST_RECEIVED
         else -> throw AppException("Quan hệ bạn bè không hợp lệ. Vui lòng tải lại")
-    }
-
-    private fun ensureFriendCapacity() {
-        if (_graph.value.friendCount >= maxFriends) {
-            throw AppException("Bạn đã đạt giới hạn $maxFriends người bạn", AppException.Reason.FRIEND_LIMIT)
-        }
     }
 
     private suspend fun <T> mutate(userId: String, block: suspend (String) -> T): Result<T> = appCall {
@@ -293,22 +310,32 @@ class FirestoreSocialRepository @Inject constructor(
      * Huỷ kết bạn / chặn: bỏ ngay bài của người đó khỏi máy (feed Bạn bè, bản đồ, hồ sơ đã lưu),
      * rồi tải lại feed từ Firestore ở nền: bài public đã tới giờ hiện của họ sẽ về lại tab Khám phá.
      */
-    private suspend fun dropPostsOf(userId: String) {
+    private suspend fun revokeAccess(me: String, userId: String) {
         val posts = postsLazy.get()
-        runCatching { posts.hidePostsByAuthor(userId) }
-        appScope.launch { posts.refreshFeeds(force = true) }
+        try {
+            posts.hidePostsByAuthor(userId)
+            graphSource.detachViewers(me, userId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Quan hệ đã được xóa. Khi làm mới, đối soát lại các bài còn sót.
+        }
+        appScope.launch { if (auth.currentUser.value?.id == me) posts.refreshFeeds(force = true) }
     }
 
     /** Tải hồ sơ theo id, mỗi lần tối đa 30 id (giới hạn của truy vấn `in`). */
     private suspend fun fetchUsers(ids: List<String>): List<User> =
         ids.chunked(30).flatMap { chunk ->
-            db.collection(Fs.USERS).whereIn(FieldPath.documentId(), chunk).get().await().documents.mapNotNull { it.toUser() }
+            // rules: liệt kê hồ sơ phải kèm limit ≤ 30
+            db.collection(Fs.USERS).whereIn(FieldPath.documentId(), chunk).limit(chunk.size.toLong()).get().await()
+                .documents.mapNotNull { it.toUser() }
         }
 
     private fun setStatus(userId: String, status: FriendStatus) {
         _graph.update { graph ->
             val statuses = if (status == FriendStatus.NONE) graph.statuses - userId else graph.statuses + (userId to status)
-            graph.copy(statuses = statuses, users = graph.users + knownUsers.value.filterKeys { it == userId })
+            graph.copy(statuses = statuses, users = graph.users + knownUsers.value.filterKeys { it == userId },
+                excludedUserIds = if (status == FriendStatus.BLOCKED) graph.excludedUserIds + userId else graph.excludedUserIds)
         }
     }
 

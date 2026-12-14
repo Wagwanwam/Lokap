@@ -10,7 +10,9 @@ data class SocialGraph(
     val statuses: Map<String, FriendStatus> = emptyMap(),
     val users: Map<String, User> = emptyMap(),
     /** Server creation time of the current received invitation, keyed by its sender. */
-    val pendingRequestCreatedAt: Map<String, Instant> = emptyMap()
+    val pendingRequestCreatedAt: Map<String, Instant> = emptyMap(),
+    /** Ẩn nội dung ở cả hai phía. Chỉ người tự chặn mới có trạng thái BLOCKED trong Cài đặt. */
+    val excludedUserIds: Set<String> = emptySet()
 ) {
     fun statusOf(userId: String): FriendStatus = statuses[userId] ?: FriendStatus.NONE
 

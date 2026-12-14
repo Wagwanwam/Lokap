@@ -1,5 +1,10 @@
 package vn.nhom2.lokap.feature.inbox
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,6 +14,8 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
@@ -26,66 +33,216 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraphBuilder
+import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
 import vn.nhom2.lokap.core.common.formatTimeAgo
+import vn.nhom2.lokap.core.designsystem.adaptive.ListMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.ListPaneWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LocalTabBarSpace
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
+import vn.nhom2.lokap.core.navigation.PaneHandoffEffect
 import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.navigateToTab
+import vn.nhom2.lokap.core.navigation.openInPane
 import vn.nhom2.lokap.core.navigation.popBackStackSafely
+import vn.nhom2.lokap.domain.model.Conversation
 import vn.nhom2.lokap.domain.model.User
+import vn.nhom2.lokap.feature.chat.ChatRoute
+
+private const val PANE_FADE_MS = 200
+
+/**
+ * Compact/Medium: một cột, bấm hội thoại mở Chat toàn màn.
+ * Expanded: danh sách 360dp + khung Chat là NavHost lồng (bắt đầu ở [Route.PaneEmpty]).
+ * Hàng tô sáng và Back cùng đọc một nguồn là back stack lồng; rời Expanded thì Chat được trao ra màn toàn màn.
+ */
 fun NavGraphBuilder.inboxScreen(navController: NavController) {
     composable<Route.Inbox> {
-        InboxRoute(
-            onNavigateToChat = { conversationId ->
-                navController.navigateSingleTop(Route.Chat(conversationId = conversationId))
-            },
-            onNavigateBack = {
-                navController.popBackStackSafely()
-            },
-            onNavigateToTab = { tab ->
-                when (tab) {
-                    MainTab.FEED -> navController.navigateToTab(Route.Feed)
-                    MainTab.MAP -> navController.navigateToTab(Route.Map)
-                    MainTab.CAMERA -> navController.navigateToTab(Route.Camera)
-                    MainTab.INBOX -> Unit
-                    MainTab.PROFILE -> navController.navigateToTab(Route.Profile())
+        val wc = LokapTheme.windowClass
+        val paneNav = rememberNavController()
+        val paneEntry by paneNav.currentBackStackEntryAsState()
+        val selectedId = if (wc.isExpanded) {
+            paneEntry
+                ?.takeIf { entry -> entry.destination.hasRoute<Route.Chat>() }
+                ?.toRoute<Route.Chat>()
+                ?.conversationId
+        } else {
+            null
+        }
+        PaneHandoffEffect(expanded = wc.isExpanded, paneNav = paneNav, selectedKey = selectedId) { id ->
+            navController.navigateSingleTop(Route.Chat(conversationId = id))
+        }
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            // InboxRoute luôn là con đầu của Row: đổi lớp cửa sổ không dựng lại danh sách
+            Box(
+                modifier = if (wc.isExpanded) {
+                    // Cột trái không chạm mép phải cửa sổ: bỏ inset bên phải (thanh điều hướng khi máy ngang)
+                    Modifier
+                        .width(ListPaneWidth)
+                        .fillMaxHeight()
+                        .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
+                } else {
+                    Modifier.weight(1f).fillMaxHeight()
+                }
+            ) {
+                InboxRoute(
+                    onNavigateToChat = { conversationId ->
+                        if (wc.isExpanded) {
+                            // Bấm lại hội thoại đang mở: giữ nguyên, không dựng lại Chat
+                            if (conversationId != selectedId) {
+                                paneNav.openInPane(Route.Chat(conversationId = conversationId))
+                            }
+                        } else {
+                            navController.navigateSingleTop(Route.Chat(conversationId = conversationId))
+                        }
+                    },
+                    onNavigateBack = {
+                        navController.popBackStackSafely()
+                    },
+                    onNavigateToTab = { tab ->
+                        when (tab) {
+                            MainTab.FEED -> navController.navigateToTab(Route.Feed)
+                            MainTab.MAP -> navController.navigateToTab(Route.Map)
+                            MainTab.CAMERA -> navController.navigateToTab(Route.Camera)
+                            MainTab.INBOX -> Unit
+                            MainTab.PROFILE -> navController.navigateToTab(Route.Profile())
+                        }
+                    },
+                    selectedConversationId = selectedId
+                )
+            }
+
+            if (wc.isExpanded) {
+                VerticalDivider(color = LokapTheme.colors.outline)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        // Khung Chat không chạm mép trái cửa sổ: bỏ inset bên trái (tai thỏ khi máy ngang)
+                        .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                ) {
+                    NavHost(
+                        navController = paneNav,
+                        startDestination = Route.PaneEmpty,
+                        modifier = Modifier.fillMaxSize(),
+                        enterTransition = { fadeIn(tween(PANE_FADE_MS)) },
+                        exitTransition = { fadeOut(tween(PANE_FADE_MS)) },
+                        // Như NavHost ngoài: vuốt back không thu nhỏ khung, thả tay là về khung trống
+                        predictivePopEnterTransition = { EnterTransition.None },
+                        predictivePopExitTransition = { ExitTransition.None }
+                    ) {
+                        composable<Route.PaneEmpty> {
+                            ChatPaneEmpty()
+                        }
+                        composable<Route.Chat> {
+                            ChatRoute(
+                                showBackButton = false,
+                                onNavigateBack = { paneNav.popBackStack() },
+                                onNavigateToCamera = { navController.navigateSingleTop(it) },
+                                onNavigateToPostDetail = { postId ->
+                                    navController.navigateSingleTop(Route.PostDetail(id = postId))
+                                },
+                                onNavigateToProfile = { userId ->
+                                    navController.navigateSingleTop(Route.Profile(userId = userId))
+                                }
+                            )
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+/** Khung Chat khi chưa chọn hội thoại (Expanded). */
+@Composable
+private fun ChatPaneEmpty() {
+    val colors = LokapTheme.colors
+    val spacing = LokapTheme.spacing
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+            .padding(spacing.xl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(spacing.md, Alignment.CenterVertically)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(88.dp)
+                .clip(CircleShape)
+                .background(colors.surfaceHigh)
+                .border(1.dp, colors.outline, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Chat,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(44.dp)
+            )
+        }
+        Text(
+            text = "Chọn cuộc trò chuyện",
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.textSecondary,
+            textAlign = TextAlign.Center
         )
     }
 }
 
+/** [selectedConversationId]: hội thoại đang mở ở khung phải (Expanded), hàng đó được tô sáng. */
 @Composable
 fun InboxRoute(
     onNavigateToChat: (String) -> Unit,
     onNavigateBack: () -> Unit,
     onNavigateToTab: (MainTab) -> Unit = {},
+    selectedConversationId: String? = null,
     viewModel: InboxViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // Effect sống suốt màn: luôn gọi callback mới nhất (đổi lớp cửa sổ, đổi hội thoại đang chọn)
+    val currentOnNavigateToChat by rememberUpdatedState(onNavigateToChat)
+    val currentOnNavigateBack by rememberUpdatedState(onNavigateBack)
 
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
-                is InboxEffect.NavigateToChat -> onNavigateToChat(effect.conversationId)
-                InboxEffect.NavigateBack -> onNavigateBack()
+                is InboxEffect.NavigateToChat -> currentOnNavigateToChat(effect.conversationId)
+                InboxEffect.NavigateBack -> currentOnNavigateBack()
             }
         }
     }
@@ -93,7 +250,8 @@ fun InboxRoute(
     InboxScreen(
         uiState = uiState,
         onAction = viewModel::onAction,
-        onNavigateToTab = onNavigateToTab
+        onNavigateToTab = onNavigateToTab,
+        selectedConversationId = selectedConversationId
     )
 }
 
@@ -103,11 +261,13 @@ fun InboxScreen(
     uiState: InboxUiState,
     onAction: (InboxAction) -> Unit,
     modifier: Modifier = Modifier,
-    onNavigateToTab: (MainTab) -> Unit = {}
+    onNavigateToTab: (MainTab) -> Unit = {},
+    selectedConversationId: String? = null
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
-    var searchQuery by remember { mutableStateOf("") }
+    val windowClass = LokapTheme.windowClass
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     val filteredItems = remember(uiState.items, searchQuery) {
         if (searchQuery.isBlank()) {
@@ -128,7 +288,10 @@ fun InboxScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding()
+            // Thanh hệ thống + tai thỏ (máy ngang); bàn phím để nguyên như cũ
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+            // Medium: một cột ≤ 640dp căn giữa; khung 360dp ở Expanded thì không ảnh hưởng
+            .centeredMaxWidth(ListMaxWidth)
     ) {
         InboxTopBar(
             totalUnreadCount = totalUnread,
@@ -189,7 +352,8 @@ fun InboxScreen(
                 .padding(horizontal = spacing.lg, vertical = spacing.xs)
         )
 
-        if (uiState.friends.isNotEmpty() && searchQuery.isBlank()) {
+        // Màn thấp (điện thoại ngang): bỏ hàng story để danh sách còn chỗ
+        if (uiState.friends.isNotEmpty() && searchQuery.isBlank() && !windowClass.isShort) {
             ActiveFriendsStoriesBar(
                 friends = uiState.friends,
                 onSelectFriend = { friend ->
@@ -263,11 +427,12 @@ fun InboxScreen(
                             SwipeableConversationRow(
                                 item = item,
                                 now = uiState.now,
+                                isSelected = item.conversation.id == selectedConversationId,
                                 onClick = {
                                     onAction(InboxAction.OpenConversation(item.conversation.id))
                                 },
                                 onMarkRead = {
-                                    onAction(InboxAction.MarkAsRead(item.conversation.id))
+                                    item.conversation.lastIncomingAt?.let { onAction(InboxAction.MarkAsRead(item.conversation.id, it)) }
                                 }
                             )
                         }
@@ -276,11 +441,8 @@ fun InboxScreen(
             }
         }
 
-        Spacer(
-            modifier = Modifier
-                .navigationBarsPadding()
-                .height(64.dp)
-        )
+        // Chỗ cho thanh tab dưới (0 khi có rail); thanh hệ thống đã được đệm ở trên
+        Spacer(modifier = Modifier.height(LocalTabBarSpace.current))
     }
 
     if (uiState.isNewMessageSheetOpen) {
@@ -318,7 +480,9 @@ private fun InboxTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        // weight(1f): chữ lớn thì tiêu đề co lại, nút Soạn tin không bị đẩy khỏi màn
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -328,7 +492,10 @@ private fun InboxTopBar(
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 26.5.sp
                 ),
-                color = colors.textPrimary
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
 
             if (totalUnreadCount > 0) {
@@ -341,11 +508,15 @@ private fun InboxTopBar(
                         text = "$totalUnreadCount mới",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = colors.primary,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
             }
         }
+
+        Spacer(modifier = Modifier.width(spacing.sm))
 
         // Soạn tin: chỉ dấu cộng, vùng chạm 48dp
         Surface(
@@ -377,6 +548,8 @@ private fun ActiveFriendsStoriesBar(
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
+    // Chữ lớn: chỉ còn vòng ảnh, nhãn ẩn (tên đọc qua contentDescription)
+    val showLabels = !isLargeFont()
 
     LazyRow(
         modifier = Modifier
@@ -410,12 +583,16 @@ private fun ActiveFriendsStoriesBar(
                         modifier = Modifier.size(28.dp)
                     )
                 }
-                Text(
-                    text = "Chụp ảnh",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = colors.textSecondary,
-                    maxLines = 1
-                )
+                if (showLabels) {
+                    Text(
+                        text = "Chụp ảnh",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 72.dp)
+                    )
+                }
             }
         }
 
@@ -423,23 +600,31 @@ private fun ActiveFriendsStoriesBar(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
+                // Có nhãn: mỗi mục rộng đều 56dp như cũ; chữ lớn ẩn nhãn thì co theo avatar
                 modifier = Modifier
-                    .width(56.dp)
+                    .then(if (showLabels) Modifier.width(56.dp) else Modifier)
                     .clip(RoundedCornerShape(12.dp))
                     .clickable { onSelectFriend(friend) }
+                    .then(
+                        if (showLabels) Modifier
+                        else Modifier.semantics { contentDescription = friend.displayName }
+                    )
             ) {
                 AvatarRing(
                     avatarUrl = friend.avatarUrl,
                     displayName = friend.displayName,
                     size = 52.dp
                 )
-                Text(
-                    text = friend.displayName.split(" ").lastOrNull() ?: friend.displayName,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (showLabels) {
+                    Text(
+                        text = friend.displayName.split(" ").lastOrNull() ?: friend.displayName,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 72.dp)
+                    )
+                }
             }
         }
     }
@@ -450,6 +635,7 @@ private fun ActiveFriendsStoriesBar(
 private fun SwipeableConversationRow(
     item: InboxConversationItem,
     now: java.time.Instant,
+    isSelected: Boolean,
     onClick: () -> Unit,
     onMarkRead: () -> Unit
 ) {
@@ -500,6 +686,7 @@ private fun SwipeableConversationRow(
         ConversationRowContent(
             item = item,
             now = now,
+            isSelected = isSelected,
             onClick = onClick
         )
     }
@@ -509,23 +696,30 @@ private fun SwipeableConversationRow(
 private fun ConversationRowContent(
     item: InboxConversationItem,
     now: java.time.Instant,
+    isSelected: Boolean,
     onClick: () -> Unit
 ) {
     val colors = LokapTheme.colors
     val conv = item.conversation
     val isUnread = conv.unreadCount > 0
 
+    // Hàng đang mở ở khung phải (Expanded): nền surfaceHigh + viền hồng đậm, khác hàng chưa đọc
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (isUnread) colors.surfaceHigh else colors.surface,
+        color = if (isUnread || isSelected) colors.surfaceHigh else colors.surface,
         border = BorderStroke(
-            width = 1.dp,
-            color = if (isUnread) colors.primary.copy(alpha = 0.35f) else colors.outline.copy(alpha = 0.2f)
+            width = if (isSelected) 2.dp else 1.dp,
+            color = when {
+                isSelected -> colors.primary
+                isUnread -> colors.primary.copy(alpha = 0.35f)
+                else -> colors.outline.copy(alpha = 0.2f)
+            }
         ),
         shadowElevation = if (isUnread) 2.dp else 0.5.dp,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
+            .semantics { selected = isSelected }
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -619,7 +813,7 @@ private fun NewMessageFriendPickerSheet(
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
 
     val filtered = remember(friends, query) {
         if (query.isBlank()) friends
@@ -711,26 +905,33 @@ private fun NewMessageFriendPickerSheet(
                                     style = MaterialTheme.typography.titleSmall.copy(
                                         fontWeight = FontWeight.Bold
                                     ),
-                                    color = colors.textPrimary
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = friend.username,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = colors.primary.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.3f))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            // Nhắn tin: chỉ icon, vùng chạm 48dp
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.primary.copy(alpha = 0.12f))
+                                    .clickable(role = Role.Button) { onSelectFriend(friend) },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "Nhắn tin",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = colors.primary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Nhắn tin",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
                         }
@@ -760,5 +961,48 @@ private fun InboxLoadingList() {
                 shape = shapes.card
             )
         }
+    }
+}
+
+// ---------- Preview cỡ màn khó (320dp, chữ lớn, ngang, tablet) ----------
+
+@LokapAdaptivePreviews
+@Composable
+private fun InboxScreenAdaptivePreview() {
+    val now = java.time.Instant.parse("2026-11-20T08:00:00Z")
+    val an = User(id = "u1", username = "an.nguyen", displayName = "Nguyễn Văn An", avatarUrl = null)
+    val binh = User(id = "u2", username = "binh.tran", displayName = "Trần Thị Bình", avatarUrl = null)
+    LokapTheme {
+        InboxScreen(
+            uiState = InboxUiState(
+                items = listOf(
+                    InboxConversationItem(
+                        conversation = Conversation(
+                            id = "c1",
+                            friend = an,
+                            lastMessagePreview = "Tối nay đi ăn không?",
+                            lastMessageAt = now.minusSeconds(5 * 60),
+                            unreadCount = 2
+                        ),
+                        displayPreview = "Tối nay đi ăn không?",
+                        hasNewPostFromFriend = true
+                    ),
+                    InboxConversationItem(
+                        conversation = Conversation(
+                            id = "c2",
+                            friend = binh,
+                            lastMessagePreview = "Ảnh Hội An đẹp quá!",
+                            lastMessageAt = now.minusSeconds(2 * 60 * 60),
+                            unreadCount = 0
+                        ),
+                        displayPreview = "Ảnh Hội An đẹp quá!"
+                    )
+                ),
+                friends = listOf(an, binh),
+                now = now
+            ),
+            onAction = {},
+            selectedConversationId = "c2"
+        )
     }
 }

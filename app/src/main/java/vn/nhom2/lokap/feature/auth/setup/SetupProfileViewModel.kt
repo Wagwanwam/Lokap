@@ -16,6 +16,7 @@ import vn.nhom2.lokap.feature.auth.AuthValidators
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import vn.nhom2.lokap.domain.repository.AuthRepository
+import vn.nhom2.lokap.domain.repository.AuthSession
 import vn.nhom2.lokap.domain.repository.ProfileDraft
 import vn.nhom2.lokap.data.location.ProvinceCatalog
 @HiltViewModel
@@ -30,6 +31,20 @@ class SetupProfileViewModel @Inject constructor(
     val effect = _effect.receiveAsFlow()
 
     private var usernameCheckJob: Job? = null
+
+    init {
+        // Mở app lúc mất mạng mà máy chưa lưu hồ sơ: chỉ cho Thử lại, không cho tạo hồ sơ đè lên hồ sơ thật
+        viewModelScope.launch {
+            auth.session.collect { session ->
+                val wasUnavailable = _uiState.value.profileUnavailable
+                _uiState.update { it.copy(profileUnavailable = session is AuthSession.ProfileUnavailable) }
+                // Tải lại được hồ sơ có sẵn: vào thẳng app (server xác nhận chưa có thì hiện biểu mẫu)
+                if (wasUnavailable && session is AuthSession.SignedIn) {
+                    _effect.send(SetupProfileEffect.NavigateToCamera)
+                }
+            }
+        }
+    }
 
     fun onAction(action: SetupProfileAction) {
         when (action) {
@@ -61,7 +76,7 @@ class SetupProfileViewModel @Inject constructor(
                 _uiState.update { state ->
                     state.copy(
                         birthYear = action.year,
-                        birthYearError = AuthValidators.validateBirthYear(action.year)
+                        birthYearError = action.year?.let(AuthValidators::validateBirthYear)
                     )
                 }
             }
@@ -108,6 +123,18 @@ class SetupProfileViewModel @Inject constructor(
             }
 
             SetupProfileAction.SubmitClicked, SetupProfileAction.RetryClicked -> submitProfile()
+
+            SetupProfileAction.ReloadProfileClicked -> reloadProfile()
+        }
+    }
+
+    private fun reloadProfile() {
+        if (_uiState.value.isReloadingProfile) return
+        _uiState.update { it.copy(isReloadingProfile = true) }
+        viewModelScope.launch {
+            // Thành công: phiên đổi sang SignedIn / NeedsProfile, khối init ở trên lo phần còn lại
+            auth.retryProfile()
+            _uiState.update { it.copy(isReloadingProfile = false) }
         }
     }
 
@@ -178,7 +205,7 @@ class SetupProfileViewModel @Inject constructor(
 
     private fun submitProfile() {
         val current = _uiState.value
-        if (!current.isFormValid || current.isSubmitting) return
+        if (!current.isFormValid || current.isSubmitting || current.profileUnavailable) return
 
         val displayNameError = AuthValidators.validateDisplayName(current.displayName)
         val usernameFormatError = AuthValidators.validateUsernameFormat(current.username)

@@ -387,7 +387,9 @@ class SocialLogicTest {
 
     @Test
     fun `xoa tai khoan chi bat khi go dung XOA`() {
-        fun enabled(text: String) = SettingsUiState(deleteConfirmTextInput = text).isDeleteConfirmEnabled
+        // Ô mật khẩu đã điền: test này chỉ kiểm phần gõ XOÁ (mật khẩu kiểm ở BaoCaoNghiepVuTest)
+        fun enabled(text: String) =
+            SettingsUiState(deleteConfirmTextInput = text, deletePasswordInput = "matkhau1").isDeleteConfirmEnabled
         assertTrue(enabled("XOÁ"))
         assertTrue(enabled("XÓA"))            // kiểu đặt dấu mới
         assertTrue(enabled(" XOÁ "))

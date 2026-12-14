@@ -26,7 +26,7 @@ fun BlockUserDialog(
         },
         text = {
             Text(
-                text = "Họ sẽ không xem hay nhắn được cho bạn.",
+                text = "Hai bạn sẽ bị hủy kết bạn, không thể nhắn tin và không thấy bài của nhau trên bảng tin Bạn bè hoặc Khám phá. Bỏ chặn sẽ không tự kết bạn lại.",
                 style = MaterialTheme.typography.bodyMedium
             )
         },

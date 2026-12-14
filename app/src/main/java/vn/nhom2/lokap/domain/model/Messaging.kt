@@ -8,7 +8,8 @@ data class Conversation(
     val friend: User,
     val lastMessagePreview: String,
     val lastMessageAt: Instant,
-    val unreadCount: Int
+    val unreadCount: Int,
+    val lastIncomingAt: Instant? = null
 )
 
 @Immutable

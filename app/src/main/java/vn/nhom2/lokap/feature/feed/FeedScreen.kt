@@ -72,6 +72,11 @@ import coil3.compose.AsyncImage
 import java.io.File
 import kotlinx.coroutines.launch
 import vn.nhom2.lokap.core.common.formatTimeAgo
+import vn.nhom2.lokap.core.designsystem.adaptive.CardMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LocalTabBarSpace
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.regionGradient
@@ -174,15 +179,12 @@ fun FeedScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding(),
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
         containerColor = colors.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            Spacer(
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .height(64.dp)
-            )
+            // Chừa chỗ thanh tab nổi (0 khi có rail); thanh hệ thống + tai thỏ đã trừ ở trên
+            Spacer(modifier = Modifier.height(LocalTabBarSpace.current))
         },
         topBar = {
             Column(
@@ -292,7 +294,16 @@ fun FeedScreen(
         }
 
         state.activeCommentPostId?.let { postId ->
-            PostCommentsSheet(postId = postId, onDismiss = { onAction(FeedAction.OnDismissComments) })
+            // Tác giả bài (nếu bài còn trong feed) được xoá bình luận của người khác
+            val postAuthorId = sequenceOf(state.friendPosts, state.allPublicPosts, state.explorePosts, state.nearbyPosts, state.landmarkPosts)
+                .flatMap { it.asSequence() }
+                .firstOrNull { it.id == postId }
+                ?.author?.id
+            PostCommentsSheet(
+                postId = postId,
+                onDismiss = { onAction(FeedAction.OnDismissComments) },
+                postAuthorId = postAuthorId
+            )
         }
 
         if (state.isProvincePickerOpen) {
@@ -351,7 +362,7 @@ private fun FeedTopBar(
                     color = colors.surfaceHigh,
                     border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.25f)),
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onSearchClick)
                 ) {
@@ -371,7 +382,7 @@ private fun FeedTopBar(
                         color = colors.surfaceHigh,
                         border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.25f)),
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onNotificationsClick)
                     ) {
@@ -456,7 +467,9 @@ private fun FeedTopBar(
                             FitText(
                                 text = tab.labelVi,
                                 fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                color = if (isSelected) colors.primary else colors.textSecondary
+                                color = if (isSelected) colors.primary else colors.textSecondary,
+                                // Không có mũi tên như tab Bạn bè: cho chữ rộng hơn để 320dp chữ 2.0 không bị cắt
+                                widthFraction = 0.85f
                             )
                         }
                     }
@@ -581,7 +594,8 @@ private fun FriendsVerticalPager(
                             }
                         },
                         onDragEnd = {
-                            if (overscrollPullDown > 130f) {
+                            // 130px ở 480dpi ≈ 43dp: giữ cảm giác kéo cũ trên mọi mật độ
+                            if (overscrollPullDown > 44.dp.toPx()) {
                                 onAction(FeedAction.OnSwipeDownToCamera)
                             }
                             overscrollPullDown = 0f
@@ -606,14 +620,12 @@ private fun FriendsVerticalPager(
     }
 }
 
-/** Chiều cao thanh điều hướng dưới (nổi trên Feed); Scaffold chừa sẵn khoảng này. */
-private val FEED_BOTTOM_NAV_HEIGHT = 64.dp
-
 /**
  * 1 ảnh ở tab Bạn bè (kiểu Locket): không mở màn nào khác.
  * Ảnh bạn bè (không công khai): thanh "Gửi tin nhắn…" + thả emoji. Ảnh của mình / ảnh công khai: số cảm xúc (+ bình luận).
  * Ảnh công khai của bạn bè: cả hàng số cảm xúc/bình luận/đăng lại lẫn thanh "Gửi tin nhắn…".
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LocketFriendPageItem(
     post: Post,
@@ -654,17 +666,20 @@ private fun LocketFriendPageItem(
         if (post.imageUrl.startsWith("/")) File(post.imageUrl) else post.imageUrl
     }
 
-    // Bàn phím mở: đẩy thanh nhắn tin lên sát bàn phím, ảnh tự thu nhỏ cho vừa (khu nội dung đã chừa thanh điều hướng)
+    // Bàn phím mở: đẩy thanh nhắn tin lên sát bàn phím, ảnh tự thu nhỏ cho vừa (khu nội dung đã chừa thanh tab)
     val density = LocalDensity.current
+    val tabBarSpace = LocalTabBarSpace.current
     val imeLift = with(density) {
         (WindowInsets.ime.getBottom(density) - WindowInsets.navigationBars.getBottom(density)).coerceAtLeast(0).toDp()
     }
-    val keyboardLift = (imeLift - FEED_BOTTOM_NAV_HEIGHT).coerceAtLeast(0.dp)
+    val keyboardLift = (imeLift - tabBarSpace).coerceAtLeast(0.dp)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(bottom = keyboardLift)
+            // Màn rộng: trang căn giữa, thanh nhắn tin không kéo dài hết bề ngang
+            .centeredMaxWidth(CardMaxWidth)
             .padding(horizontal = spacing.lg, vertical = spacing.sm),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -681,9 +696,11 @@ private fun LocketFriendPageItem(
                 onClick = { onAction(FeedAction.OnAuthorClick(reposter.id)) }
             )
         }
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f, fill = false)
+                // Màn rộng: ảnh không quá 520dp
+                .sizeIn(maxWidth = 520.dp, maxHeight = 520.dp)
                 .aspectRatio(1f, matchHeightConstraintsFirst = true)
                 .clip(shapes.card)
                 .background(regionGradient(post.location.provinceCode ?: post.id))
@@ -698,6 +715,9 @@ private fun LocketFriendPageItem(
                 )
             }
 
+            // Chữ lớn: pill khán giả chỉ còn icon, nhãn đọc qua contentDescription
+            val audienceLabel = if (post.audience == Audience.PUBLIC) "Công khai" else "Bạn bè"
+            val audienceIconOnly = isLargeFont()
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -712,18 +732,20 @@ private fun LocketFriendPageItem(
                 ) {
                     Icon(
                         imageVector = if (post.audience == Audience.PUBLIC) Icons.Rounded.Public else Icons.Filled.People,
-                        contentDescription = null,
+                        contentDescription = if (audienceIconOnly) audienceLabel else null,
                         tint = colors.buttonText,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(if (audienceIconOnly) 24.dp else 15.dp)
                     )
-                    Text(
-                        text = if (post.audience == Audience.PUBLIC) "Công khai" else "Bạn bè",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
-                        ),
-                        color = colors.buttonText
-                    )
+                    if (!audienceIconOnly) {
+                        Text(
+                            text = audienceLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            ),
+                            color = colors.buttonText
+                        )
+                    }
                 }
             }
 
@@ -740,7 +762,8 @@ private fun LocketFriendPageItem(
                         onClick = { onAction(FeedAction.OnLocationChipClick(post)) }
                     )
                     .padding(spacing.sm)
-                    .widthIn(max = 190.dp)
+                    // Máy thường giữ 190dp như cũ; ảnh nhỏ (máy 320dp) thì pill co theo ảnh
+                    .widthIn(max = minOf(190.dp, maxWidth * 0.55f))
                     .clip(shapes.pill)
                     .background(Color.Black.copy(alpha = 0.65f))
                     .indication(locationInteraction, ripple())
@@ -861,12 +884,17 @@ private fun LocketFriendPageItem(
                 Text(
                     text = post.author.displayName,
                     style = MaterialTheme.typography.titleSmall,
-                    color = colors.textPrimary
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Text(
                     text = "· $timeLabel",
                     style = MaterialTheme.typography.labelLarge,
-                    color = colors.textSecondary
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -887,15 +915,18 @@ private fun LocketFriendPageItem(
                 modifier = Modifier.padding(bottom = spacing.sm)
             )
 
-            post.sendState == PostSendState.SENT -> Row(
+            // Chữ lớn / máy hẹp: ❤ 💬 ↻ tự xuống dòng; cao ≥ chỗ giữ 56dp bên dưới để ảnh không nhảy
+            post.sendState == PostSendState.SENT -> FlowRow(
                 modifier = Modifier
+                    .heightIn(min = 56.dp)
                     .padding(bottom = spacing.sm)
                     .clip(shapes.pill)
                     .background(colors.surfaceHigh)
                     .border(1.dp, colors.outline, shapes.pill)
                     .padding(horizontal = spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(spacing.xs)
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(spacing.xs, Alignment.CenterVertically),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 ReactionCountButton(
                     reactions = post.reactions,
@@ -982,7 +1013,10 @@ private fun TwitterExploreFeed(
     val spacing = LokapTheme.spacing
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        // Màn rộng: cột bài không quá 600dp, căn giữa
+        modifier = Modifier
+            .fillMaxSize()
+            .centeredMaxWidth(600.dp),
         contentPadding = PaddingValues(
             start = spacing.md,
             end = spacing.md,
@@ -1020,7 +1054,8 @@ private fun TwitterExploreFeed(
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.ExtraBold,
                             color = colors.textPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1034,11 +1069,11 @@ private fun TwitterExploreFeed(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .heightIn(min = 50.dp)
                 ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1047,7 +1082,7 @@ private fun TwitterExploreFeed(
                             imageVector = Icons.Filled.Search,
                             contentDescription = "Tìm kiếm",
                             tint = if (locationSearchQuery.isNotEmpty()) colors.primary else colors.textSecondary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                         Box(
                             modifier = Modifier.weight(1f),
@@ -1071,15 +1106,17 @@ private fun TwitterExploreFeed(
                             )
                         }
                         if (locationSearchQuery.isNotEmpty()) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Xoá",
-                                tint = colors.textSecondary,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onAction(FeedAction.OnClearLocationSearch) }
-                            )
+                            IconButton(
+                                onClick = { onAction(FeedAction.OnClearLocationSearch) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Xoá tìm kiếm",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1157,9 +1194,7 @@ private fun ProvincePickerBottomSheet(
             val pName = post.location.provinceName.orEmpty()
             if (pName.isNotBlank()) {
                 val matched = ALL_VIETNAM_PROVINCES.firstOrNull {
-                    it.equals(pName, ignoreCase = true) ||
-                        it.contains(pName, ignoreCase = true) ||
-                        pName.contains(it, ignoreCase = true)
+                    post.location.matchesProvince(it)
                 } ?: pName
                 map[matched] = (map[matched] ?: 0) + 1
             }
@@ -1430,7 +1465,6 @@ private fun FriendSearchTabContent(
             ) {
                 items(state.searchResults, key = { it.id }) { user ->
                     val status = state.friendStatuses[user.id] ?: FriendStatus.NONE
-                    val isOnline = (user.id.hashCode() and 1) == 0
 
                     Row(
                         modifier = Modifier
@@ -1447,7 +1481,6 @@ private fun FriendSearchTabContent(
                             avatarUrl = user.avatarUrl,
                             displayName = user.displayName,
                             size = 42.dp,
-                            isOnline = isOnline,
                             onClick = { onAction(FeedAction.OnAuthorClick(user.id)) }
                         )
 
@@ -1480,7 +1513,7 @@ private fun FriendSearchTabContent(
                                     color = colors.surfaceHigh,
                                     border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.3f)),
                                     modifier = Modifier
-                                        .height(32.dp)
+                                        .heightIn(min = 32.dp)
                                         .clickable { onAction(FeedAction.OnToggleFriendRequest(user.id)) }
                                 ) {
                                     Row(
@@ -1511,7 +1544,7 @@ private fun FriendSearchTabContent(
                                     color = colors.surfaceHigh,
                                     border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.3f)),
                                     modifier = Modifier
-                                        .height(32.dp)
+                                        .heightIn(min = 32.dp)
                                         .clickable { onAction(FeedAction.OnAuthorClick(user.id)) }
                                 ) {
                                     Row(
@@ -1541,7 +1574,7 @@ private fun FriendSearchTabContent(
                                     shape = CircleShape,
                                     color = colors.primary,
                                     modifier = Modifier
-                                        .height(32.dp)
+                                        .heightIn(min = 32.dp)
                                         .clickable { onAction(FeedAction.OnToggleFriendRequest(user.id)) }
                                 ) {
                                     Row(
@@ -1586,13 +1619,14 @@ private fun FeedLoadingContent() {
     ) {
         ShimmerBox(
             modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
+                .weight(1f, fill = false)
+                .sizeIn(maxWidth = 520.dp, maxHeight = 520.dp)
+                .aspectRatio(1f, matchHeightConstraintsFirst = true)
         )
         ShimmerBox(
             modifier = Modifier
                 .width(180.dp)
-                .height(32.dp),
+                .heightIn(min = 32.dp),
             shape = LokapTheme.shapes.pill
         )
         ShimmerBox(
@@ -1620,6 +1654,17 @@ private fun formatFeedLocation(location: PostLocation): String {
 @Preview(name = "3. Feed - Đang tải (Shimmer)", showBackground = true, backgroundColor = 0xFF0B0B0D)
 @Composable
 private fun FeedLoadingPreview() {
+    LokapTheme {
+        FeedScreen(
+            state = FeedUiState(isLoading = true),
+            onAction = {}
+        )
+    }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun FeedLoadingAdaptivePreview() {
     LokapTheme {
         FeedScreen(
             state = FeedUiState(isLoading = true),

@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -40,10 +41,16 @@ import java.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import vn.nhom2.lokap.core.common.formatTimeAgo
+import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.AvatarRing
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.domain.model.Audience
+import vn.nhom2.lokap.domain.model.LocationLevel
 import vn.nhom2.lokap.domain.model.Post
+import vn.nhom2.lokap.domain.model.PostLocation
+import vn.nhom2.lokap.domain.model.PostSendState
+import vn.nhom2.lokap.domain.model.Reaction
+import vn.nhom2.lokap.domain.model.User
 
 /** Emoji thả khi nhấn đúp vào ảnh. */
 private const val DOUBLE_TAP_EMOJI = "😍"
@@ -60,6 +67,7 @@ data class RepostToggle(
  * Thẻ bài: tác giả, vị trí, chú thích, ảnh, hàng hành động (số cảm xúc → bảng chọn emoji, bình luận → popup).
  * Feed Khám phá và trang ảnh (mở từ Bản đồ, Hồ sơ, Album, Địa danh, Thông báo, Chat) dùng chung; không mở màn nào khác.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PostCard(
     post: Post,
@@ -209,7 +217,8 @@ fun PostCard(
                     label = if (post.audience == Audience.PUBLIC) "Công khai" else "Bạn bè",
                     background = colors.primary,
                     content = colors.buttonText,
-                    modifier = Modifier.align(Alignment.TopStart)
+                    modifier = Modifier.align(Alignment.TopStart),
+                    iconOnly = isLargeFont()
                 )
                 ImageChip(
                     icon = Icons.Filled.Schedule,
@@ -232,10 +241,12 @@ fun PostCard(
             }
         }
 
-        Row(
+        // Một hàng thì dàn hai đầu như cũ; chữ lớn / máy hẹp thì tự xuống dòng thay vì bị cắt
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
             ReactionCountButton(reactions = post.reactions, myReaction = post.myReaction, onReact = onReact)
             if (commentsCount != null) {
@@ -261,7 +272,9 @@ private fun ImageChip(
     label: String,
     background: Color,
     content: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Chữ lớn: chỉ icon, nhãn đọc qua contentDescription. */
+    iconOnly: Boolean = false
 ) {
     Row(
         modifier = modifier
@@ -272,12 +285,70 @@ private fun ImageChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = content, modifier = Modifier.size(15.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = content,
-            fontSize = 12.sp
+        Icon(
+            imageVector = icon,
+            contentDescription = if (iconOnly) label else null,
+            tint = content,
+            modifier = Modifier.size(if (iconOnly) 24.dp else 15.dp)
+        )
+        if (!iconOnly) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = content,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+@Preview(
+    name = "PostCard - 320dp chữ 2.0",
+    widthDp = 320,
+    fontScale = 2f,
+    showBackground = true,
+    backgroundColor = 0xFF121214
+)
+@Composable
+private fun PostCardNarrowLargeFontPreview() {
+    val now = Instant.parse("2026-11-20T10:00:00Z")
+    LokapTheme {
+        PostCard(
+            post = Post(
+                id = "preview_post",
+                author = User(
+                    id = "u_lan",
+                    username = "ngoclan",
+                    displayName = "Nguyễn Thị Ngọc Lan",
+                    avatarUrl = null
+                ),
+                imageUrl = "https://example.com/hoi-an.jpg",
+                caption = "Hoàng hôn phố cổ Hội An, đèn lồng sáng rực cả bờ sông Hoài",
+                audience = Audience.PUBLIC,
+                location = PostLocation(
+                    level = LocationLevel.PLACE,
+                    provinceCode = "48",
+                    provinceName = "Đà Nẵng",
+                    wardCode = null,
+                    wardName = "Hội An",
+                    placeName = "Phố cổ Hội An",
+                    landmarkId = null,
+                    lat = null,
+                    lng = null
+                ),
+                takenAt = now.minusSeconds(2 * 3_600),
+                publicVisibleAt = null,
+                reactions = listOf(Reaction("😍", 128), Reaction("🔥", 47), Reaction("😂", 9)),
+                myReaction = "😍",
+                sendState = PostSendState.SENT
+            ),
+            now = now,
+            onReact = {},
+            onAuthorClick = {},
+            commentsCount = 36,
+            onLocationClick = {},
+            repost = RepostToggle(isReposted = false, count = 12, enabled = true) {},
+            modifier = Modifier.padding(8.dp)
         )
     }
 }

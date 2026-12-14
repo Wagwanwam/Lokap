@@ -73,7 +73,7 @@ class RefreshPolicyTest {
     fun `Ban do mo man dung cache cho feed va dia danh, Thu lai thi tai that`() {
         val posts = RecordingPostRepository()
         val landmarks = RecordingLandmarkRepository()
-        val vm = MapViewModel(FakeLocationRepository(), posts, FakeSocialRepository(), landmarks)
+        val vm = MapViewModel(FakeLocationRepository(), posts, FakeSocialRepository(), landmarks, FakeAuthRepository())
         assertEquals(listOf(false), posts.forces)
         assertEquals(listOf(false), landmarks.forces)
 

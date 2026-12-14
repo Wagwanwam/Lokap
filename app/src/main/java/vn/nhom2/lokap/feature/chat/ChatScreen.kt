@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
@@ -40,6 +41,8 @@ import androidx.navigation.compose.composable
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import vn.nhom2.lokap.core.common.formatTimeAgo
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.readableOn
@@ -75,15 +78,24 @@ private val CropOptions = listOf(
     "BOTTOM" to "Phía dưới"
 )
 
+/** Khung chat từ bề rộng này (dp) mới được nới trần bong bóng và ảnh đính kèm. */
+private const val WIDE_CHAT_DP = 540f
+
+/** Bề rộng tối đa của bong bóng (dp): 78% phần nội dung khung chat, trần 300dp như cũ (420dp khi khung rộng). */
+internal fun bubbleMaxWidthDp(containerDp: Float): Float =
+    minOf(containerDp * 0.78f, if (containerDp < WIDE_CHAT_DP) 300f else 420f)
+
+/** Cạnh tối đa của ảnh đính kèm (dp): 220dp như cũ, 260dp khi khung rộng. */
+internal fun attachedPostMaxSideDp(containerDp: Float): Float =
+    if (containerDp < WIDE_CHAT_DP) 220f else 260f
+
 fun NavGraphBuilder.chatScreen(navController: NavController) {
     composable<Route.Chat> {
         ChatRoute(
             onNavigateBack = {
                 navController.popBackStackSafely()
             },
-            onNavigateToCamera = {
-                navController.navigateSingleTop(Route.Camera)
-            },
+            onNavigateToCamera = { navController.navigateSingleTop(it) },
             onNavigateToPostDetail = { postId ->
                 navController.navigateSingleTop(Route.PostDetail(id = postId))
             },
@@ -97,9 +109,10 @@ fun NavGraphBuilder.chatScreen(navController: NavController) {
 @Composable
 fun ChatRoute(
     onNavigateBack: () -> Unit,
-    onNavigateToCamera: () -> Unit,
+    onNavigateToCamera: (Route.DirectCamera) -> Unit,
     onNavigateToPostDetail: (String) -> Unit,
     onNavigateToProfile: (String) -> Unit,
+    showBackButton: Boolean = true,
     viewModel: ChatViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -128,9 +141,9 @@ fun ChatRoute(
                     focusManager.clearFocus(force = true)
                     onNavigateBack()
                 }
-                ChatEffect.NavigateToCamera -> {
+                is ChatEffect.NavigateToCamera -> {
                     focusManager.clearFocus(force = true)
-                    onNavigateToCamera()
+                    onNavigateToCamera(Route.DirectCamera(effect.recipientId, effect.recipientName))
                 }
                 is ChatEffect.NavigateToPostDetail -> {
                     focusManager.clearFocus(force = true)
@@ -146,16 +159,19 @@ fun ChatRoute(
 
     ChatScreen(
         uiState = uiState,
-        onAction = viewModel::onAction
+        onAction = viewModel::onAction,
+        showBackButton = showBackButton
     )
 }
 
+/** [showBackButton] = false khi Chat nằm ở khung phải cạnh Hộp thư (Expanded): Back hệ thống đóng khung. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
     uiState: ChatUiState,
     onAction: (ChatAction) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showBackButton: Boolean = true
 ) {
     if (uiState.editingMessage != null) ContentEditDialog("Sửa tin nhắn", uiState.editText, uiState.isSaving,
         { onAction(ChatAction.EditTextChanged(it)) }, { onAction(ChatAction.SaveEdit) }, { onAction(ChatAction.DismissEdit) })
@@ -167,7 +183,16 @@ fun ChatScreen(
     val activePreset = themeConfig.activePreset
     val hasCustomWallpaper = !themeConfig.customWallpaperUri.isNullOrBlank()
 
-    var pendingWallpaperUri by remember { mutableStateOf<String?>(null) }
+    // Giữ ảnh nền đang chọn khi xoay màn (hộp thoại cắt ảnh không mất)
+    var pendingWallpaperUri by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Lỗi thao tác hiện thông báo ngắn rồi xoá, khung chat vẫn giữ nguyên
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(uiState.actionError) {
+        val message = uiState.actionError ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        onAction(ChatAction.DismissActionError)
+    }
 
     val wallpaperAlignment = remember(themeConfig.wallpaperAlignment) {
         when (themeConfig.wallpaperAlignment) {
@@ -211,6 +236,8 @@ fun ChatScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                // Máy ngang: chừa tai thỏ/thanh điều hướng hai bên; đã tiêu thụ nên thanh dưới không cộng lại
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .imePadding()
         ) {
             ChatTopBar(
@@ -218,6 +245,7 @@ fun ChatScreen(
                 isFriendTyping = uiState.isFriendTyping,
                 activePreset = activePreset,
                 hasCustomWallpaper = hasCustomWallpaper,
+                showBackButton = showBackButton,
                 onBackClick = { onAction(ChatAction.NavigateBack) },
                 onProfileClick = { onAction(ChatAction.OpenFriendProfile) },
                 onThemeClick = { onAction(ChatAction.OpenThemeSheet) },
@@ -270,54 +298,69 @@ fun ChatScreen(
                         LaunchedEffect(newestKey) {
                             if (newestKey != null) listState.animateScrollToItem(0)
                         }
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            state = listState,
-                            reverseLayout = true,
-                            contentPadding = PaddingValues(
-                                horizontal = 12.dp,
-                                vertical = 8.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(
-                                items = uiState.timelineItems,
-                                key = { it.key },
-                                contentType = {
-                                    when (it) {
-                                        is ChatTimelineItem.DateHeader -> 0
-                                        is ChatTimelineItem.MessageNode -> 1
+                        val listPadding = 12.dp
+                        // Đo bề ngang khung chat một lần, bong bóng co theo khung (máy 320dp, khung phải ở Expanded)
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val contentWidth = (maxWidth - listPadding * 2).value.coerceAtLeast(0f)
+                            val maxBubble = bubbleMaxWidthDp(contentWidth).dp
+                            val maxAttachedSide = attachedPostMaxSideDp(contentWidth).dp
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                state = listState,
+                                reverseLayout = true,
+                                contentPadding = PaddingValues(
+                                    horizontal = listPadding,
+                                    vertical = 8.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(
+                                    items = uiState.timelineItems,
+                                    key = { it.key },
+                                    contentType = {
+                                        when (it) {
+                                            is ChatTimelineItem.DateHeader -> 0
+                                            is ChatTimelineItem.MessageNode -> 1
+                                        }
                                     }
-                                }
-                            ) { item ->
-                                when (item) {
-                                    is ChatTimelineItem.DateHeader -> {
-                                        ChatDateSeparator(
-                                            label = item.label,
-                                            hasCustomWallpaper = hasCustomWallpaper
-                                        )
-                                    }
+                                ) { item ->
+                                    when (item) {
+                                        is ChatTimelineItem.DateHeader -> {
+                                            ChatDateSeparator(
+                                                label = item.label,
+                                                hasCustomWallpaper = hasCustomWallpaper
+                                            )
+                                        }
 
-                                    is ChatTimelineItem.MessageNode -> {
-                                        ChatMessageBubbleItem(
-                                            node = item,
-                                            now = uiState.now,
-                                            themeConfig = themeConfig,
-                                            onPostClick = { postId ->
-                                                onAction(ChatAction.OpenPostDetail(postId))
-                                            },
-                                            onEdit = { onAction(ChatAction.EditMessage(item.message)) },
-                                            onDelete = { onAction(ChatAction.DeleteMessage(item.message.id)) },
-                                            onRetryClick = { messageId ->
-                                                onAction(ChatAction.RetryMessage(messageId))
-                                            }
-                                        )
+                                        is ChatTimelineItem.MessageNode -> {
+                                            ChatMessageBubbleItem(
+                                                node = item,
+                                                canMessage = uiState.isFriendStatusValid,
+                                                now = uiState.now,
+                                                themeConfig = themeConfig,
+                                                maxBubbleWidth = maxBubble,
+                                                maxAttachedSide = maxAttachedSide,
+                                                onPostClick = { postId ->
+                                                    onAction(ChatAction.OpenPostDetail(postId))
+                                                },
+                                                onEdit = { onAction(ChatAction.EditMessage(item.message)) },
+                                                onDelete = { onAction(ChatAction.DeleteMessage(item.message.id)) },
+                                                onRetryClick = { messageId ->
+                                                    onAction(ChatAction.RetryMessage(messageId))
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
             }
 
             ChatBottomInputBar(
@@ -367,6 +410,7 @@ private fun ChatTopBar(
     isFriendTyping: Boolean,
     activePreset: ChatThemePreset,
     hasCustomWallpaper: Boolean,
+    showBackButton: Boolean,
     onBackClick: () -> Unit,
     onProfileClick: () -> Unit,
     onThemeClick: () -> Unit,
@@ -385,19 +429,24 @@ private fun ChatTopBar(
                 .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onBackClick),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Quay lại",
-                    tint = if (hasCustomWallpaper) Color.White else colors.textPrimary,
-                    modifier = Modifier.size(26.dp)
-                )
+            if (showBackButton) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onBackClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Quay lại",
+                        tint = if (hasCustomWallpaper) Color.White else colors.textPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            } else {
+                // Khung phải (Expanded): không có nút Quay lại, giữ chỗ để tiêu đề không lệch
+                Spacer(modifier = Modifier.width(48.dp))
             }
 
             if (friend != null) {
@@ -409,18 +458,12 @@ private fun ChatTopBar(
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.BottomEnd) {
-                        AvatarRing(
-                            avatarUrl = friend.avatarUrl,
-                            displayName = friend.displayName,
-                            size = 42.dp,
-                            onClick = onProfileClick
-                        )
-                        OnlineIndicatorDot(
-                            size = 11.dp,
-                            isOnline = true
-                        )
-                    }
+                    AvatarRing(
+                        avatarUrl = friend.avatarUrl,
+                        displayName = friend.displayName,
+                        size = 42.dp,
+                        onClick = onProfileClick
+                    )
 
                     Spacer(modifier = Modifier.width(10.dp))
 
@@ -435,7 +478,7 @@ private fun ChatTopBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val subtitleText = if (isFriendTyping) "Đang nhập…" else "Đang hoạt động"
+                        val subtitleText = if (isFriendTyping) "Đang nhập…" else friend.username.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
                         val subtitleColor = if (isFriendTyping) activePreset.primaryColor else if (hasCustomWallpaper) Color.White.copy(alpha = 0.75f) else colors.textSecondary
                         Text(
                             text = subtitleText,
@@ -443,7 +486,9 @@ private fun ChatTopBar(
                                 fontWeight = if (isFriendTyping) FontWeight.SemiBold else FontWeight.Normal,
                                 fontSize = 14.sp
                             ),
-                            color = subtitleColor
+                            color = subtitleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -517,8 +562,11 @@ private fun ChatDateSeparator(
 @Composable
 private fun ChatMessageBubbleItem(
     node: ChatTimelineItem.MessageNode,
+    canMessage: Boolean,
     now: java.time.Instant,
     themeConfig: ChatThemeConfig,
+    maxBubbleWidth: Dp,
+    maxAttachedSide: Dp,
     onPostClick: (String) -> Unit,
     onRetryClick: (String) -> Unit,
     onEdit: () -> Unit,
@@ -537,7 +585,7 @@ private fun ChatMessageBubbleItem(
         (message.attachedPost == null || message.body != message.attachedPost.caption)
     // Nhấn giữ tin nhắn → popup tuỳ chọn. Chỉ sửa/xoá tin của mình đã gửi xong.
     val canCopy = shouldShowBody
-    val canEdit = isMine && !isPending && shouldShowBody
+    val canEdit = canMessage && isMine && !isPending && shouldShowBody
     val canDelete = isMine && !isPending
     val hasMenu = canCopy || canEdit || canDelete
     var isMenuOpen by remember { mutableStateOf(false) }
@@ -575,6 +623,7 @@ private fun ChatMessageBubbleItem(
                 if (message.attachedPost != null) {
                     AttachedLocketPostCard(
                         post = message.attachedPost,
+                        maxSide = maxAttachedSide,
                         onClick = { onPostClick(message.attachedPost.id) },
                         onLongClick = openMenu
                     )
@@ -599,7 +648,7 @@ private fun ChatMessageBubbleItem(
 
                     Box(
                         modifier = Modifier
-                            .widthIn(max = 300.dp)
+                            .widthIn(max = maxBubbleWidth)
                             .clip(bubbleShape)
                             .then(bubbleBackground)
                             .combinedClickable(
@@ -729,10 +778,11 @@ private fun PhotoReplyCard(
     val shape = RoundedCornerShape(28.dp)
     val timeLabel = remember(post.takenAt, now) { formatTimeAgo(post.takenAt, now) }
 
+    // min(86% khung chat, 360dp): giới hạn trước fillMaxWidth thì khung phải ở Expanded mới không ra ảnh khổng lồ
     Box(
         modifier = Modifier
+            .widthIn(max = 360.dp / 0.86f)
             .fillMaxWidth(0.86f)
-            .widthIn(max = 360.dp)
             .aspectRatio(1f)
             .clip(shape)
             .background(colors.surfaceHigh)
@@ -807,6 +857,7 @@ private fun PhotoReplyCard(
 @Composable
 private fun AttachedLocketPostCard(
     post: Post,
+    maxSide: Dp,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?
 ) {
@@ -814,9 +865,13 @@ private fun AttachedLocketPostCard(
     val spacing = LokapTheme.spacing
     val cardShape = RoundedCornerShape(20.dp)
 
+    // Ảnh vuông = min(62% khung chat, maxSide). Giới hạn đặt TRƯỚC fillMaxWidth:
+    // widthIn đặt sau fillMaxWidth(fraction) không còn tác dụng vì bề ngang đã bị cố định
     Box(
         modifier = Modifier
-            .size(220.dp)
+            .widthIn(max = maxSide / 0.62f)
+            .fillMaxWidth(0.62f)
+            .aspectRatio(1f)
             .clip(cardShape)
             .background(colors.surfaceHigh)
             .combinedClickable(
@@ -1008,9 +1063,8 @@ private fun ChatBottomInputBar(
                     modifier = Modifier.size(30.dp)
                 )
                 Spacer(modifier = Modifier.width(spacing.sm))
-                // Chốt 06/11: icon khoá + chữ ngắn nói rõ lý do bị khoá
                 Text(
-                    text = "Chưa là bạn",
+                    text = "Chỉ bạn bè mới có thể nhắn tin",
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.Medium,
                         fontSize = 16.sp
@@ -1037,7 +1091,7 @@ private fun ChatBottomInputBar(
             val plusCircle = activePreset.primaryColor.copy(alpha = 0.12f).compositeOver(colors.surface)
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(if (hasCustomWallpaper) Color.White.copy(alpha = 0.16f) else activePreset.primaryColor.copy(alpha = 0.12f))
                     .clickable(onClick = onCameraClick),
@@ -1092,7 +1146,7 @@ private fun ChatBottomInputBar(
             if (canSend) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(activePreset.primaryColor)
                         .clickable(onClick = onSendClick),
@@ -1102,12 +1156,12 @@ private fun ChatBottomInputBar(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
                         contentDescription = "Gửi",
                         tint = Color.White,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             } else {
                 Box(
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(48.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1133,6 +1187,7 @@ private fun ChatThemeBottomSheet(
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
+    val largeFont = isLargeFont()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val galleryLauncher = rememberLauncherForActivityResult(
@@ -1149,9 +1204,11 @@ private fun ChatThemeBottomSheet(
         containerColor = colors.surface,
         dragHandle = null
     ) {
+        // Cuộn được: máy 320dp chữ 2.0 không đủ cao cho cả hai hàng màu
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = spacing.md, vertical = spacing.md),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -1166,17 +1223,15 @@ private fun ChatThemeBottomSheet(
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.5.sp
                     ),
-                    color = colors.textPrimary
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f)
                 )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(30.dp)
-                ) {
+                IconButton(onClick = onDismiss) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Đóng",
                         tint = colors.textSecondary,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
@@ -1231,27 +1286,32 @@ private fun ChatThemeBottomSheet(
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 14.5.sp
                                 ),
-                                color = colors.textPrimary
+                                color = colors.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = "Chọn ảnh và cắt chỉnh vừa màn hình",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                color = colors.textSecondary
-                            )
+                            // Chữ lớn: bỏ dòng giải thích để nút bên phải còn chỗ
+                            if (!largeFont) {
+                                Text(
+                                    text = "Chọn ảnh và cắt chỉnh vừa màn hình",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    color = colors.textSecondary
+                                )
+                            }
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         if (!themeConfig.customWallpaperUri.isNullOrBlank()) {
-                            IconButton(
-                                onClick = onRemoveCustomWallpaper,
-                                modifier = Modifier.size(34.dp)
-                            ) {
+                            IconButton(onClick = onRemoveCustomWallpaper) {
                                 Icon(
                                     imageVector = Icons.Rounded.Delete,
                                     contentDescription = "Gỡ ảnh",
                                     tint = colors.error,
-                                    modifier = Modifier.size(21.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
                         }
@@ -1260,7 +1320,7 @@ private fun ChatThemeBottomSheet(
                             shape = RoundedCornerShape(12.dp),
                             color = colors.primary,
                             modifier = Modifier
-                                .height(32.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable { galleryLauncher.launch("image/*") }
                         ) {
@@ -1274,7 +1334,8 @@ private fun ChatThemeBottomSheet(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.5.sp
                                     ),
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -1417,6 +1478,7 @@ private fun WallpaperCropDialog(
     onDismiss: () -> Unit
 ) {
     val colors = LokapTheme.colors
+    val largeFont = isLargeFont()
     var selectedAlignment by remember { mutableStateOf("CENTER") }
 
     val alignment = when (selectedAlignment) {
@@ -1435,9 +1497,11 @@ private fun WallpaperCropDialog(
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {
+            // Cuộn được: máy thấp hoặc chữ lớn vẫn kéo tới nút cuối
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -1448,13 +1512,14 @@ private fun WallpaperCropDialog(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Crop,
                             contentDescription = null,
                             tint = colors.primary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                         Text(
                             text = "Căn vị trí ảnh nền",
@@ -1465,23 +1530,24 @@ private fun WallpaperCropDialog(
                             color = colors.textPrimary
                         )
                     }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(28.dp)
-                    ) {
+                    IconButton(onClick = onDismiss) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Huỷ",
                             tint = colors.textSecondary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
 
+                // Khung 4:3 cao tối đa 280dp, căn giữa. wrapContentWidth bỏ bề ngang cố định để aspectRatio
+                // thu bề ngang khi chạm trần 280dp (nếu không ảnh sẽ tràn ra ngoài khung)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(280.dp)
+                        .wrapContentWidth()
+                        .heightIn(max = 280.dp)
+                        .aspectRatio(4f / 3f)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color(0xFF181A20))
                 ) {
@@ -1523,57 +1589,57 @@ private fun WallpaperCropDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CropOptions.forEach { (alignKey, label) ->
-                        val isSelected = selectedAlignment == alignKey
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) colors.primary.copy(alpha = 0.15f) else colors.surfaceHigh,
-                            border = if (isSelected) BorderStroke(1.dp, colors.primary) else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { selectedAlignment = alignKey }
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = if (isSelected) colors.primary else colors.textPrimary
-                                )
-                            }
+                // Chữ lớn: ba lựa chọn xếp dọc, mỗi nút đủ chỗ cho chữ một dòng
+                if (largeFont) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CropOptions.forEach { (alignKey, label) ->
+                            CropOptionChip(
+                                label = label,
+                                isSelected = selectedAlignment == alignKey,
+                                onClick = { selectedAlignment = alignKey },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CropOptions.forEach { (alignKey, label) ->
+                            CropOptionChip(
+                                label = label,
+                                isSelected = selectedAlignment == alignKey,
+                                onClick = { selectedAlignment = alignKey },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
 
-                Row(
+                // FlowRow: không đủ chỗ thì nút Đặt xuống dòng thay vì bị ép hẹp
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onDismiss) {
                         Text(
                             text = "Huỷ",
                             style = MaterialTheme.typography.labelMedium,
-                            color = colors.textSecondary
+                            color = colors.textSecondary,
+                            maxLines = 1
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.primary,
                         modifier = Modifier
-                            .height(36.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { onConfirm(selectedAlignment) }
                     ) {
@@ -1587,12 +1653,50 @@ private fun WallpaperCropDialog(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 ),
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/** Một lựa chọn căn ảnh nền: cao ≥ 48dp, chữ một dòng. */
+@Composable
+private fun CropOptionChip(
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (isSelected) colors.primary.copy(alpha = 0.15f) else colors.surfaceHigh,
+        border = if (isSelected) BorderStroke(1.dp, colors.primary) else null,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = if (isSelected) colors.primary else colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1621,5 +1725,51 @@ private fun ChatLoadingSkeleton() {
                 )
             }
         }
+    }
+}
+
+// ---------- Preview cỡ màn khó (320dp, chữ lớn, ngang, tablet) ----------
+
+@LokapAdaptivePreviews
+@Composable
+private fun ChatScreenAdaptivePreview() {
+    val now = java.time.Instant.parse("2026-11-20T08:00:00Z")
+    val friend = User(id = "u1", username = "an.nguyen", displayName = "Nguyễn Văn An", avatarUrl = null)
+    fun node(id: String, mine: Boolean, body: String, minutesAgo: Long) = ChatTimelineItem.MessageNode(
+        message = Message(
+            id = id,
+            conversationId = "c1",
+            senderId = if (mine) "me" else friend.id,
+            body = body,
+            replyToPost = null,
+            attachedPost = null,
+            createdAt = now.minusSeconds(minutesAgo * 60),
+            sendState = PostSendState.SENT,
+            seen = true
+        ),
+        isMine = mine,
+        isLatestMyMessage = mine && id == "m3"
+    )
+    LokapTheme {
+        ChatScreen(
+            uiState = ChatUiState(
+                conversationId = "c1",
+                friend = friend,
+                isFriendStatusValid = true,
+                timelineItems = listOf(
+                    node("m3", mine = true, body = "Ok, 7 giờ nhé!", minutesAgo = 1),
+                    node(
+                        "m2",
+                        mine = false,
+                        body = "Tối nay đi ăn bún chả ở phố cổ không? Quán này ngon lắm, mình mới thử tuần trước.",
+                        minutesAgo = 5
+                    ),
+                    node("m1", mine = true, body = "Chào An 👋", minutesAgo = 10),
+                    ChatTimelineItem.DateHeader(id = "d1", label = "Hôm nay")
+                ),
+                now = now
+            ),
+            onAction = {}
+        )
     }
 }

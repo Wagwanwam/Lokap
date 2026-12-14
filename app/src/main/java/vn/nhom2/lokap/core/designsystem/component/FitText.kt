@@ -17,6 +17,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -61,6 +62,8 @@ fun FitText(
                 ),
                 maxLines = 1,
                 softWrap = false,
+                // Chữ hệ thống rất lớn (2.0): cỡ nhỏ nhất vẫn tràn thì có "…" thay vì cắt cụt
+                overflow = TextOverflow.Ellipsis,
                 autoSize = TextAutoSize.StepBased(
                     minFontSize = minFontSize,
                     maxFontSize = maxFontSize,

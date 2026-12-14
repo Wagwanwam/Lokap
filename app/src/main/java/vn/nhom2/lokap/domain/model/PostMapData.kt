@@ -17,7 +17,8 @@ fun mapBubblesFromPosts(posts: List<Post>, zoom: Float, friendIds: Set<String>):
             location.level == LocationLevel.PROVINCE ->
                 location.provinceCode?.takeIf { zoom < PROVINCE_WIDE_MAX_ZOOM }?.let { MapBubbleType.PROVINCE_WIDE to it }
             zoom < 13f -> location.wardCode?.let { MapBubbleType.WARD to it }
-            location.level == LocationLevel.PLACE -> MapBubbleType.PLACE to post.id
+            // Cùng địa điểm (cùng tên + cùng toạ độ công khai) gom một bong bóng, đếm đủ số ảnh
+            location.level == LocationLevel.PLACE -> MapBubbleType.PLACE to placeKey(post)
             else -> null
         }
     }
@@ -35,11 +36,17 @@ fun mapBubblesFromPosts(posts: List<Post>, zoom: Float, friendIds: Set<String>):
             MapBubbleType.LANDMARK -> null
         } ?: return@mapNotNull null
         MapBubble(
-            id = "${type.name}_$code", type = type, code = code, label = label,
+            // Bong bóng địa điểm: code = ảnh mới nhất để bấm vào mở đúng ảnh đó
+            id = "${type.name}_$code", type = type, code = if (type == MapBubbleType.PLACE) cover.id else code, label = label,
             lat = location.lat!!, lng = location.lng!!, postCount = group.size,
             coverImageUrl = cover.imageUrl, hasFriendPosts = group.any { it.author.id in friendIds }
         )
     }
+}
+
+private fun placeKey(post: Post): String {
+    val location = post.location
+    return "${location.placeName.orEmpty().lowercase()}@${location.lat}:${location.lng}"
 }
 
 /** Địa danh suy ra từ bài đã tải (khi chưa có danh mục, hoặc ở bản đồ Hồ sơ). Ảnh bìa: nhiều cảm xúc nhất. */

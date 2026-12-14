@@ -1,6 +1,7 @@
 // Test Security Rules bằng 3 tài khoản: alice (tác giả), bob (bạn của alice), carol (người lạ).
 // Chạy: cd firebase && npm install && npm test   (cần Java 21+ cho Firestore Emulator)
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import {
@@ -18,6 +19,8 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
+  limit,
   orderBy,
   query,
   serverTimestamp,
@@ -36,7 +39,7 @@ let env;
 /** Đã xác nhận email (rules yêu cầu khi ghi). */
 const as = (uid, verified = true) => env.authenticatedContext(uid, { email_verified: verified }).firestore();
 
-const profile = (username, createdAt = ago(2 * DAY)) => ({
+const profile = (username, createdAt = ago(30 * DAY)) => ({
   username,
   displayName: username.toUpperCase(),
   searchName: username,
@@ -75,6 +78,41 @@ const post = (over = {}) => ({
   ...over
 });
 
+/** Ảnh Cloudinary của bài: public_id kết thúc bằng id bài (rules bắt khớp). */
+const imageFor = (id, authorId = 'alice') => ({
+  imageUrl: `https://res.cloudinary.com/demo/image/upload/v1763360000/lokap/posts/${authorId}/${id}.jpg`,
+  imagePublicId: `lokap/posts/${authorId}/${id}`
+});
+/** Đổi ảnh mặc định của post() thành ảnh đúng của bài `id` (test nào tự đặt ảnh thì giữ nguyên). */
+const bindImage = (id, data) =>
+  data.imagePublicId === 'lokap/posts/alice/x' ? { ...data, ...imageFor(id, data.authorId) } : data;
+
+/** Tạo địa danh kèm bộ đếm hạn mức (rules bắt buộc cùng lệnh ghi). */
+const createLandmarkWithQuota = (db, uid, id, data, quota = {}) => {
+  const batch = writeBatch(db);
+  batch.set(doc(db, `landmarks/${id}`), { ...data, createdAt: serverTimestamp() });
+  batch.set(doc(db, `users/${uid}/quota/landmarks`), {
+    windowStart: serverTimestamp(), count: 1, lastLandmarkId: id, updatedAt: serverTimestamp(), ...quota
+  });
+  return batch.commit();
+};
+
+/** Báo cáo bài: phiếu + đếm (+ trạng thái, + thông báo ẩn cho tác giả alice). */
+const reportPost = (db, uid, postId, count, status, notice) => {
+  const batch = writeBatch(db);
+  batch.set(doc(db, `posts/${postId}/reports/${uid}`), { reason: 'spam', createdAt: serverTimestamp() });
+  batch.update(doc(db, `posts/${postId}`), status ? { reportCount: count, status } : { reportCount: count });
+  if (notice) batch.set(doc(db, `users/alice/notifications/hidden_${postId}_${count}`), notice);
+  return batch.commit();
+};
+const hiddenNotice = (type, sourceId, over = {}) => ({
+  type, actorId: null, postId: type === 'POST_HIDDEN' ? sourceId : null, conversationId: null,
+  sourceId, createdAt: serverTimestamp(), isRead: false, ...over
+});
+
+/** id địa danh như app: "vm_" + 20 ký tự hex đầu của SHA-256(vietmapRef). */
+const lmId = (ref) => 'vm_' + createHash('sha256').update(ref, 'utf8').digest('hex').slice(0, 20);
+
 before(async () => {
   env = await initializeTestEnvironment({
     projectId: 'demo-lokap',
@@ -88,9 +126,11 @@ beforeEach(async () => {
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await setDoc(doc(db, 'users/alice'), profile('alice'));
-    await setDoc(doc(db, 'users/bob'), profile('bob'));
+    await setDoc(doc(db, 'users/alice'), { ...profile('alice'), friendCount: 1 });
+    await setDoc(doc(db, 'users/bob'), { ...profile('bob'), friendCount: 1 });
     await setDoc(doc(db, 'users/carol'), profile('carol'));
+    // Người lạ "đáng tin" để báo cáo: tài khoản 30 ngày, có 1 bạn (không phải bạn của alice)
+    await setDoc(doc(db, 'users/erin'), { ...profile('erin'), friendCount: 1 });
     await setDoc(doc(db, 'users/newbie'), profile('newbie', ago(60_000)));
     await setDoc(doc(db, 'friendships/alice_bob'), {
       users: ['alice', 'bob'], requesterId: 'alice', addresseeId: 'bob', status: 'accepted', createdAt: ago(DAY)
@@ -115,6 +155,50 @@ const discover = (db, before = Date.now() - 2 * 60_000) =>
     where('publicVisibleAt', '<=', Timestamp.fromMillis(before)),
     orderBy('publicVisibleAt', 'desc')
   ));
+
+describe('Đăng ký nhận push theo tài khoản', () => {
+  const registration = (extra = {}) => ({
+    token: 'fcm-token-alice', platform: 'android', enabled: true, updatedAt: serverTimestamp(), ...extra
+  });
+  test('chủ tài khoản đã xác nhận email có thể tạo, làm mới, tắt và xoá thiết bị', async () => {
+    const ref = doc(as('alice'), 'users/alice/devices/install-1');
+    await assertSucceeds(setDoc(ref, registration()));
+    await assertSucceeds(setDoc(ref, registration({ token: 'refreshed-token' })));
+    await assertSucceeds(updateDoc(ref, { enabled: false, updatedAt: serverTimestamp() }));
+    assert.equal((await assertSucceeds(getDoc(ref))).data().enabled, false);
+    await assertSucceeds(getDocs(collection(as('alice'), 'users/alice/devices')));
+    await assertSucceeds(deleteDoc(ref));
+  });
+  test('người khác và khách không thể đọc, ghi hoặc xoá token của tài khoản', async () => {
+    await setDoc(doc(as('alice'), 'users/alice/devices/install-1'), registration());
+    for (const db of [as('bob'), env.unauthenticatedContext().firestore()]) {
+      const ref = doc(db, 'users/alice/devices/install-1');
+      await assertFails(getDoc(ref));
+      await assertFails(getDocs(collection(db, 'users/alice/devices')));
+      await assertFails(setDoc(ref, registration({ token: 'hijacked-token' })));
+      await assertFails(deleteDoc(ref));
+    }
+  });
+  test('không cho đăng ký trước khi xác nhận email hoặc hoàn thành hồ sơ', async () => {
+    await assertFails(setDoc(doc(as('alice', false), 'users/alice/devices/install-1'), registration()));
+    await assertFails(setDoc(doc(as('no-profile'), 'users/no-profile/devices/install-1'), registration()));
+  });
+  test('giới hạn schema, kiểu dữ liệu và thời gian server của registration', async () => {
+    const ref = doc(as('alice'), 'users/alice/devices/install-1');
+    for (const extra of [
+      { token: '' }, { token: 123 }, { token: 'x'.repeat(4097) },
+      { platform: 'ios' }, { enabled: 'true' }, { updatedAt: ago(DAY) }, { admin: true }
+    ]) await assertFails(setDoc(ref, registration(extra)));
+    await assertFails(setDoc(ref, { token: 'token', platform: 'android', updatedAt: serverTimestamp() }));
+    await assertFails(setDoc(doc(as('alice'), 'users/alice/devices/bad id'), registration()));
+  });
+  test('client không được đọc hay tạo checkpoint của server', async () => {
+    const ref = doc(as('alice'), 'pushDeliveries/receipt');
+    await assertFails(getDoc(ref));
+    await assertFails(setDoc(ref, { status: 'complete' }));
+    await assertFails(deleteDoc(ref));
+  });
+});
 
 describe('Đọc bài theo luật hiển thị', () => {
   test('bạn thấy bài bạn bè, bài gửi riêng và cả bài public đang hẹn giờ', async () => {
@@ -159,7 +243,7 @@ describe('Đọc bài theo luật hiển thị', () => {
 describe('Tạo bài', () => {
   const create = (db, id, data, withLocation = true) => {
     const batch = writeBatch(db);
-    batch.set(doc(db, `posts/${id}`), { ...data, createdAt: serverTimestamp() });
+    batch.set(doc(db, `posts/${id}`), { ...bindImage(id, data), createdAt: serverTimestamp() });
     if (withLocation) batch.set(doc(db, `posts/${id}/private/location`), { lat: 16.07, lng: 108.22, accuracyM: 20 });
     return batch.commit();
   };
@@ -211,30 +295,56 @@ describe('Cảm xúc, rời danh sách xem, báo cáo', () => {
     await assertSucceeds(updateDoc(doc(as('bob'), 'posts/friends'), { viewerIds: arrayRemove('bob') }));
   });
 
-  const report = (db, uid, postId, count, status) => {
-    const batch = writeBatch(db);
-    batch.set(doc(db, `posts/${postId}/reports/${uid}`), { reason: 'spam', createdAt: serverTimestamp() });
-    batch.update(doc(db, `posts/${postId}`), status ? { reportCount: count, status } : { reportCount: count });
-    return batch.commit();
-  };
-
   test('báo cáo tăng đúng 1 và kèm phiếu', async () => {
-    await assertFails(report(as('carol'), 'carol', 'publicNow', 2));
-    await assertSucceeds(report(as('carol'), 'carol', 'publicNow', 1));
+    await assertFails(reportPost(as('erin'), 'erin', 'publicNow', 2));
+    await assertSucceeds(reportPost(as('erin'), 'erin', 'publicNow', 1));
     // Báo cáo lần 2 cùng người bị chặn
-    await assertFails(report(as('carol'), 'carol', 'publicNow', 2));
+    await assertFails(reportPost(as('erin'), 'erin', 'publicNow', 2));
   });
 
-  test('tài khoản mới dưới 24 giờ không báo cáo được', async () => {
-    await assertFails(report(as('newbie'), 'newbie', 'publicNow', 1));
+  test('phiếu chỉ tính từ tài khoản từ 7 ngày và có ít nhất 1 bạn', async () => {
+    await assertFails(reportPost(as('newbie'), 'newbie', 'publicNow', 1));
+    await assertFails(reportPost(as('carol'), 'carol', 'publicNow', 1)); // 30 ngày nhưng chưa có bạn
+    await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'users/erin'), { createdAt: ago(6 * DAY) }));
+    await assertFails(reportPost(as('erin'), 'erin', 'publicNow', 1));
   });
 
-  test('phiếu thứ 3 phải ẩn bài', async () => {
+  test('phiếu thứ 3 phải ẩn bài và báo tác giả, không lộ người báo cáo', async () => {
     await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'posts/publicNow'), { reportCount: 2 }));
-    await assertFails(report(as('carol'), 'carol', 'publicNow', 3));
-    await assertSucceeds(report(as('carol'), 'carol', 'publicNow', 3, 'hidden'));
+    await assertFails(reportPost(as('erin'), 'erin', 'publicNow', 3));
+    await assertFails(reportPost(as('erin'), 'erin', 'publicNow', 3, 'hidden'));
+    await assertFails(reportPost(as('erin'), 'erin', 'publicNow', 3, 'hidden',
+      hiddenNotice('POST_HIDDEN', 'publicNow', { actorId: 'erin' })));
+    await assertSucceeds(reportPost(as('erin'), 'erin', 'publicNow', 3, 'hidden', hiddenNotice('POST_HIDDEN', 'publicNow')));
+    const notice = await assertSucceeds(getDoc(doc(as('alice'), 'users/alice/notifications/hidden_publicNow_3')));
+    assert.equal(notice.data().actorId, null);
   });
 });
+
+function changeFriendship(db, actor, peer, accept) {
+  const pairId = [actor, peer].sort().join('_');
+  const batch = writeBatch(db);
+  const ref = doc(db, 'friendships', pairId);
+  if (accept) batch.update(ref, { status: 'accepted', acceptedAt: serverTimestamp() });
+  else batch.delete(ref);
+  batch.set(doc(db, 'friendChanges', actor), { pairId, changedAt: serverTimestamp() });
+  for (const id of [actor, peer]) batch.update(doc(db, 'users', id), { friendCount: increment(accept ? 1 : -1) });
+  return batch;
+}
+
+function blockPair(db, me, other, friends = false) {
+  const users = [me, other].sort();
+  const batch = friends ? changeFriendship(db, me, other, false) : writeBatch(db);
+  batch.set(doc(db, 'feedExclusions', users.join('_')), { users });
+  batch.set(doc(db, 'blocks', me + '_' + other),
+    { blockerId: me, blockedId: other, createdAt: serverTimestamp() });
+  return batch.commit();
+}
+
+function unblockPair(db, me, other) {
+  return writeBatch(db).delete(doc(db, 'blocks', me + '_' + other))
+    .delete(doc(db, 'feedExclusions', [me, other].sort().join('_'))).commit();
+}
 
 describe('Bạn bè và chặn', () => {
   const request = (db, from, to) => setDoc(doc(db, `friendships/${[from, to].sort().join('_')}`), {
@@ -244,16 +354,20 @@ describe('Bạn bè và chặn', () => {
   test('mời kết bạn rồi người được mời chấp nhận', async () => {
     await assertSucceeds(request(as('carol'), 'carol', 'bob'));
     await assertFails(updateDoc(doc(as('carol'), 'friendships/bob_carol'), { status: 'accepted', acceptedAt: serverTimestamp() }));
-    await assertSucceeds(updateDoc(doc(as('bob'), 'friendships/bob_carol'), { status: 'accepted', acceptedAt: serverTimestamp() }));
+    const bob = as('bob');
+    await assertFails(updateDoc(doc(bob, 'friendships/bob_carol'), { status: 'accepted', acceptedAt: serverTimestamp() }));
+    await assertSucceeds(changeFriendship(bob, 'bob', 'carol', true).commit());
+    assert.equal((await getDoc(doc(bob, 'users/bob'))).data().friendCount, 2);
+    assert.equal((await getDoc(doc(bob, 'users/carol'))).data().friendCount, 1);
   });
 
   test('bị chặn thì không mời được', async () => {
-    await assertSucceeds(setDoc(doc(as('bob'), 'blocks/bob_carol'), { blockerId: 'bob', blockedId: 'carol', createdAt: serverTimestamp() }));
+    await assertSucceeds(blockPair(as('bob'), 'bob', 'carol'));
     await assertFails(request(as('carol'), 'carol', 'bob'));
   });
 
   test('chỉ người chặn đọc được danh sách chặn của mình', async () => {
-    await assertSucceeds(setDoc(doc(as('bob'), 'blocks/bob_carol'), { blockerId: 'bob', blockedId: 'carol', createdAt: serverTimestamp() }));
+    await assertSucceeds(blockPair(as('bob'), 'bob', 'carol'));
     await assertFails(getDoc(doc(as('carol'), 'blocks/bob_carol')));
     await assertSucceeds(getDocs(query(collection(as('bob'), 'blocks'), where('blockerId', '==', 'bob'))));
   });
@@ -276,7 +390,11 @@ describe('Bạn bè và chặn', () => {
 
   test('người ngoài không xoá được quan hệ của người khác', async () => {
     await assertFails(deleteDoc(doc(as('carol'), 'friendships/alice_bob')));
-    await assertSucceeds(deleteDoc(doc(as('bob'), 'friendships/alice_bob')));
+    const bob = as('bob');
+    await assertFails(deleteDoc(doc(bob, 'friendships/alice_bob')));
+    await assertSucceeds(changeFriendship(bob, 'bob', 'alice', false).commit());
+    assert.equal((await getDoc(doc(bob, 'users/alice'))).data().friendCount, 0);
+    assert.equal((await getDoc(doc(bob, 'users/bob'))).data().friendCount, 0);
   });
 });
 
@@ -341,7 +459,9 @@ describe('Đúng các truy vấn app đang dùng', () => {
   test('tác giả đọc hết bài của mình (kể cả bài bị ẩn) để cập nhật viewerIds', async () => {
     const mine = await assertSucceeds(getDocs(query(collection(as('alice'), 'posts'), where('authorId', '==', 'alice'))));
     assert.equal(mine.size, 5);
-    await assertSucceeds(updateDoc(doc(as('alice'), 'posts/friends'), { viewerIds: ['alice', 'bob', 'carol'] }));
+    await assertFails(updateDoc(doc(as('alice'), 'posts/friends'), { viewerIds: ['alice', 'bob', 'carol'] }));
+    await assertFails(updateDoc(doc(as('alice'), 'posts/direct'), { viewerIds: ['alice', 'carol'] }));
+    await assertSucceeds(updateDoc(doc(as('alice'), 'posts/friends'), { viewerIds: ['alice'] }));
     await assertFails(updateDoc(doc(as('alice'), 'posts/friends'), { viewerIds: ['bob'] }));
   });
 
@@ -352,7 +472,7 @@ describe('Đúng các truy vấn app đang dùng', () => {
 
   test('tìm người theo tiền tố username', async () => {
     const found = await assertSucceeds(getDocs(query(
-      collection(as('carol'), 'users'), orderBy('username'), where('username', '>=', 'al'), where('username', '<=', 'al\uf8ff')
+      collection(as('carol'), 'users'), orderBy('username'), where('username', '>=', 'al'), where('username', '<=', 'al\uf8ff'), limit(20)
     )));
     assert.deepEqual(found.docs.map((d) => d.id), ['alice']);
   });
@@ -372,9 +492,14 @@ describe('Live social content',()=>{
  test('tin nhắn trả lời ảnh: bản chụp phải khớp bài gốc người gửi xem được, ảnh của 1 trong 2 người',async()=>{
   const a=as('alice'),b=as('bob');await setDoc(doc(a,'conversations/alice_bob'),chat());
   const url=post().imageUrl;
-  const reply=(over={})=>({...msg(),senderId:'bob',replyTo:{postId:'friends',authorId:'alice',imageUrl:url,caption:null,takenAt:ago(60_000),...over}});
+  const taken={};
+  await env.withSecurityRulesDisabled(async(ctx)=>{for(const id of ['friends','direct','publicNow','publicLater','hidden'])taken[id]=(await getDoc(doc(ctx.firestore(),'posts/'+id))).data().takenAt;});
+  const reply=(over={})=>{const postId=over.postId??'friends';return {...msg(),senderId:'bob',replyTo:{postId,authorId:'alice',imageUrl:url,caption:null,takenAt:taken[postId]??ago(60_000),...over}};};
   await assertSucceeds(setDoc(doc(b,'conversations/alice_bob/messages/r1'),reply()));
-  await assertSucceeds(setDoc(doc(b,'conversations/alice_bob/messages/r2'),reply({postId:'direct',caption:'chào'})));
+  await assertSucceeds(setDoc(doc(b,'conversations/alice_bob/messages/r2'),reply({postId:'direct'})));
+  // Bản chụp không được bịa lời nhắn hay giờ chụp khác bài gốc
+  await assertFails(setDoc(doc(b,'conversations/alice_bob/messages/r10'),reply({caption:'alice nói điều chưa từng nói'})));
+  await assertFails(setDoc(doc(b,'conversations/alice_bob/messages/r11'),reply({takenAt:ago(DAY)})));
   // Ảnh công khai của bạn bè (đã hiện hoặc đang hẹn giờ) cũng nhắn kèm được
   await assertSucceeds(setDoc(doc(b,'conversations/alice_bob/messages/r8'),reply({postId:'publicNow'})));
   await assertSucceeds(setDoc(doc(b,'conversations/alice_bob/messages/r9'),reply({postId:'publicLater'})));
@@ -386,7 +511,7 @@ describe('Live social content',()=>{
   await assertFails(updateDoc(doc(b,'conversations/alice_bob/messages/r1'),{'replyTo.postId':'direct',updatedAt:serverTimestamp()}));
  });
  test('blocked and unfriended accounts cannot send or edit',async()=>{
-  const a=as('alice');await setDoc(doc(a,'conversations/alice_bob'),chat());await sendMessage(a);await setDoc(doc(as('bob'),'blocks/bob_alice'),{blockerId:'bob',blockedId:'alice',createdAt:serverTimestamp()});await assertFails(setDoc(doc(a,'conversations/alice_bob/messages/m2'),msg()));await assertFails(updateDoc(doc(a,'conversations/alice_bob/messages/m1'),{body:'bad',updatedAt:serverTimestamp()}));await deleteDoc(doc(as('bob'),'blocks/bob_alice'));await deleteDoc(doc(a,'friendships/alice_bob'));await assertFails(setDoc(doc(a,'conversations/alice_bob/messages/m2'),msg()));
+  const a=as('alice');await setDoc(doc(a,'conversations/alice_bob'),chat());await sendMessage(a);await blockPair(as('bob'), 'bob', 'alice', true);await assertFails(setDoc(doc(a,'conversations/alice_bob/messages/m2'),msg()));await assertFails(updateDoc(doc(a,'conversations/alice_bob/messages/m1'),{body:'bad',updatedAt:serverTimestamp()}));await unblockPair(as('bob'), 'bob', 'alice');await assertFails(setDoc(doc(a,'conversations/alice_bob/messages/m2'),msg()));
  });
  test('comment CRUD, replies and votes check author and parent access',async()=>{
   const b=as('bob'),batch=writeBatch(b);batch.set(doc(b,'posts/friends/comments/c1'),comment());batch.set(doc(b,'users/alice/notifications/comment_c1'),notice('COMMENT','bob','c1',{postId:'friends'}));await assertSucceeds(batch.commit());await assertSucceeds(getDocs(query(collection(b,'posts/friends/comments'),orderBy('createdAt'))));await assertFails(getDocs(collection(as('carol'),'posts/friends/comments')));await assertFails(setDoc(doc(b,'posts/friends/comments/fake'),{...comment(),authorId:'alice'}));await assertFails(setDoc(doc(b,'posts/friends/comments/bad'),{...comment(),parentId:'missing'}));await assertSucceeds(setDoc(doc(b,'posts/friends/comments/reply'),{...comment(),parentId:'c1'}));await assertSucceeds(updateDoc(doc(b,'posts/friends/comments/c1'),{content:'edited',updatedAt:serverTimestamp()}));await assertFails(updateDoc(doc(as('alice'),'posts/friends/comments/c1'),{content:'forged',updatedAt:serverTimestamp()}));await assertSucceeds(updateDoc(doc(as('alice'),'posts/friends/comments/c1'),{'votes.alice':1}));await assertFails(updateDoc(doc(as('alice'),'posts/friends/comments/c1'),{'votes.bob':1}));await assertFails(updateDoc(doc(as('alice'),'posts/friends/comments/c1'),{'votes.alice':100}));await assertSucceeds(deleteDoc(doc(b,'posts/friends/comments/c1')));await assertSucceeds(deleteDoc(doc(b,'posts/friends/comments/reply')));
@@ -395,10 +520,10 @@ describe('Live social content',()=>{
   const a=as('alice'),b=as('bob');await setDoc(doc(a,'conversations/alice_bob'),chat());await assertFails(setDoc(doc(a,'users/bob/notifications/message_fake'),notice('NEW_MESSAGE','alice','fake',{conversationId:'alice_bob'})));await sendMessage(a);const ref=doc(b,'users/bob/notifications/message_m1');await assertFails(getDoc(doc(a,'users/bob/notifications/message_m1')));await assertFails(updateDoc(ref,{actorId:'carol'}));await assertSucceeds(updateDoc(ref,{isRead:true}));await assertSucceeds(updateDoc(ref,{isRead:false}));await assertSucceeds(deleteDoc(ref));await assertFails(setDoc(doc(a,'users/bob/notifications/message_m1'),notice('NEW_MESSAGE','alice','m1',{conversationId:'alice_bob'})));
  });
  test('real friendship transitions create notices atomically',async()=>{
-  const a=as('alice'),c=as('carol'),b=writeBatch(a);b.set(doc(a,'friendships/alice_carol'),{users:['alice','carol'],requesterId:'alice',addresseeId:'carol',status:'pending',createdAt:serverTimestamp()});b.set(doc(a,'users/carol/notifications/request1'),notice('FRIEND_REQUEST','alice','alice_carol'));await assertSucceeds(b.commit());const accepted=writeBatch(c);accepted.update(doc(c,'friendships/alice_carol'),{status:'accepted',acceptedAt:serverTimestamp()});accepted.set(doc(c,'users/alice/notifications/accept1'),notice('FRIEND_ACCEPTED','carol','alice_carol'));await assertSucceeds(accepted.commit());
+  const a=as('alice'),c=as('carol'),b=writeBatch(a);b.set(doc(a,'friendships/alice_carol'),{users:['alice','carol'],requesterId:'alice',addresseeId:'carol',status:'pending',createdAt:serverTimestamp()});b.set(doc(a,'users/carol/notifications/friendreq_alice_carol'),notice('FRIEND_REQUEST','alice','alice_carol'));await assertSucceeds(b.commit());const accepted=changeFriendship(c,'carol','alice',true);accepted.set(doc(c,'users/alice/notifications/accept1'),notice('FRIEND_ACCEPTED','carol','alice_carol'));await assertSucceeds(accepted.commit());
  });
  test('reaction notice requires a real change and respects blocks',async()=>{
-  const b=as('bob'),batch=writeBatch(b);batch.update(doc(b,'posts/friends'),{'reactions.bob':'❤️'});batch.set(doc(b,'users/alice/notifications/reaction1'),notice('REACTION','bob','bob',{postId:'friends'}));await assertSucceeds(batch.commit());await assertFails(setDoc(doc(b,'users/alice/notifications/fake'),notice('REACTION','bob','bob',{postId:'friends'})));await setDoc(doc(as('alice'),'blocks/alice_bob'),{blockerId:'alice',blockedId:'bob',createdAt:serverTimestamp()});const blocked=writeBatch(b);blocked.update(doc(b,'posts/friends'),{'reactions.bob':'🔥'});blocked.set(doc(b,'users/alice/notifications/reaction2'),notice('REACTION','bob','bob',{postId:'friends'}));await assertFails(blocked.commit());
+  const b=as('bob'),batch=writeBatch(b);batch.update(doc(b,'posts/friends'),{'reactions.bob':'❤️'});batch.set(doc(b,'users/alice/notifications/reaction_friends_bob'),notice('REACTION','bob','bob',{postId:'friends'}));await assertSucceeds(batch.commit());await assertFails(setDoc(doc(b,'users/alice/notifications/fake'),notice('REACTION','bob','bob',{postId:'friends'})));await deleteDoc(doc(as('alice'),'users/alice/notifications/reaction_friends_bob'));await blockPair(as('alice'), 'alice', 'bob', true);const blocked=writeBatch(b);blocked.update(doc(b,'posts/friends'),{'reactions.bob':'🔥'});blocked.set(doc(b,'users/alice/notifications/reaction_friends_bob'),notice('REACTION','bob','bob',{postId:'friends'}));await assertFails(blocked.commit());
  });
 });
 
@@ -429,7 +554,7 @@ describe('Đăng lại', () => {
     await assertFails(setDoc(doc(b, 'posts/publicNow/reposts/bob'), repost('bob', { extra: 1 })));
     await assertFails(setDoc(doc(b, 'posts/publicNow/reposts/bob'), repost('bob', { createdAt: ago(DAY) })));
     await assertFails(setDoc(doc(as('bob', false), 'posts/publicNow/reposts/bob'), repost('bob')));
-    await setDoc(doc(as('alice'), 'blocks/alice_carol'), { blockerId: 'alice', blockedId: 'carol', createdAt: serverTimestamp() });
+    await blockPair(as('alice'), 'alice', 'carol');
     await assertFails(setDoc(doc(as('carol'), 'posts/publicNow/reposts/carol'), repost('carol')));
   });
 
@@ -456,7 +581,7 @@ describe('Đăng lại', () => {
 
 test('new post notice uses one-time receipt; deletion cannot cause replay, blocks are retained',async()=>{
  const a=as('alice'),b=as('bob');const batch=writeBatch(a);batch.set(doc(a,'posts/friends/notificationReceipts/bob'),{createdAt:serverTimestamp()});batch.set(doc(a,'users/bob/notifications/post_friends'),notice('NEW_POST','alice','friends',{postId:'friends'}));await assertSucceeds(batch.commit());await assertFails(deleteDoc(doc(a,'posts/friends/notificationReceipts/bob')));await deleteDoc(doc(b,'users/bob/notifications/post_friends'));await assertFails(setDoc(doc(a,'users/bob/notifications/post_friends'),notice('NEW_POST','alice','friends',{postId:'friends'})));
- await setDoc(doc(b,'blocks/bob_alice'),{blockerId:'bob',blockedId:'alice',createdAt:serverTimestamp()});const blocked=writeBatch(a);blocked.set(doc(a,'posts/direct/notificationReceipts/bob'),{createdAt:serverTimestamp()});blocked.set(doc(a,'users/bob/notifications/post_direct'),notice('NEW_POST','alice','direct',{postId:'direct'}));await assertFails(blocked.commit());
+ await blockPair(b, 'bob', 'alice', true);const blocked=writeBatch(a);blocked.set(doc(a,'posts/direct/notificationReceipts/bob'),{createdAt:serverTimestamp()});blocked.set(doc(a,'users/bob/notifications/post_direct'),notice('NEW_POST','alice','direct',{postId:'direct'}));await assertFails(blocked.commit());
 });
 
 // ------------------------------------------------------------------ địa danh
@@ -511,10 +636,11 @@ describe('Địa danh', () => {
     });
   });
 
-  const createLandmark = (db, id, data) => setDoc(doc(db, `landmarks/${id}`), { ...data, createdAt: serverTimestamp() });
+  const createLandmark = (db, id, data, uid = 'alice') => createLandmarkWithQuota(db, uid, id, data);
 
   test('người đã xác nhận email thêm được địa danh của chính mình', async () => {
-    await assertSucceeds(createLandmark(as('alice'), 'vm_moi', landmark({ createdBy: 'alice', name: 'Chợ Hàn' })));
+    await assertSucceeds(createLandmark(as('alice'), lmId('vm:cho-han'),
+      landmark({ createdBy: 'alice', name: 'Chợ Hàn', vietmapRef: 'vm:cho-han' })));
   });
 
   test('thêm địa danh sai dữ liệu bị từ chối', async () => {
@@ -544,10 +670,11 @@ describe('Địa danh', () => {
     await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), 'landmarks/vm_caurong')));
   });
 
-  const reportLandmark = (db, uid, count, status) => {
+  const reportLandmark = (db, uid, count, status, notice) => {
     const batch = writeBatch(db);
     batch.set(doc(db, `landmarks/vm_caurong/reports/${uid}`), { reason: 'Spam', createdAt: serverTimestamp() });
     batch.update(doc(db, 'landmarks/vm_caurong'), status ? { reportCount: count, status } : { reportCount: count });
+    if (notice) batch.set(doc(db, `users/carol/notifications/lmhidden_vm_caurong_${count}`), notice);
     return batch.commit();
   };
 
@@ -559,10 +686,11 @@ describe('Địa danh', () => {
     await assertFails(reportLandmark(as('newbie'), 'newbie', 2));
     await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'landmarks/vm_caurong'), { reportCount: 2 }));
     await assertFails(reportLandmark(as('bob'), 'bob', 3));
-    await assertSucceeds(reportLandmark(as('bob'), 'bob', 3, 'hidden'));
+    await assertFails(reportLandmark(as('bob'), 'bob', 3, 'hidden'));
+    await assertSucceeds(reportLandmark(as('bob'), 'bob', 3, 'hidden', hiddenNotice('LANDMARK_HIDDEN', 'vm_caurong')));
   });
 
-  const createPost = (db, id, data) => setDoc(doc(db, `posts/${id}`), { ...data, createdAt: serverTimestamp() });
+  const createPost = (db, id, data) => setDoc(doc(db, `posts/${id}`), { ...bindImage(id, data), createdAt: serverTimestamp() });
   const publicNow = (over = {}) => post({ createdAt: null, audience: 'public', publicVisibleAt: Timestamp.now(), ...over });
 
   test('đăng ảnh lên địa danh: bài public, đúng điểm và tỉnh của địa danh', async () => {
@@ -582,7 +710,16 @@ describe('Địa danh', () => {
     await assertFails(updateDoc(doc(as('alice'), 'posts/publicNow'), { ...atLandmark(), caption: 'đổi cùng lúc' }));
     await assertSucceeds(updateDoc(doc(as('alice'), 'posts/publicNow'), atLandmark()));
     await assertFails(updateDoc(doc(as('alice'), 'posts/publicNow'), { landmarkId: null, displayLat: 1 }));
-    await assertSucceeds(updateDoc(doc(as('alice'), 'posts/publicNow'), { landmarkId: null }));
+    // Gỡ địa danh mà giữ toạ độ địa danh: không được (bài vẫn "ở" địa danh trên bản đồ)
+    await assertFails(updateDoc(doc(as('alice'), 'posts/publicNow'), { landmarkId: null }));
+    await assertSucceeds(updateDoc(doc(as('alice'), 'posts/publicNow'), {
+      landmarkId: null, locationLevel: 'province', placeId: null, placeName: null, wardCode: null, wardName: null,
+      displayLat: 16.0544, displayLng: 108.2022
+    }));
+    // Bài ở tỉnh khác không gắn được vào địa danh Đà Nẵng (không "có thêm tỉnh" bằng cách gắn địa danh)
+    await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'posts/publicHue'),
+      post({ audience: 'public', publicVisibleAt: ago(DAY), provinceCode: 'hue', provinceName: 'Huế' })));
+    await assertFails(updateDoc(doc(as('alice'), 'posts/publicHue'), atLandmark()));
   });
 
   test('lưới ảnh địa danh: ai cũng truy vấn được bài public đã tới giờ, kèm cảm xúc để chọn ảnh bìa', async () => {
@@ -597,5 +734,549 @@ describe('Địa danh', () => {
     assert.deepEqual(snap.docs.map((d) => d.id), ['lmPublic']);
     assert.equal(Object.keys(snap.docs[0].data().reactions).length, 2);
     await assertFails(getDocs(query(collection(as('bob'), 'posts'), where('landmarkId', '==', 'vm_caurong'))));
+  });
+});
+
+// ---------- 100 test case bổ sung (đợt 3, 29/11/2026): 8 ca quyền xem chạy trên Firestore Emulator ----------
+// Dòng "TC | Mã | Loại | Dữ liệu vào | Kết quả mong đợi" dùng để xuất bảng test case.
+describe('Test case bổ sung · quyền xem', () => {
+  // TC | QX3 | Sai | Người lạ mở bài gửi riêng cho bạn | Server từ chối
+  test('QX3 người lạ không mở được bài gửi riêng', async () => {
+    await assertFails(getDoc(doc(as('carol'), 'posts/direct')));
+  });
+
+  // TC | QX4 | Đúng | Người nhận mở bài gửi riêng | Đọc được
+  test('QX4 người nhận mở được bài gửi riêng', async () => {
+    await assertSucceeds(getDoc(doc(as('bob'), 'posts/direct')));
+  });
+
+  // TC | QX5 | Sai | Chưa đăng nhập, mở bài công khai | Server từ chối
+  test('QX5 chưa đăng nhập thì không đọc được bài nào', async () => {
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), 'posts/publicNow')));
+  });
+
+  // TC | QX6 | Sai | Bạn bè xoá bài của tác giả | Server từ chối
+  test('QX6 bạn bè không xoá được bài của người khác', async () => {
+    await assertFails(deleteDoc(doc(as('bob'), 'posts/friends')));
+  });
+
+  // TC | QX7 | Sai | Bạn bè đọc toạ độ GPS gốc | Server từ chối
+  test('QX7 bạn bè cũng không đọc được toạ độ gốc', async () => {
+    await assertFails(getDoc(doc(as('bob'), 'posts/friends/private/location')));
+  });
+
+  // TC | QX8 | Sai | Người lạ đọc email, năm sinh của người khác | Server từ chối
+  test('QX8 người lạ không đọc được thông tin riêng', async () => {
+    await env.withSecurityRulesDisabled((ctx) =>
+      setDoc(doc(ctx.firestore(), 'users/alice/private/profile'), { email: 'alice@lokap.vn', birthYear: 2000 }));
+    await assertFails(getDoc(doc(as('carol'), 'users/alice/private/profile')));
+  });
+
+  // TC | QX9 | Biên | Tin nhắn 1000 ký tự / 1001 ký tự | 1000 gửi được, 1001 bị từ chối
+  test('QX9 tin nhắn tối đa 1000 ký tự', async () => {
+    const b = as('bob');
+    await setDoc(doc(as('alice'), 'conversations/alice_bob'), chat());
+    const body = (n) => ({ ...msg(), senderId: 'bob', body: 'a'.repeat(n) });
+    await assertSucceeds(setDoc(doc(b, 'conversations/alice_bob/messages/dai1000'), body(1000)));
+    await assertFails(setDoc(doc(b, 'conversations/alice_bob/messages/dai1001'), body(1001)));
+  });
+
+  // TC | QX10 | Sai | Người lạ mở cuộc trò chuyện khi chưa kết bạn | Server từ chối
+  test('QX10 chưa kết bạn thì không tạo được cuộc trò chuyện', async () => {
+    await assertFails(setDoc(doc(as('carol'), 'conversations/alice_carol'),
+      { members: ['alice', 'carol'], createdAt: serverTimestamp(), readAt: {} }));
+  });
+});
+
+describe('Hồi quy 14/12 · quyền riêng tư, kết bạn và đồng bộ', () => {
+  test('19 bạn và 3 lời mời đồng thời chỉ thêm được 1 bạn, vẫn đăng được bài', async () => {
+    const targets = ['t01', 't02', 't03'];
+    await env.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore(), batch = writeBatch(db);
+      for (let i = 1; i <= 18; i++) {
+        const uid = 'u' + String(i).padStart(2, '0');
+        batch.set(doc(db, 'users', uid), {...profile(uid), friendCount: 1});
+        batch.set(doc(db, 'friendships', 'alice_' + uid), {
+          users: ['alice', uid], requesterId: uid, addresseeId: 'alice', status: 'accepted', createdAt: ago(DAY)
+        });
+      }
+      for (const uid of targets) batch.set(doc(db, 'users', uid), profile(uid));
+      batch.update(doc(db, 'users/alice'), {friendCount: 19});
+      await batch.commit();
+    });
+    const a = as('alice');
+    for (const uid of targets) {
+      await setDoc(doc(a, 'friendships', 'alice_' + uid), {
+        users: ['alice', uid], requesterId: 'alice', addresseeId: uid, status: 'pending', createdAt: serverTimestamp()
+      });
+    }
+    const attempts = await Promise.allSettled(targets.map(uid => changeFriendship(as(uid), uid, 'alice', true).commit()));
+    assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+    for (const r of attempts) if (r.status === 'rejected') assert.equal(r.reason.code, 'permission-denied');
+    const relationships = await getDocs(query(collection(a, 'friendships'), where('users', 'array-contains', 'alice')));
+    const friends = relationships.docs.filter(d => d.data().status === 'accepted').map(d => d.data().users[1]);
+    assert.equal(friends.length, 20);
+    assert.equal((await getDoc(doc(a, 'users/alice'))).data().friendCount, 20);
+    for (const audience of ['public', 'friends']) {
+      await assertSucceeds(setDoc(doc(a, 'posts', 'full-' + audience), bindImage('full-' + audience, post({
+        audience, viewerIds: ['alice', ...friends], createdAt: serverTimestamp(),
+        publicVisibleAt: audience === 'public' ? ago(1000) : null
+      }))));
+    }
+  });
+
+  test('tài khoản cũ có 21 bạn vẫn đăng được, không nhận thêm và hủy bạn được', async () => {
+    const oldFriends = Array.from({ length: 20 }, (_, i) => 'u' + String(i).padStart(2, '0'));
+    await env.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore(), batch = writeBatch(db);
+      batch.update(doc(db, 'users/alice'), {friendCount: 21});
+      for (const uid of oldFriends) {
+        batch.set(doc(db, 'users', uid), {...profile(uid), friendCount: 1});
+        batch.set(doc(db, 'friendships', 'alice_' + uid), {
+          users: ['alice', uid], requesterId: uid, addresseeId: 'alice',
+          status: 'accepted', createdAt: ago(DAY), acceptedAt: ago(10000)
+        });
+      }
+      batch.set(doc(db, 'friendships/alice_carol'), {
+        users: ['alice', 'carol'], requesterId: 'carol', addresseeId: 'alice',
+        status: 'pending', createdAt: ago(DAY)
+      });
+      await batch.commit();
+    });
+    const a = as('alice');
+    const viewerIds = ['alice', 'bob', ...oldFriends];
+    for (const audience of ['friends', 'public']) {
+      await assertSucceeds(setDoc(doc(a, 'posts', 'older-' + audience), bindImage('older-' + audience, post({
+        viewerIds, audience, createdAt: serverTimestamp(), publicVisibleAt: audience === 'public' ? ago(1000) : null
+      }))));
+    }
+    await assertFails(changeFriendship(a, 'alice', 'carol', true).commit());
+    await assertSucceeds(changeFriendship(a, 'alice', 'bob', false).commit());
+    assert.equal((await getDoc(doc(a, 'users/alice'))).data().friendCount, 20);
+    assert.equal((await getDoc(doc(a, 'users/bob'))).data().friendCount, 0);
+    await assertFails(changeFriendship(a, 'alice', 'carol', true).commit());
+  });
+
+  test('không sửa riêng bộ đếm hay dùng thay đổi của cặp khác', async () => {
+    const a = as('alice');
+    await assertFails(updateDoc(doc(a, 'users/alice'), {friendCount: 0}));
+    await assertFails(updateDoc(doc(a, 'users/bob'), {friendCount: 2}));
+    const batch = changeFriendship(a, 'alice', 'bob', false);
+    batch.update(doc(a, 'users/carol'), {friendCount: 1});
+    await assertFails(batch.commit());
+    await assertFails(getDoc(doc(as('carol'), 'friendChanges/alice')));
+  });
+
+  test('cho phép mốc đọc đã hiển thị, không lùi hoặc ghi mốc trong tương lai', async () => {
+    const a = as('alice'), b = as('bob');
+    await setDoc(doc(a, 'conversations/alice_bob'), chat());
+    await sendMessage(a);
+    const cursor = (await getDoc(doc(b, 'conversations/alice_bob/messages/m1'))).data().createdAt;
+    const convo = doc(b, 'conversations/alice_bob');
+    await assertSucceeds(updateDoc(convo, {'readAt.bob': cursor}));
+    await assertFails(updateDoc(convo, {'readAt.bob': ago(DAY)}));
+    await assertFails(updateDoc(convo, {'readAt.bob': later(DAY)}));
+    await assertFails(updateDoc(convo, {'readAt.alice': cursor}));
+  });
+
+  test('thiết lập online thuộc hồ sơ riêng tư, kiểu boolean', async () => {
+    const profile = doc(as('alice'), 'users/alice/private/profile');
+    await assertSucceeds(setDoc(profile, {birthYear: 2000, showOnline: false}));
+    await assertFails(updateDoc(profile, {showOnline: 'true'}));
+    await assertFails(getDoc(doc(as('bob'), 'users/alice/private/profile')));
+  });
+
+  test('bài đang xoá không nhận tương tác mới và tác giả dọn được 20 biên nhận', async () => {
+    const a = as('alice'), b = as('bob');
+    const ref = doc(a, 'posts/publicNow');
+    await env.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore(), batch = writeBatch(db);
+      for (let i = 0; i < 20; i++) {
+        batch.set(doc(db, 'posts/publicNow/notificationReceipts/demo' + i), {createdAt: ago(DAY)});
+      }
+      await batch.commit();
+    });
+    await assertFails(updateDoc(doc(b, 'posts/publicNow'), {status: 'deleting'}));
+    await assertSucceeds(updateDoc(ref, {status: 'deleting'}));
+    await assertFails(getDoc(doc(b, 'posts/publicNow')));
+    await assertFails(setDoc(doc(b, 'posts/publicNow/comments/fresh'), comment()));
+    await assertFails(setDoc(doc(b, 'posts/publicNow/reposts/bob'), {uid: 'bob', createdAt: serverTimestamp()}));
+    await assertFails(setDoc(doc(a, 'posts/publicNow/comments/owner'), {...comment(), authorId: 'alice'}));
+    await assertSucceeds(getDocs(collection(ref, 'comments')));
+    const batch = writeBatch(a);
+    for (const receipt of (await getDocs(collection(ref, 'notificationReceipts'))).docs) batch.delete(receipt.ref);
+    batch.delete(doc(a, 'posts/publicNow/private/location'));
+    batch.delete(ref);
+    await assertSucceeds(batch.commit());
+    await assertSucceeds(updateDoc(doc(a, 'posts/hidden'), {status: 'deleting'}));
+  });
+});
+
+describe('Hồi quy 14/12 · chống giả danh tác giả và thông báo cho người lạ', () => {
+  const carolPost = (id, over = {}) => post({
+    authorId: 'carol', author: { username: 'carol', displayName: 'CAROL', avatarUrl: null },
+    audience: 'public', viewerIds: ['carol'], publicVisibleAt: Timestamp.now(), createdAt: serverTimestamp(),
+    ...imageFor(id, 'carol'), ...over
+  });
+
+  test('tạo bài: author phải khớp hồ sơ của chính người đăng', async () => {
+    const db = as('carol');
+    await assertSucceeds(setDoc(doc(db, 'posts/c1'), carolPost('c1')));
+    await assertFails(setDoc(doc(db, 'posts/c2'), carolPost('c2', { author: { username: 'alice', displayName: 'ALICE', avatarUrl: null } })));
+    await assertFails(setDoc(doc(db, 'posts/c3'), carolPost('c3', { author: { username: 'carol', displayName: 'Lokap Admin', avatarUrl: null } })));
+    await assertFails(setDoc(doc(db, 'posts/c4'), carolPost('c4', { author: { username: 'carol', displayName: 'CAROL', avatarUrl: 'https://res.cloudinary.com/x/alice.jpg' } })));
+  });
+
+  test('sửa bài: chỉ đổi author sang đúng hồ sơ hiện tại', async () => {
+    const db = as('carol');
+    await assertSucceeds(setDoc(doc(db, 'posts/c5'), carolPost('c5')));
+    await assertFails(updateDoc(doc(db, 'posts/c5'), { author: { username: 'lokap.admin', displayName: 'Lokap Admin', avatarUrl: null } }));
+    // Đổi tên hồ sơ rồi cập nhật bản chụp trên bài cũ: hợp lệ
+    await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'users/carol'), { displayName: 'Carol Mới' }));
+    await assertSucceeds(updateDoc(doc(db, 'posts/c5'), { author: { username: 'carol', displayName: 'Carol Mới', avatarUrl: null } }));
+    // Sửa caption mà giữ author cũ: vẫn được
+    await assertSucceeds(updateDoc(doc(db, 'posts/c5'), { caption: 'xin chào' }));
+  });
+
+  test('người lạ tự thêm mình vào viewerIds vẫn KHÔNG gửi được thông báo bài mới', async () => {
+    const c = as('carol');
+    await assertSucceeds(setDoc(doc(c, 'posts/c6'), carolPost('c6', { audience: 'friends', publicVisibleAt: null, viewerIds: ['carol', 'alice'] })));
+    const batch = writeBatch(c);
+    batch.set(doc(c, 'posts/c6/notificationReceipts/alice'), { createdAt: serverTimestamp() });
+    batch.set(doc(c, 'users/alice/notifications/post_c6'), {
+      type: 'NEW_POST', actorId: 'carol', postId: 'c6', conversationId: null, sourceId: 'c6', createdAt: serverTimestamp(), isRead: false
+    });
+    await assertFails(batch.commit());
+  });
+});
+
+describe('Album vùng · truy vấn ảnh công khai theo tỉnh / phường', () => {
+  const region = (db, field, code) => getDocs(query(
+    collection(db, 'posts'), where(field, '==', code), where('audience', '==', 'public'), where('status', '==', 'active'),
+    where('publicVisibleAt', '<=', Timestamp.fromMillis(Date.now() - 2 * 60_000)), orderBy('publicVisibleAt', 'desc')
+  ));
+  test('người lạ hỏi theo provinceCode chỉ nhận bài public đã tới giờ', async () => {
+    const snap = await assertSucceeds(region(as('carol'), 'provinceCode', 'da-nang'));
+    assert.deepEqual(snap.docs.map((d) => d.id), ['publicNow']);
+    await assertSucceeds(region(as('carol'), 'wardCode', 'hai-chau'));
+  });
+  test('bỏ điều kiện publicVisibleAt thì bị từ chối (rules không lọc hộ)', async () => {
+    await assertFails(getDocs(query(collection(as('carol'), 'posts'), where('provinceCode', '==', 'da-nang'), where('audience', '==', 'public'), where('status', '==', 'active'))));
+  });
+});
+
+describe('Hủy bạn, chặn hai chiều và gỡ chặn', () => {
+  test('chặn phải đồng thời ẩn bảng tin, gỡ bạn và cập nhật cả hai bộ đếm', async () => {
+    const a = as('alice'), b = as('bob');
+    await assertFails(blockPair(a, 'alice', 'bob'));
+    await assertFails(setDoc(doc(a, 'blocks/alice_carol'),
+      {blockerId: 'alice', blockedId: 'carol', createdAt: serverTimestamp()}));
+    await assertSucceeds(blockPair(a, 'alice', 'bob', true));
+    assert.equal((await getDoc(doc(b, 'friendships/alice_bob'))).exists(), false);
+    for (const user of ['alice', 'bob']) {
+      assert.equal((await getDoc(doc(a, 'users', user))).data().friendCount, 0);
+    }
+    await assertFails(getDoc(doc(b, 'posts/publicNow')));
+    await assertFails(getDoc(doc(b, 'posts/friends')));
+    await assertFails(getDoc(doc(b, 'posts/direct')));
+    await assertFails(updateDoc(doc(b, 'posts/publicNow'), {'reactions.bob': '❤️'}));
+    await assertSucceeds(getDoc(doc(as('carol'), 'posts/publicNow')));
+  });
+
+  test('danh sách chặn vẫn riêng tư, chỉ hai bên đọc cặp ẩn không có hướng và thời gian', async () => {
+    const a = as('alice'), b = as('bob'), c = as('carol');
+    await assertSucceeds(blockPair(b, 'bob', 'alice', true));
+    await assertFails(getDoc(doc(a, 'blocks/bob_alice')));
+    for (const [uid, db] of [['alice', a], ['bob', b]]) {
+      const pairs = await getDocs(query(collection(db, 'feedExclusions'), where('users', 'array-contains', uid)));
+      assert.deepEqual(pairs.docs.map(x => x.data()), [{users: ['alice', 'bob']}]);
+    }
+    await assertFails(getDoc(doc(c, 'feedExclusions/alice_bob')));
+    await assertFails(getDocs(collection(a, 'feedExclusions')));
+    await assertFails(setDoc(doc(a, 'feedExclusions/alice_carol'), {users: ['alice', 'carol']}));
+    await assertFails(deleteDoc(doc(a, 'feedExclusions/alice_bob')));
+    await assertFails(deleteDoc(doc(b, 'blocks/bob_alice')));
+  });
+
+  test('chặn qua lại vẫn giữ cặp ẩn cho đến khi cả hai gỡ, không tự kết bạn lại', async () => {
+    const a = as('alice'), b = as('bob');
+    await setDoc(doc(a, 'conversations/alice_bob'), chat());
+    await blockPair(a, 'alice', 'bob', true);
+    await blockPair(b, 'bob', 'alice');
+    await assertFails(unblockPair(a, 'alice', 'bob'));
+    await assertSucceeds(deleteDoc(doc(a, 'blocks/alice_bob')));
+    await assertFails(getDoc(doc(b, 'posts/publicNow')));
+    for (const [uid, db] of [['alice', a], ['bob', b]]) {
+      await assertFails(setDoc(doc(db, 'conversations/alice_bob/messages', uid), {...msg(), senderId: uid}));
+    }
+    await assertSucceeds(unblockPair(b, 'bob', 'alice'));
+    await assertSucceeds(getDoc(doc(b, 'posts/publicNow')));
+    await assertFails(getDoc(doc(b, 'posts/friends')));
+    await assertFails(setDoc(doc(a, 'conversations/alice_bob/messages/post_unblock'), msg()));
+    assert.equal((await getDoc(doc(b, 'friendships/alice_bob'))).exists(), false);
+  });
+
+  test('hủy bạn ngăn mở ảnh riêng, ảnh bạn bè và ảnh hẹn giờ ngay cả khi chưa dọn viewerIds', async () => {
+    const a = as('alice'), b = as('bob');
+    await changeFriendship(b, 'bob', 'alice', false).commit();
+    for (const id of ['friends', 'direct', 'publicLater']) await assertFails(getDoc(doc(b, 'posts', id)));
+    await assertSucceeds(getDoc(doc(b, 'posts/publicNow')));
+    await assertSucceeds(updateDoc(doc(b, 'posts/direct'), {viewerIds: arrayRemove('bob')}));
+    await assertFails(getDocs(collection(b, 'posts/friends/comments')));
+    await assertFails(setDoc(doc(b, 'conversations/alice_bob'), chat()));
+  });
+
+  test('chặn khi đang chờ kết bạn phải xóa lời mời trong cùng lô', async () => {
+    const b = as('bob'), c = as('carol');
+    const pending = { users: ['bob', 'carol'], requesterId: 'bob', addresseeId: 'carol',
+      status: 'pending', createdAt: serverTimestamp() };
+    await setDoc(doc(b, 'friendships/bob_carol'), pending);
+    await assertFails(blockPair(c, 'carol', 'bob'));
+    const batch = writeBatch(c);
+    batch.delete(doc(c, 'friendships/bob_carol'));
+    batch.set(doc(c, 'feedExclusions/bob_carol'), {users: ['bob', 'carol']});
+    batch.set(doc(c, 'blocks/carol_bob'), {blockerId: 'carol', blockedId: 'bob', createdAt: serverTimestamp()});
+    await assertSucceeds(batch.commit());
+    await assertFails(setDoc(doc(b, 'friendships/bob_carol'), pending));
+  });
+});
+
+describe('Hồi quy 14/12 đợt 2 · spam thông báo, giữ tên, ảnh lạ, xoá tạo lại hồ sơ', () => {
+  const pendingAliceCarol = () => ({
+    users: ['alice', 'carol'], requesterId: 'alice', addresseeId: 'carol', status: 'pending', createdAt: serverTimestamp()
+  });
+  const requestCarol = (noticeId) => {
+    const a = as('alice');
+    const batch = writeBatch(a);
+    batch.set(doc(a, 'friendships/alice_carol'), pendingAliceCarol());
+    if (noticeId) batch.set(doc(a, `users/carol/notifications/${noticeId}`), notice('FRIEND_REQUEST', 'alice', 'alice_carol'));
+    return batch.commit();
+  };
+  const react = (emoji, noticeId) => {
+    const b = as('bob');
+    const batch = writeBatch(b);
+    batch.update(doc(b, 'posts/friends'), { 'reactions.bob': emoji });
+    if (noticeId) batch.set(doc(b, `users/alice/notifications/${noticeId}`), notice('REACTION', 'bob', 'bob', { postId: 'friends' }));
+    return batch.commit();
+  };
+
+  test('mời rồi thu hồi liên tục chỉ tạo được 1 thông báo kết bạn', async () => {
+    await assertFails(requestCarol('request-ngau-nhien'));
+    await assertSucceeds(requestCarol('friendreq_alice_carol'));
+    await assertSucceeds(deleteDoc(doc(as('alice'), 'friendships/alice_carol')));
+    // Thông báo cũ còn → không tạo lại; mời không kèm thông báo vẫn được
+    await assertFails(requestCarol('friendreq_alice_carol'));
+    await assertSucceeds(requestCarol(null));
+  });
+
+  test('đổi cảm xúc liên tục chỉ tạo được 1 thông báo, chỉ nhận emoji của app', async () => {
+    await assertFails(react('😍', 'reaction-ngau-nhien'));
+    await assertSucceeds(react('😍', 'reaction_friends_bob'));
+    await assertSucceeds(updateDoc(doc(as('bob'), 'posts/friends'), { 'reactions.bob': deleteField() }));
+    await assertFails(react('🔥', 'reaction_friends_bob'));
+    await assertSucceeds(react('🔥', null));
+    await assertFails(updateDoc(doc(as('bob'), 'posts/friends'), { 'reactions.bob': 'SPAM' }));
+    await assertFails(updateDoc(doc(as('bob'), 'posts/friends'), { 'reactions.bob': '🤡' }));
+    // Người nhận xoá thông báo thì lần thả sau lại được báo
+    await assertSucceeds(deleteDoc(doc(as('alice'), 'users/alice/notifications/reaction_friends_bob')));
+    await assertSucceeds(react('😮', 'reaction_friends_bob'));
+  });
+
+  test('đổi username phải nhả tên cũ trong cùng lệnh ghi', async () => {
+    await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'usernames/carol'), { uid: 'carol' }));
+    const c = as('carol');
+    const hoard = writeBatch(c);
+    hoard.set(doc(c, 'usernames/carol2'), { uid: 'carol' });
+    hoard.update(doc(c, 'users/carol'), { username: 'carol2' });
+    await assertFails(hoard.commit());
+    const rename = writeBatch(c);
+    rename.set(doc(c, 'usernames/carol2'), { uid: 'carol' });
+    rename.delete(doc(c, 'usernames/carol'));
+    rename.update(doc(c, 'users/carol'), { username: 'carol2' });
+    await assertSucceeds(rename.commit());
+  });
+
+  test('ảnh đại diện chỉ là ảnh Cloudinary; ảnh cũ ngoài Cloudinary vẫn sửa được hồ sơ', async () => {
+    const c = as('carol');
+    await assertFails(updateDoc(doc(c, 'users/carol'), { avatarUrl: 'https://evil.example/pixel.gif' }));
+    await assertFails(updateDoc(doc(c, 'users/carol'), { avatarUrl: 'http://res.cloudinary.com/demo/image/upload/a.jpg' }));
+    await assertSucceeds(updateDoc(doc(c, 'users/carol'), {
+      avatarUrl: 'https://res.cloudinary.com/demo/image/upload/v1/lokap/avatars/carol/avatar_1.jpg'
+    }));
+    await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'users/carol'), { avatarUrl: 'https://old.example/a.jpg' }));
+    await assertSucceeds(updateDoc(doc(c, 'users/carol'), { bio: 'giữ ảnh cũ' }));
+  });
+
+  test('không lấy URL ảnh của bài khác (kể cả ảnh riêng của bạn) đăng thành bài của mình', async () => {
+    const c = as('carol');
+    const carolPublic = (id, image) => ({
+      ...post({
+        authorId: 'carol', author: { username: 'carol', displayName: 'CAROL', avatarUrl: null },
+        audience: 'public', viewerIds: ['carol'], publicVisibleAt: Timestamp.now(), createdAt: serverTimestamp()
+      }),
+      ...image
+    });
+    await assertFails(setDoc(doc(c, 'posts/g1'), carolPublic('g1', imageFor('friends', 'alice'))));
+    await assertFails(setDoc(doc(c, 'posts/g2'), carolPublic('g2', {
+      imageUrl: imageFor('friends', 'alice').imageUrl, imagePublicId: imageFor('g2', 'carol').imagePublicId
+    })));
+    await assertFails(setDoc(doc(c, 'posts/g3'), carolPublic('g3', {
+      imageUrl: 'https://evil.example/lokap/posts/carol/g3.jpg', imagePublicId: 'lokap/posts/carol/g3'
+    })));
+    await assertSucceeds(setDoc(doc(c, 'posts/g4'), carolPublic('g4', imageFor('g4', 'carol'))));
+    // Cloudinary chế độ thư mục động: public_id chỉ là id bài
+    await assertSucceeds(setDoc(doc(c, 'posts/g5'), carolPublic('g5', {
+      imageUrl: 'https://res.cloudinary.com/demo/image/upload/v17/g5.jpg', imagePublicId: 'g5'
+    })));
+  });
+
+  test('xoá hồ sơ phải để lại bia mộ; không tạo lại hồ sơ để đưa số bạn về 0', async () => {
+    const c = as('carol');
+    await assertFails(deleteDoc(doc(c, 'users/carol')));
+    const remove = writeBatch(c);
+    remove.delete(doc(c, 'users/carol'));
+    remove.set(doc(c, 'deletedAccounts/carol'), { deletedAt: serverTimestamp() });
+    await assertSucceeds(remove.commit());
+    await assertFails(getDoc(doc(c, 'deletedAccounts/carol')));
+    await assertFails(setDoc(doc(as('alice'), 'deletedAccounts/alice'), { deletedAt: serverTimestamp() }));
+    const recreate = writeBatch(c);
+    recreate.set(doc(c, 'usernames/carol'), { uid: 'carol' });
+    recreate.set(doc(c, 'users/carol'), { ...profile('carol'), createdAt: serverTimestamp() });
+    await assertFails(recreate.commit());
+  });
+
+  test('liệt kê hồ sơ: phải xác nhận email và tối đa 30 hồ sơ mỗi lần', async () => {
+    const byName = (db, n) => getDocs(query(collection(db, 'users'), orderBy('username'), limit(n)));
+    await assertFails(byName(as('carol', false), 20));
+    await assertFails(getDocs(query(collection(as('carol'), 'users'), orderBy('username'))));
+    await assertFails(byName(as('carol'), 31));
+    await assertSucceeds(byName(as('carol'), 30));
+    await assertSucceeds(getDoc(doc(as('carol', false), 'users/alice')));
+  });
+
+  test('id địa danh phải là băm của mã VietMap: không tạo trùng một địa điểm dưới id khác', async () => {
+    const a = as('alice');
+    const choHan = landmark({ createdBy: 'alice', name: 'Chợ Hàn', vietmapRef: 'vm:cho-han', createdAt: serverTimestamp() });
+    await assertFails(createLandmarkWithQuota(a, 'alice', 'vm_tu_dat_ten', choHan));
+    await assertFails(createLandmarkWithQuota(a, 'alice', lmId('vm:cau-rong'), choHan));
+    await assertSucceeds(createLandmarkWithQuota(a, 'alice', lmId('vm:cho-han'), choHan));
+  });
+
+  test('toạ độ gốc: phải xác nhận email và nằm trong phạm vi hợp lệ', async () => {
+    const create = (db, id, location) => {
+      const batch = writeBatch(db);
+      batch.set(doc(db, `posts/${id}`), { ...bindImage(id, post()), createdAt: serverTimestamp() });
+      batch.set(doc(db, `posts/${id}/private/location`), location);
+      return batch.commit();
+    };
+    await assertFails(create(as('alice'), 'loc1', { lat: 200, lng: 108.2, accuracyM: 10 }));
+    await assertFails(create(as('alice'), 'loc2', { lat: 16.1, lng: 108.2, accuracyM: -1 }));
+    await assertSucceeds(create(as('alice'), 'loc3', { lat: 16.1, lng: 108.2, accuracyM: 10 }));
+  });
+
+  test('xoá tin nhắn xoá luôn thông báo của người nhận; không xoá thông báo khi tin còn', async () => {
+    const a = as('alice');
+    await setDoc(doc(a, 'conversations/alice_bob'), chat());
+    await sendMessage(a);
+    await assertFails(deleteDoc(doc(a, 'users/bob/notifications/message_m1')));
+    const both = writeBatch(a);
+    both.delete(doc(a, 'conversations/alice_bob/messages/m1'));
+    both.delete(doc(a, 'users/bob/notifications/message_m1'));
+    await assertSucceeds(both.commit());
+    // Người nhận đã tự xoá thông báo trước đó: lệnh xoá kèm vẫn qua
+    await sendMessage(a);
+    await deleteDoc(doc(as('bob'), 'users/bob/notifications/message_m1'));
+    const again = writeBatch(a);
+    again.delete(doc(a, 'conversations/alice_bob/messages/m1'));
+    again.delete(doc(a, 'users/bob/notifications/message_m1'));
+    await assertSucceeds(again.commit());
+    // Thông báo không phải tin nhắn thì người gửi không xoá được
+    await assertSucceeds(react('😍', 'reaction_friends_bob').catch(() => null));
+    await assertFails(deleteDoc(doc(as('bob'), 'users/alice/notifications/reaction_friends_bob')));
+  });
+});
+
+describe('Hồi quy 14/12 đợt 3 · báo cáo, địa danh, tuổi, chú thích, xoá tài khoản', () => {
+  test('người lạ có tên trong viewerIds và người bị chặn không báo cáo được', async () => {
+    await env.withSecurityRulesDisabled((ctx) =>
+      setDoc(doc(ctx.firestore(), 'posts/stranger'), post({ viewerIds: ['alice', 'erin'] })));
+    await assertFails(reportPost(as('erin'), 'erin', 'stranger', 1));
+    await assertFails(getDoc(doc(as('erin'), 'posts/stranger')));
+    // Giới hạn đã ghi trong rules: truy vấn list không kiểm được "còn là bạn", app lọc lại bằng FeedVisibility
+    const listed = await assertSucceeds(friendFeed(as('erin'), 'erin'));
+    assert.ok(listed.docs.some((d) => d.id === 'stranger'));
+    await blockPair(as('alice'), 'alice', 'erin');
+    await assertFails(reportPost(as('erin'), 'erin', 'publicNow', 1));
+  });
+
+  test('không tự tạo thông báo "bài bị ẩn" khi bài không bị ẩn trong cùng lệnh ghi', async () => {
+    await assertFails(setDoc(doc(as('erin'), 'users/alice/notifications/hidden_publicNow_1'),
+      hiddenNotice('POST_HIDDEN', 'publicNow')));
+    await assertFails(setDoc(doc(as('bob'), 'users/carol/notifications/lmhidden_x_1'),
+      hiddenNotice('LANDMARK_HIDDEN', 'x')));
+  });
+
+  test('tối đa 5 địa danh trong 24 giờ; không tự xoá bộ đếm để đặt lại', async () => {
+    const a = as('alice');
+    const mk = (i) => landmark({ createdBy: 'alice', name: `Điểm ${i}`, vietmapRef: `vm:q${i}` });
+    await assertSucceeds(createLandmarkWithQuota(a, 'alice', lmId('vm:q1'), mk(1)));
+    // Thiếu bộ đếm đi kèm
+    await assertFails(setDoc(doc(a, `landmarks/${lmId('vm:q2')}`), { ...mk(2), createdAt: serverTimestamp() }));
+    const { windowStart } = (await getDoc(doc(a, 'users/alice/quota/landmarks'))).data();
+    for (let i = 2; i <= 5; i++) {
+      await assertSucceeds(createLandmarkWithQuota(a, 'alice', lmId(`vm:q${i}`), mk(i), { windowStart, count: i }));
+    }
+    await assertFails(createLandmarkWithQuota(a, 'alice', lmId('vm:q6'), mk(6), { windowStart, count: 6 }));
+    // Đợt cũ chưa hết 24 giờ thì không mở đợt mới
+    await assertFails(createLandmarkWithQuota(a, 'alice', lmId('vm:q6'), mk(6)));
+    await assertFails(deleteDoc(doc(a, 'users/alice/quota/landmarks')));
+    // Bộ đếm không tăng nếu không có địa danh mới của chính mình
+    await assertFails(setDoc(doc(a, 'users/alice/quota/landmarks'),
+      { windowStart, count: 5, lastLandmarkId: 'vm_caurong', updatedAt: serverTimestamp() }));
+    await env.withSecurityRulesDisabled((ctx) =>
+      updateDoc(doc(ctx.firestore(), 'users/alice/quota/landmarks'), { windowStart: ago(2 * DAY) }));
+    await assertSucceeds(createLandmarkWithQuota(a, 'alice', lmId('vm:q6'), mk(6)));
+    await assertFails(getDoc(doc(as('bob'), 'users/alice/quota/landmarks')));
+  });
+
+  test('năm sinh bắt buộc khi tạo hồ sơ riêng, không xoá về null; tài khoản cũ vẫn sửa cài đặt', async () => {
+    const ref = doc(as('alice'), 'users/alice/private/profile');
+    await assertFails(setDoc(ref, { email: 'a@lokap.vn' }));
+    await assertFails(setDoc(ref, { email: 'a@lokap.vn', birthYear: null }));
+    await assertFails(setDoc(ref, { email: 'a@lokap.vn', birthYear: new Date().getFullYear() - 12 }));
+    await assertSucceeds(setDoc(ref, { email: 'a@lokap.vn', birthYear: 2000 }));
+    await assertFails(updateDoc(ref, { birthYear: null }));
+    await assertFails(updateDoc(ref, { birthYear: deleteField() }));
+    await assertSucceeds(updateDoc(ref, { showOnline: true }));
+    await env.withSecurityRulesDisabled((ctx) =>
+      setDoc(doc(ctx.firestore(), 'users/bob/private/profile'), { email: 'b@lokap.vn', birthYear: null }));
+    await assertSucceeds(updateDoc(doc(as('bob'), 'users/bob/private/profile'), { notifyMessages: false }));
+  });
+
+  test('chú thích tối đa 45 ký tự khi đăng và khi sửa', async () => {
+    const mk = (id, caption) =>
+      setDoc(doc(as('alice'), `posts/${id}`), { ...bindImage(id, post({ caption })), createdAt: serverTimestamp() });
+    await assertSucceeds(mk('cap45', 'a'.repeat(45)));
+    await assertFails(mk('cap46', 'a'.repeat(46)));
+    await assertFails(updateDoc(doc(as('alice'), 'posts/cap45'), { caption: 'b'.repeat(46) }));
+    await assertSucceeds(updateDoc(doc(as('alice'), 'posts/cap45'), { caption: 'b'.repeat(45) }));
+    // Bài cũ chú thích 60 ký tự: không đổi chú thích thì vẫn rút người xem / đổi tên tác giả được
+    await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'posts/friends'), { caption: 'c'.repeat(60) }));
+    await assertSucceeds(updateDoc(doc(as('alice'), 'posts/friends'), { viewerIds: ['alice'] }));
+    await assertFails(updateDoc(doc(as('alice'), 'posts/friends'), { caption: 'd'.repeat(60) }));
+  });
+
+  test('xoá tài khoản: tìm và xoá được bình luận của chính mình qua truy vấn nhóm', async () => {
+    const comment = (authorId) => ({
+      authorId, content: 'hi', parentId: null, createdAt: ago(1000), updatedAt: ago(1000), votes: {}
+    });
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'posts/friends/comments/c1'), comment('bob'));
+      await setDoc(doc(ctx.firestore(), 'posts/publicNow/comments/c2'), comment('carol'));
+    });
+    const mine = await assertSucceeds(getDocs(query(collectionGroup(as('bob'), 'comments'), where('authorId', '==', 'bob'))));
+    assert.deepEqual(mine.docs.map((d) => d.id), ['c1']);
+    await assertFails(getDocs(query(collectionGroup(as('bob'), 'comments'), where('authorId', '==', 'carol'))));
+    await assertSucceeds(deleteDoc(doc(as('bob'), 'posts/friends/comments/c1')));
   });
 });

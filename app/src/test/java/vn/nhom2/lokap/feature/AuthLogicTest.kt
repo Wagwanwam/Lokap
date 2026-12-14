@@ -2,6 +2,9 @@ package vn.nhom2.lokap.feature
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -23,7 +26,10 @@ import vn.nhom2.lokap.core.designsystem.theme.DarkLokapColors
 import vn.nhom2.lokap.core.designsystem.theme.LightLokapColors
 import vn.nhom2.lokap.core.designsystem.theme.contrastRatio
 import vn.nhom2.lokap.core.navigation.Route
+import vn.nhom2.lokap.domain.model.User
+import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.AuthSession
+import vn.nhom2.lokap.domain.repository.ProfileDraft
 import vn.nhom2.lokap.domain.repository.AuthStoreException
 import vn.nhom2.lokap.data.fake.FakeAuthRepository
 import vn.nhom2.lokap.data.fake.FakeAuthStore
@@ -39,6 +45,7 @@ import vn.nhom2.lokap.feature.auth.RegisterAction
 import vn.nhom2.lokap.feature.auth.RegisterViewModel
 import vn.nhom2.lokap.feature.auth.forgotPasswordLinkColor
 import vn.nhom2.lokap.feature.auth.setup.SetupProfileAction
+import vn.nhom2.lokap.feature.auth.setup.SetupProfileEffect
 import vn.nhom2.lokap.feature.auth.setup.SetupProfileRoute
 import vn.nhom2.lokap.feature.auth.setup.SetupProfileViewModel
 import vn.nhom2.lokap.feature.auth.setup.UsernameAvailability
@@ -461,7 +468,46 @@ class AuthLogicTest {
         assertNull(startDestinationFor(AuthSession.Loading, onboardingDone = true))
         assertEquals(LoginRoute, startDestinationFor(AuthSession.SignedOut, onboardingDone = true))
         assertEquals(SetupProfileRoute, startDestinationFor(AuthSession.NeedsProfile("u1", null), onboardingDone = true))
+        // Mất mạng, máy chưa lưu hồ sơ: vào màn Thiết lập hồ sơ nhưng chỉ có nút Thử lại
+        assertEquals(SetupProfileRoute, startDestinationFor(AuthSession.ProfileUnavailable("u1", null), onboardingDone = true))
         assertEquals(Route.Feed, startDestinationFor(AuthSession.SignedIn(me), onboardingDone = true))
+    }
+
+    @Test
+    fun `chua tai duoc ho so luc mat mang thi chi cho Thu lai, khong tao ho so de len ho so that`() = runTest(dispatcher) {
+        val sessionFlow = MutableStateFlow<AuthSession>(AuthSession.ProfileUnavailable("u1", null))
+        var retries = 0
+        var completed = 0
+        val auth = object : AuthRepository by FakeAuthRepository() {
+            override val session: StateFlow<AuthSession> = sessionFlow
+            override suspend fun retryProfile(): Result<Unit> {
+                retries++
+                sessionFlow.value = AuthSession.SignedIn(SampleData.currentUser)
+                return Result.success(Unit)
+            }
+            override suspend fun completeProfile(draft: ProfileDraft): Result<User> {
+                completed++
+                return Result.failure(IllegalStateException("không được gọi"))
+            }
+        }
+        val vm = SetupProfileViewModel(auth)
+        assertTrue(vm.uiState.value.profileUnavailable)
+
+        // Biểu mẫu hợp lệ vẫn không được gửi khi chưa biết server đã có hồ sơ hay chưa
+        vm.onAction(SetupProfileAction.DisplayNameChanged("Lokap"))
+        vm.onAction(SetupProfileAction.UsernameChanged("lokap.moi"))
+        advanceUntilIdle()
+        vm.onAction(SetupProfileAction.SubmitClicked)
+        advanceUntilIdle()
+        assertEquals(0, completed)
+
+        // Có mạng lại: tải được hồ sơ có sẵn → vào thẳng app
+        vm.onAction(SetupProfileAction.ReloadProfileClicked)
+        advanceUntilIdle()
+        assertEquals(1, retries)
+        assertEquals(SetupProfileEffect.NavigateToCamera, vm.effect.first())
+        assertFalse(vm.uiState.value.profileUnavailable)
+        assertFalse(vm.uiState.value.isReloadingProfile)
     }
 
     @Test

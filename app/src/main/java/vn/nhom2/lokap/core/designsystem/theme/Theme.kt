@@ -14,6 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import vn.nhom2.lokap.core.designsystem.adaptive.LocalWindowClass
+import vn.nhom2.lokap.core.designsystem.adaptive.ProvideWindowClass
+import vn.nhom2.lokap.core.designsystem.adaptive.WindowClass
 private val LokapDarkColorScheme = darkColorScheme(
     primary = SoftPinkPrimary,
     onPrimary = DarkOnPrimary,
@@ -74,6 +77,12 @@ object LokapTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalThemeMode.current
+
+    /** Lớp cỡ cửa sổ hiện tại (Compact/Medium/Expanded và các cờ bố cục). */
+    val windowClass: WindowClass
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalWindowClass.current
 }
 
 @Composable
@@ -99,12 +108,14 @@ fun LokapTheme(
         LocalSpacing provides spacing,
         LocalLokapShapes provides lokapShapes
     ) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            typography = LokapTypography,
-            shapes = MaterialLokapShapes,
-            content = content
-        )
+        ProvideWindowClass {
+            MaterialTheme(
+                colorScheme = colorScheme,
+                typography = LokapTypography,
+                shapes = MaterialLokapShapes,
+                content = content
+            )
+        }
     }
 }
 

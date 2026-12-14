@@ -11,7 +11,7 @@ Bản Supabase cũ đã chuyển ra `Mobile/LuuTru/supabase/`, app không còn d
 | --- | --- | --- |
 | Đăng nhập | Firebase Authentication, email + mật khẩu | Đăng ký xong Firebase gửi **link** xác nhận (không có mã 6 số). Email chưa xác nhận → coi như chưa đăng nhập, Rules chặn mọi lệnh ghi |
 | Dữ liệu | Firestore (NoSQL, document) | Không join được → lưu sẵn tên/ảnh tác giả và danh sách người xem trong mỗi bài |
-| Ảnh | Cloudinary, upload preset **Unsigned** | App chỉ có cloud name + tên preset, không có API secret |
+| Ảnh | Cloudinary, **upload có chữ ký do relay cấp** (14/12), dự phòng preset Unsigned | App không có API secret: relay Vercel kiểm ID token rồi ký thư mục `lokap/posts|avatars/<uid>`, `overwrite=false` |
 | Cache máy | Room (`lokap.db`) | Feed mở là có ngay; bài chờ gửi không mất khi tắt app |
 | Vị trí | Fused Location Provider + VietMap API | Reverse v4 (toạ độ → tỉnh/phường), Autocomplete v4 + Place v4 (tìm địa điểm) |
 
@@ -21,10 +21,12 @@ Bản Supabase cũ đã chuyển ra `Mobile/LuuTru/supabase/`, app không còn d
 users/{uid}                        hồ sơ công khai — mọi người đã đăng nhập đọc được
   username, displayName, searchName (bỏ dấu, để tìm), avatarUrl, bio, friendCount, createdAt
 users/{uid}/private/profile        chỉ chủ tài khoản
-  email, birthYear, homeProvinceCode, defaultLocationLevel, notify* (4 công tắc)
+  email, birthYear, homeProvinceCode, defaultLocationLevel, showOnline, notify* (4 công tắc)
 usernames/{username}               { uid } — giữ username là duy nhất (tạo cùng transaction với users)
 friendships/{uidNhỏ_uidLớn}        users [2 uid đã sắp xếp], requesterId, addresseeId, status pending|accepted, createdAt, acceptedAt
+friendChanges/{uid}                pairId, changedAt — dấu giao dịch nội bộ, ứng dụng không đọc được
 blocks/{người chặn_người bị chặn}  blockerId, blockedId, createdAt — chỉ người chặn đọc được
+feedExclusions/{uidNhỏ_uidLớn}     users [2 uid đã sắp xếp] — cặp cần ẩn, chỉ hai thành viên đọc được
 posts/{postId}                     postId = UUID do app tạo
   authorId, author {username, displayName, avatarUrl}
   imageUrl, imagePublicId                 (Cloudinary)
@@ -33,7 +35,7 @@ posts/{postId}                     postId = UUID do app tạo
   locationLevel place|ward|province|country, provinceCode/Name, wardCode/Name, placeId/Name, landmarkId
   displayLat, displayLng                  toạ độ ĐÃ LÀM MỜ
   delayDays 0|1|3|7, publicVisibleAt, takenAt, createdAt (giờ server)
-  status active|hidden, reactions {uid: emoji}, reportCount
+  status active|hidden|deleting, reactions {uid: emoji}, reportCount
 posts/{postId}/private/location    lat, lng, accuracyM — toạ độ GPS gốc, chỉ tác giả đọc được
 posts/{postId}/reports/{uid}       reason, createdAt — mỗi người 1 phiếu
 posts/{postId}/comments/{id}       authorId, content (1–1000), parentId, createdAt, updatedAt, votes {uid: -1|1}
@@ -44,12 +46,20 @@ landmarks/{landmarkId}             id = "vm_" + 20 ký tự đầu SHA-256 của
   name (2–60), searchName, address, description (≤ 150, có thể null)
   provinceCode/Name, wardCode/Name, lat, lng (điểm CÔNG KHAI của địa điểm, trong khung 8–24°B, 102–118°Đ)
   vietmapRef, createdBy, createdAt (giờ server), status active|hidden, reportCount
+  danh mục app tải: status == active, sắp theo createdAt (cũ trước), tối đa 500 (index status + createdAt)
+users/{uid}/quota/landmarks       windowStart, count (≤ 5), lastLandmarkId, updatedAt — hạn mức 5 địa danh / 24 giờ (14/12);
+                                  tạo địa danh phải tăng bộ đếm cùng lệnh ghi; chỉ xoá được cùng lệnh xoá hồ sơ
 landmarks/{landmarkId}/reports/{uid}  reason, createdAt — mỗi người 1 phiếu, đủ 3 phiếu thì ẩn địa danh
-conversations/{uidNhỏ_uidLớn}      members [2 uid], createdAt, readAt {uid: thời điểm đọc từ server}
+conversations/{uidNhỏ_uidLớn}      members [2 uid], createdAt, readAt {uid: createdAt của tin đến cuối đã đọc}
 conversations/{id}/messages/{id}   senderId, body (1–1000), createdAt, updatedAt
   replyTo (tuỳ chọn, 15/11) {postId, authorId, imageUrl, caption, takenAt}: tin gửi từ thanh "Gửi tin nhắn…" dưới ảnh;
   rules ép bài đọc được, authorId + imageUrl khớp bài gốc, tác giả là 1 trong 2 thành viên; không sửa được sau khi gửi
 users/{uid}/notifications/{id}    type, actorId, postId, conversationId, sourceId, createdAt, isRead
+  id cố định theo nguồn (14/12): message_<msgId>, comment_<commentId>, post_<postId>, reaction_<postId>_<uid người thả>,
+  friendreq_<pairId>; còn thông báo cũ thì không tạo lại (chống spam bằng thả/bỏ cảm xúc, mời/thu hồi liên tục)
+  bị ẩn do báo cáo (14/12): hidden_<postId>_<số phiếu> (POST_HIDDEN), lmhidden_<landmarkId>_<số phiếu> (LANDMARK_HIDDEN),
+  actorId = null (không lộ người báo cáo), chỉ tạo được cùng lệnh ghi phiếu đẩy nội dung từ active sang hidden
+deletedAccounts/{uid}             deletedAt — bia mộ khi xoá tài khoản; không ai đọc; có bia thì không tạo lại hồ sơ
 users/{uid}/chatPreferences/{id}  presetId, customWallpaperUri, wallpaperAlignment — chỉ chủ tài khoản
 ```
 
@@ -59,8 +69,12 @@ toạ độ và cũng không lưu toạ độ gốc. Điểm cố định, khôn
 
 ## 3. Luật hiển thị trong Security Rules
 
-Viewer V đọc được bài P khi: V là tác giả, **hoặc** `P.status == 'active'` và (V nằm trong `P.viewerIds`,
-**hoặc** `P.audience == 'public'` và `P.publicVisibleAt <= request.time`).
+Khi mở trực tiếp một bài, tác giả đọc được bài của mình. Người khác cần không có chặn ở cả hai chiều, bài đang `active` và thỏa một trong hai điều kiện sau.
+
+- Đang là bạn và nằm trong `viewerIds`.
+- Bài công khai đã đến thời điểm `publicVisibleAt`.
+
+Truy vấn danh sách dùng điều kiện bài đang hoạt động và có tên trong `viewerIds` hoặc đã đến giờ công khai. Vì một truy vấn có nhiều tác giả, ứng dụng đối chiếu thêm quan hệ và cặp bị ẩn khi hiển thị. Điều này giới hạn nội dung trên bảng tin của ứng dụng. Truy vấn nhiều bài vẫn có thể trả về bản ghi của người bị chặn, đặc biệt với bài công khai.
 
 Rules **không lọc** dữ liệu: một truy vấn chỉ được chạy khi Firestore chứng minh được mọi kết quả đều đọc được.
 Vì vậy app luôn truy vấn đúng dạng sau (đã có test):
@@ -79,19 +93,29 @@ Mốc giờ Khám phá lùi 2 phút vì Rules so với giờ **server**: đồng
 
 Ghi (tóm tắt `firestore.rules`):
 
-- Mọi lệnh ghi cần `email_verified`. Tạo bài: đúng tác giả, đủ trường, ảnh phải là URL `res.cloudinary.com`,
+- Mọi lệnh ghi cần `email_verified`. Tạo bài: đúng tác giả, `author` khớp hồ sơ người đăng, đủ trường,
+  `imagePublicId` kết thúc bằng id bài và `imageUrl` là URL `res.cloudinary.com` của đúng public_id đó (không mượn ảnh bài khác),
   `createdAt` = giờ server, `publicVisibleAt` = giờ server + `delayDays` (lệch tối đa 15 phút), mức "Việt Nam"
   không có toạ độ, bài gửi riêng chỉ gửi được cho bạn bè.
-- Người xem chỉ được: đổi đúng ô `reactions.<uid mình>`; tự rút tên mình khỏi `viewerIds`; báo cáo (tăng
-  `reportCount` đúng 1 kèm phiếu `reports/{uid}` mới, tài khoản tạo trên 24 giờ, phiếu thứ 3 bắt buộc `status = hidden`).
-- Tác giả sửa được `caption`, `viewerIds` (luôn còn chính mình) và `author`; xoá bài.
+- Người xem chỉ được: đổi đúng ô `reactions.<uid mình>` (chỉ 😍 😂 🔥 😮 😢, ❤️ cho bản cũ); tự rút tên mình khỏi `viewerIds`; báo cáo (tăng
+  `reportCount` đúng 1 kèm phiếu `reports/{uid}` mới, người báo cáo đọc được bài (`readablePost`: không bị chặn, còn là bạn
+  với bài bạn bè), tài khoản tạo từ **7 ngày** và có **≥ 1 bạn** (`trustedReporter`), phiếu thứ 3 bắt buộc `status = hidden`
+  kèm thông báo `hidden_<postId>_3` cho tác giả). Khôi phục bài bị ẩn: nhóm sửa `status` trong Firebase Console.
+- Giới hạn đã biết: truy vấn danh sách (`list`) không gọi `get()` theo từng bài được, nên người có tên trong `viewerIds`
+  dù đã hết là bạn, hay người bị chặn, vẫn liệt kê được bài; app lọc lại bằng `FeedVisibility` + `feedExclusions`.
+- Tác giả sửa được `caption` (≤ 45, 14/12), `author`, thu hẹp `viewerIds` (luôn còn chính mình) và xoá bài.
 - Gắn địa danh (lúc tạo bài hoặc tác giả gắn bài đã đăng): chỉ bài **public** ở mức `place`, địa danh phải tồn tại
   và đang `active`, `displayLat/Lng` **bằng đúng** toạ độ địa danh, `provinceCode` trùng tỉnh của địa danh.
-  Gỡ ra: tác giả chỉ đổi `landmarkId` về null (vị trí giữ ở điểm địa danh, vốn đã công khai).
-- `landmarks`: ai đã xác nhận email và có hồ sơ đều thêm được (đúng `createdBy`, `createdAt` = giờ server,
+  Gắn bài đã đăng: địa danh phải cùng tỉnh với bài. Gỡ ra (14/12): `landmarkId = null`, bài về mức `province`
+  (toạ độ tâm tỉnh, bỏ phường/địa điểm), không giữ toạ độ địa danh.
+- `landmarks`: ai đã xác nhận email và có hồ sơ đều thêm được (id đúng băm SHA-256 của `vietmapRef`, đúng `createdBy`, `createdAt` = giờ server,
   `status = active`, `reportCount = 0`); không ghi đè, không sửa, không xoá (ảnh của người khác đang gắn vào).
-  Báo cáo giống báo cáo bài (đúng +1, kèm phiếu, tài khoản > 24 giờ, người tạo không tự báo cáo, phiếu thứ 3 ẩn).
+  Tối đa 5 địa danh / 24 giờ mỗi người (bộ đếm `users/{uid}/quota/landmarks`). Báo cáo giống báo cáo bài (đúng +1,
+  kèm phiếu, tài khoản ≥ 7 ngày và ≥ 1 bạn, người tạo không tự báo cáo, phiếu thứ 3 ẩn kèm thông báo `lmhidden_…`).
 - Kết bạn: chỉ người được mời mới chấp nhận; không mời được khi một bên đã chặn bên kia; một trong hai người xoá được.
+- Hồ sơ (14/12): đọc theo id khi đã đăng nhập; liệt kê `users` cần `email_verified` và `limit ≤ 30`. `avatarUrl` mới phải là
+  ảnh `res.cloudinary.com`. Đổi username phải xoá `usernames/<tên cũ>` trong cùng lệnh ghi. Xoá hồ sơ phải kèm
+  `deletedAccounts/{uid}`; có bia mộ thì không tạo lại hồ sơ (chặn mẹo xoá-tạo lại để `friendCount` về 0).
 - `users`: username dạng `[a-z0-9._]{3,20}` và phải khớp `usernames/{username}` trong cùng transaction;
   `birthYear` phải đủ 13 tuổi.
 
@@ -99,21 +123,65 @@ Ghi (tóm tắt `firestore.rules`):
 
 Firestore không join được nên danh sách người xem nằm sẵn trong bài:
 
-- Gửi bài (`UploadPostWorker`): `viewerIds` = mình + bạn bè lúc gửi (bài gửi riêng: mình + người nhận).
-- Huỷ kết bạn / chặn (`FirestoreGraph.detachViewers`): bỏ người kia khỏi bài của mình và tự rút tên mình khỏi
-  bài của người kia, ngay lập tức.
-- Vừa kết bạn / đổi tên, ảnh (`FirestoreGraph.reconcileMyPosts`): mỗi lần làm mới feed, nếu danh sách bạn hoặc hồ sơ
-  đổi so với lần trước thì tác giả cập nhật lại toàn bộ bài của mình. Bạn mới sẽ thấy bài cũ của người kia
-  **sau khi người đó mở app** (không có server làm hộ).
+- Khi gửi, `UploadPostWorker` lấy danh sách bạn đã xác nhận từ máy chủ. Bài gửi riêng chỉ có tác giả và người nhận từ chat. Chế độ Toàn quốc không ghi GPS, tên tỉnh hay tọa độ hiển thị.
+- Khi hủy kết bạn hoặc chặn, `FirestoreGraph.detachViewers` yêu cầu bỏ tên ở cả hai phía. Nếu thao tác bị gián đoạn thì việc thu hồi có thể chậm.
+- Khi tác giả làm mới bảng tin, `reconcileMyPosts` cập nhật thông tin tác giả và chỉ thu hẹp danh sách cũ. Ứng dụng loại người đã hết bạn hoặc có `acceptedAt` sau ngày đăng, kể cả trường hợp kết bạn lại. Dữ liệu cũ thiếu mốc thời gian cần được rà soát riêng. Bài công khai đến giờ vẫn tuân theo quy tắc công khai.
+- Người đọc tài liệu bài công khai vẫn nhận được cả trường `viewerIds`. Đây là danh sách được cấp quyền, không phải lịch sử xem ảnh.
+
+### Hủy bạn, chặn và gỡ chặn
+
+| Thao tác | Bạn bè | Khám phá | Tin nhắn |
+| --- | --- | --- | --- |
+| Hủy kết bạn | Ẩn bài của người kia và lượt họ đăng lại | Bài công khai đã đến giờ vẫn hiện | Giữ lịch sử văn bản, khóa gửi và sửa |
+| Chặn từ một trong hai phía | Xóa quan hệ hoặc lời mời, ẩn cả hai chiều | Ẩn cả hai chiều, kể cả qua lượt đăng lại | Không gửi, sửa hay chụp ảnh gửi riêng |
+| Gỡ chặn khi bên kia còn chặn | Vẫn ẩn | Vẫn ẩn | Vẫn khóa |
+| Gỡ chặn cuối cùng | Không tự kết bạn lại | Bài công khai có thể hiện lại | Cần kết bạn lại mới nhắn được |
+
+Chặn ghi `blocks`, `feedExclusions`, xóa quan hệ và cập nhật số bạn trong một giao dịch. Hai phía cùng nhận một cặp ẩn, không kèm người thao tác hay thời gian. Cài đặt chỉ hiển thị danh sách do chính người dùng chặn. Khi gỡ chặn, chỉ được xóa cặp ẩn nếu sau giao dịch không còn chặn chiều ngược.
+
+`FirestoreGraph.live` nghe ba truy vấn theo tài khoản và chia sẻ kết quả giữa bảng tin, chat và danh sách bạn. Khi mở phiên mới, Room chỉ hiện bài của chính mình cho tới khi xác nhận được quan hệ với máy chủ. Khi đang sử dụng mà mất mạng, ứng dụng giữ trạng thái đã xác nhận gần nhất. Các thay đổi từ máy khác sẽ tới khi có kết nối.
+
+### Chuyển dữ liệu chặn cũ khi nâng cấp
+
+Cập nhật rules và bản Android trong cùng đợt chuyển đổi. Đối soát danh sách chặn cũ **trước** khi đối soát số bạn. Với mỗi cặp đã chặn, [reconcile-blocks.js](../firebase/functions/scripts/reconcile-blocks.js) tạo cặp ẩn còn thiếu, gỡ quan hệ hoặc lời mời còn sót và giữ nguyên các bản ghi chặn. Nếu có cả hai chiều, chỉ xử lý một lần. Lệnh mẫu chạy từ `firebase/functions` trên emulator.
+
+```sh
+FIRESTORE_EMULATOR_HOST=127.0.0.1:18080 node scripts/reconcile-blocks.js --project demo-lokap-social
+FIRESTORE_EMULATOR_HOST=127.0.0.1:18080 node scripts/reconcile-blocks.js --project demo-lokap-social --apply
+FIRESTORE_EMULATOR_HOST=127.0.0.1:18080 node scripts/reconcile-blocks.js --project demo-lokap-social
+```
+
+Kiểm tra kết quả chạy lại có `mismatches = 0` và `invalid = 0`. Mặc định công cụ chỉ đọc. Dự án thật dùng cùng cách chọn đích như công cụ đối soát số bạn bên dưới.
+
+### Cập nhật số bạn khi nâng cấp
+
+Phiên bản mới ghi quan hệ, dấu `friendChanges` và số bạn của cả hai người trong cùng giao dịch. Rules kiểm tra đồng thời hai hồ sơ khi chấp nhận hoặc xóa quan hệ đã kết bạn. Mời chéo dùng cùng quy trình. Các hồ sơ cũ vượt 20 vẫn được giữ đủ số bạn và có thể đăng bài, nhưng chưa thể nhận thêm bạn.
+
+1. Chuẩn bị bản Android mới và kiểm tra trên môi trường thử. Khi phát hành, cần phối hợp cập nhật ứng dụng và `firebase/firestore.rules`. Phiên bản Android cũ không ghi đủ dữ liệu khi chấp nhận hoặc hủy kết bạn. Phiên bản mới cũng không thể dùng các thao tác này với rules cũ.
+2. Trong đợt chuyển đổi, tạm dừng thao tác kết bạn, áp dụng rules mới rồi đối soát các hồ sơ cũ trước khi mở lại. Công cụ [reconcile-friend-counts.js](../firebase/functions/scripts/reconcile-friend-counts.js) so sánh từng hồ sơ với các quan hệ `accepted` và chỉ sửa `friendCount` khi có cờ `--apply`. Lệnh dưới đây chỉ chạy trên emulator, từ thư mục `firebase/functions`.
+
+```sh
+FIRESTORE_EMULATOR_HOST=127.0.0.1:18080 node scripts/reconcile-friend-counts.js --project demo-lokap-social
+FIRESTORE_EMULATOR_HOST=127.0.0.1:18080 node scripts/reconcile-friend-counts.js --project demo-lokap-social --apply
+FIRESTORE_EMULATOR_HOST=127.0.0.1:18080 node scripts/reconcile-friend-counts.js --project demo-lokap-social
+```
+
+3. Với dự án thật, công cụ yêu cầu thông tin xác thực mặc định của Firebase Admin, mã dự án thực và cờ `--live`, đồng thời không được đặt `FIRESTORE_EMULATOR_HOST`. Kiểm tra đúng dự án và kết quả xem trước trước khi ghi. Chạy lại ở chế độ chỉ đọc, xác nhận `mismatches = 0` và kiểm tra chấp nhận lời mời, hủy kết bạn và đăng bài bằng bản mới.
+
+### Xóa bài và tài khoản
+
+Khi người dùng yêu cầu xóa bài, Room lưu `DELETING` trước khi dọn dữ liệu. Nếu mất mạng, ứng dụng báo đang chờ, WorkManager hoặc lần làm mới sau sẽ thử lại. Đăng xuất xóa bộ nhớ đệm và hủy công việc nền của phiên, nên cần đợi xác nhận xóa trước khi đăng xuất.
+
+Ứng dụng chuyển bài sang `deleting` trên Firestore để ngăn tương tác mới, xóa từng nhóm bình luận và lượt đăng lại, sau đó xóa biên nhận thông báo, vị trí riêng và bài cha trong cùng lô. Xóa tài khoản (14/12) gọi relay `POST /api/delete-account` trước: relay dùng quyền quản trị xoá cả ảnh Cloudinary, cảm xúc và thông báo mình đã gửi, rồi xoá tài khoản đăng nhập; cần đăng nhập trong 10 phút (hộp thoại xoá hỏi lại mật khẩu hoặc chọn lại tài khoản Google ngay trước khi xoá, `reauthenticate`). Relay chưa cấu hình hoặc lỗi thì app tự xoá: từng bài, quan hệ, chặn, bình luận (truy vấn nhóm `comments` theo `authorId`), lượt đăng lại (nhóm `reposts` theo `uid`), tin mình gửi kèm thông báo của tin, hộp thư thông báo, rồi hồ sơ + bộ đếm hạn mức trong cùng giao dịch. Nếu bị ngắt, chạy lại sẽ tiếp tục từ các tài liệu còn lại. Báo cáo vi phạm và địa danh giữ lại để kiểm duyệt. Không còn app thì xoá trên web: `lokap-push.vercel.app/xoa-tai-khoan`.
 
 ## 5. Đánh đổi so với bản Supabase (gói Spark không có server)
 
 | Luật cũ (CLAUDE.md) | Bây giờ |
 | --- | --- |
-| Lọc hiển thị trong Postgres | Trong Security Rules (luật ở trên). Riêng chặn: người bị chặn vẫn thấy bài **public** của người chặn ở Khám phá (Rules không chứng minh được "không bị chặn" cho cả danh sách); app của người chặn tự ẩn bài của người bị chặn |
+| Lọc hiển thị trong Postgres | Rules kiểm tra xem từng bài. Khi tải danh sách, app lọc hai chiều bằng `feedExclusions` trên cả bảng tin Bạn bè và Khám phá. |
 | `public_visible_at` tính bằng `now()` server | App tính, Rules bắt sai lệch ≤ 15 phút so với giờ server |
-| Giới hạn 20 bạn kiểm ở server | Kiểm ở app (Rules không đếm được document); Rules chỉ chặn `friendCount > 20` |
-| Bucket ảnh private + signed URL | Cloudinary unsigned: ảnh là URL công khai, chỉ khó đoán nhờ postId ngẫu nhiên. App không xoá được ảnh (cần API secret) |
+| Giới hạn 20 bạn kiểm ở server | Giao dịch và Rules kiểm tra bộ đếm hai phía khi chấp nhận lời mời |
+| Bucket ảnh private + signed URL | Ảnh là URL công khai, chỉ khó đoán nhờ postId ngẫu nhiên. Upload có chữ ký do relay cấp (không ghi đè, không ghi vào thư mục người khác); xoá ảnh chỉ relay làm được (cần API secret) |
 | Số trên bong bóng bản đồ đếm ở server | Bản đồ vẫn dùng dữ liệu mẫu; đếm thật cần Cloud Functions (gói Blaze) |
 | Push FCM từ Edge Function | Chưa có (cần Cloud Functions) |
 | Key VietMap chỉ ở server | Key nằm trong app (bản đồ cần key ở máy anyway). Giới hạn key theo package + SHA-1 trong VietMap Console |
@@ -179,7 +247,7 @@ FakeCommentStore hoặc FakeNotificationStore. Dữ liệu hiển thị từ Fir
 nhưng thành công ghi chỉ được báo khi máy chủ xác nhận. Không tự trả lời tin, giả “đang nhập” hay giả “đã xem”.
 
 - Chat: hai thành viên xem lịch sử; chỉ bạn bè không chặn nhau gửi/sửa được. Người gửi xoá tin của mình.
-  Trạng thái đã xem dựa trên `readAt` do người nhận cập nhật bằng thời gian server.
+  Trạng thái đã xem dựa trên `readAt`, dùng đúng `createdAt` của tin đến gần nhất đã đọc. Rules chặn mốc lùi và mốc tương lai.
 - Bình luận: người xem được bài mới đọc/viết được; chủ bình luận sửa nội dung của mình. Chủ bài có quyền
   xoá bình luận trên bài của mình; mỗi người chỉ sửa được phiếu bầu của chính mình. Khi xoá bình luận cha,
   các câu trả lời còn lại hiển thị ở cấp gốc.

@@ -12,7 +12,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Explore
@@ -25,16 +28,24 @@ import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Devices
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
+import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 enum class MainTab(val title: String) {
     FEED("Khám phá"),
@@ -55,6 +66,8 @@ fun LokapBottomNavBar(
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
+    // Chữ lớn hoặc máy hẹp: chỉ còn icon 32dp, thanh vẫn cao 68dp
+    val showLabel = !isLargeFont() && !LokapTheme.windowClass.isNarrow
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -74,7 +87,7 @@ fun LokapBottomNavBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(LokapBottomNavBarHeight)
+                    .heightIn(min = LokapBottomNavBarHeight)
                     .padding(horizontal = spacing.xs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -83,6 +96,7 @@ fun LokapBottomNavBar(
                     icon = if (currentTab == MainTab.FEED) Icons.Filled.Explore else Icons.Outlined.Explore,
                     label = MainTab.FEED.title,
                     isSelected = currentTab == MainTab.FEED,
+                    showLabel = showLabel,
                     onClick = { onTabSelected(MainTab.FEED) },
                     modifier = Modifier.weight(1f)
                 )
@@ -91,6 +105,7 @@ fun LokapBottomNavBar(
                     icon = if (currentTab == MainTab.MAP) Icons.Filled.Map else Icons.Outlined.Map,
                     label = MainTab.MAP.title,
                     isSelected = currentTab == MainTab.MAP,
+                    showLabel = showLabel,
                     onClick = { onTabSelected(MainTab.MAP) },
                     modifier = Modifier.weight(1f)
                 )
@@ -104,6 +119,7 @@ fun LokapBottomNavBar(
                     icon = if (currentTab == MainTab.INBOX) Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline,
                     label = MainTab.INBOX.title,
                     isSelected = currentTab == MainTab.INBOX,
+                    showLabel = showLabel,
                     onClick = { onTabSelected(MainTab.INBOX) },
                     modifier = Modifier.weight(1f)
                 )
@@ -112,6 +128,7 @@ fun LokapBottomNavBar(
                     icon = if (currentTab == MainTab.PROFILE) Icons.Filled.Person else Icons.Outlined.PersonOutline,
                     label = MainTab.PROFILE.title,
                     isSelected = currentTab == MainTab.PROFILE,
+                    showLabel = showLabel,
                     onClick = { onTabSelected(MainTab.PROFILE) },
                     modifier = Modifier.weight(1f)
                 )
@@ -184,6 +201,7 @@ private fun BottomNavItem(
     icon: ImageVector,
     label: String,
     isSelected: Boolean,
+    showLabel: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -210,7 +228,8 @@ private fun BottomNavItem(
 
     Column(
         modifier = modifier
-            .fillMaxHeight()
+            // heightIn thay fillMaxHeight: Row chỉ đặt cao tối thiểu, fillMaxHeight sẽ kéo thanh cao kín màn
+            .heightIn(min = LokapBottomNavBarHeight)
             .clip(RoundedCornerShape(12.dp))
             .clickable(
                 interactionSource = interactionSource,
@@ -229,17 +248,165 @@ private fun BottomNavItem(
                 .size(32.dp)
                 .scale(scale)
         )
-        // Nhãn lấp gần hết bề ngang ô tab; cùng cỡ tối đa để các tab đều nhau
-        FitText(
-            text = label,
-            color = itemColor,
-            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-            widthFraction = 0.9f,
-            heightFraction = 1f,
-            maxFontSize = 12.sp,
+        if (showLabel) {
+            // Nhãn lấp gần hết bề ngang ô tab; cùng cỡ tối đa để các tab đều nhau
+            FitText(
+                text = label,
+                color = itemColor,
+                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                widthFraction = 0.9f,
+                heightFraction = 1f,
+                maxFontSize = 12.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+            )
+        }
+    }
+}
+
+/** Rail điều hướng bên trái (Medium/Expanded, điện thoại ngang): chỉ icon, nút Chụp ở giữa cột. */
+@Composable
+fun LokapNavRail(
+    currentTab: MainTab,
+    onTabSelected: (MainTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    val borderColor = colors.outline.copy(alpha = 0.25f)
+
+    NavigationRail(
+        modifier = modifier.drawWithContent {
+            drawContent()
+            // Viền phải mảnh như viền trên của thanh dưới
+            val stroke = 0.8.dp.toPx()
+            val x = size.width - stroke / 2
+            drawLine(borderColor, Offset(x, 0f), Offset(x, size.height), stroke)
+        },
+        containerColor = colors.surface,
+        // Không dùng safeDrawing: nó gồm cả bàn phím, rail sẽ bị đẩy lên khi gõ
+        windowInsets = WindowInsets.systemBars
+            .union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Start + WindowInsetsSides.Vertical)
+    ) {
+        // Màn thấp (ngang ~320dp): mục 48dp, bỏ khoảng cách để đủ 5 mục không phải cuộn
+        val short = LokapTheme.windowClass.isShort
+        // Cột giữa rail; vẫn cuộn được nếu chữ/inset làm thiếu chỗ
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(18.dp)
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(if (short) 0.dp else 4.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            RailItem(MainTab.FEED, currentTab, onTabSelected, compact = short)
+            RailItem(MainTab.MAP, currentTab, onTabSelected, compact = short)
+            Box(modifier = Modifier.padding(vertical = if (short) 2.dp else 8.dp)) {
+                CameraCenterButton(
+                    isSelected = currentTab == MainTab.CAMERA,
+                    onClick = { onTabSelected(MainTab.CAMERA) }
+                )
+            }
+            RailItem(MainTab.INBOX, currentTab, onTabSelected, compact = short)
+            RailItem(MainTab.PROFILE, currentTab, onTabSelected, compact = short)
+        }
+    }
+}
+
+@Composable
+private fun RailItem(
+    tab: MainTab,
+    currentTab: MainTab,
+    onTabSelected: (MainTab) -> Unit,
+    compact: Boolean = false
+) {
+    val colors = LokapTheme.colors
+    val selected = currentTab == tab
+    if (compact) {
+        // NavigationRailItem cao cố định 56dp; bản gọn: vùng chạm 48dp, nền tròn khi chọn
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(if (selected) colors.primary.copy(alpha = 0.15f) else Color.Transparent)
+                .selectable(
+                    selected = selected,
+                    role = Role.Tab,
+                    onClick = { onTabSelected(tab) }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = tab.icon(selected),
+                contentDescription = tab.title,
+                tint = if (selected) colors.primary else colors.textTertiary,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+        return
+    }
+    NavigationRailItem(
+        selected = selected,
+        onClick = { onTabSelected(tab) },
+        icon = {
+            Icon(
+                imageVector = tab.icon(selected),
+                contentDescription = tab.title,
+                modifier = Modifier.size(32.dp)
+            )
+        },
+        label = null,
+        alwaysShowLabel = false,
+        colors = NavigationRailItemDefaults.colors(
+            selectedIconColor = colors.primary,
+            unselectedIconColor = colors.textTertiary,
+            indicatorColor = colors.primary.copy(alpha = 0.15f)
         )
+    )
+}
+
+/** Icon tab: đặc khi đang chọn, viền khi không (giống thanh dưới). */
+private fun MainTab.icon(selected: Boolean): ImageVector = when (this) {
+    MainTab.FEED -> if (selected) Icons.Filled.Explore else Icons.Outlined.Explore
+    MainTab.MAP -> if (selected) Icons.Filled.Map else Icons.Outlined.Map
+    MainTab.CAMERA -> Icons.Filled.PhotoCamera
+    MainTab.INBOX -> if (selected) Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline
+    MainTab.PROFILE -> if (selected) Icons.Filled.Person else Icons.Outlined.PersonOutline
+}
+
+@Preview(
+    name = "Thanh tab - 320dp chữ 1.5",
+    widthDp = 320,
+    heightDp = 120,
+    fontScale = 1.5f,
+    showBackground = true,
+    backgroundColor = 0xFF121214
+)
+@Composable
+private fun LokapBottomNavBarNarrowPreview() {
+    LokapTheme {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            LokapBottomNavBar(currentTab = MainTab.FEED, onTabSelected = {})
+        }
+    }
+}
+
+@Preview(name = "Thanh tab - chữ 2.0", heightDp = 120, fontScale = 2f, showBackground = true, backgroundColor = 0xFF121214)
+@Composable
+private fun LokapBottomNavBarLargeFontPreview() {
+    LokapTheme {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            LokapBottomNavBar(currentTab = MainTab.MAP, onTabSelected = {})
+        }
+    }
+}
+
+@Preview(name = "Rail - Tablet", device = Devices.TABLET, showBackground = true, backgroundColor = 0xFF121214)
+@Composable
+private fun LokapNavRailPreview() {
+    LokapTheme {
+        Row(modifier = Modifier.fillMaxSize()) {
+            LokapNavRail(currentTab = MainTab.INBOX, onTabSelected = {})
+        }
     }
 }

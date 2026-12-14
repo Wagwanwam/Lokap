@@ -6,6 +6,8 @@
   "scripts": {
     "emulators": "firebase emulators:start --project demo-lokap",
     "test": "firebase emulators:exec --only firestore --project demo-lokap \"node --test tests/rules.test.js\"",
+    "test:push": "npm --prefix functions test",
+    "deploy:push": "firebase deploy --only firestore:rules,firestore:indexes,functions:lokap-push",
     "deploy": "firebase deploy --only firestore:rules,firestore:indexes",
     "deploy:pages": "firebase deploy --only hosting"
   },

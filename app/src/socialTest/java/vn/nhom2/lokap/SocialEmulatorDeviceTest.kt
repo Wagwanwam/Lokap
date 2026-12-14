@@ -134,7 +134,7 @@ class SocialEmulatorDeviceTest {
             assertFalse(server(messageNotice).getBoolean("isRead")!!)
             passed("message_delivery", "Receiver chat, inbox unread count and NEW_MESSAGE notification all observe exactly one server-backed message")
 
-            receiver.content.markRead(conversationId).getOrThrow()
+            receiver.content.markRead(conversationId, message.createdAt).getOrThrow()
             val senderChat = a.content.observeChat(conversationId).awaitValue { chat -> chat.messages.any { it.id == message.id && it.seen } }
             assertTrue(senderChat.messages.single { it.id == message.id }.seen)
             receiver.content.observeInbox().awaitValue { list -> list.singleOrNull { it.id == conversationId }?.unreadCount == 0 }

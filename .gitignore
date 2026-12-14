@@ -26,3 +26,6 @@ app/google-services.json
 # File cài đặt build ra, không commit
 *.apk
 *.aab
+
+# Khoá service account Firebase (quyền admin): không bao giờ commit
+*-firebase-adminsdk-*.json

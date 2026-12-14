@@ -45,6 +45,7 @@ val googleServices: Map<String, String> = run {
         ?.get("client_id")?.toString().orEmpty()
     mapOf(
         "FIREBASE_PROJECT_ID" to project?.get("project_id")?.toString().orEmpty(),
+        "FIREBASE_SENDER_ID" to project?.get("project_number")?.toString().orEmpty(),
         "FIREBASE_APP_ID" to (client?.get("client_info") as? Map<*, *>)?.get("mobilesdk_app_id")?.toString().orEmpty(),
         "FIREBASE_API_KEY" to ((client?.get("api_key") as? List<*>)?.firstOrNull() as? Map<*, *>)
             ?.get("current_key")?.toString().orEmpty(),
@@ -57,6 +58,8 @@ fun firebaseValue(key: String): String = envValue(key).ifEmpty { googleServices[
 val firebaseApiKey = firebaseValue("FIREBASE_API_KEY")
 val firebaseAppId = firebaseValue("FIREBASE_APP_ID")
 val firebaseProjectId = firebaseValue("FIREBASE_PROJECT_ID")
+val firebaseSenderId = firebaseValue("FIREBASE_SENDER_ID")
+    .ifBlank { firebaseAppId.split(':').getOrNull(1).orEmpty() }
 check(firebaseApiKey.isNotBlank() && firebaseAppId.isNotBlank() && firebaseProjectId.isNotBlank()) {
     "Thiếu cấu hình Firebase. Điền FIREBASE_API_KEY, FIREBASE_APP_ID, FIREBASE_PROJECT_ID trong .env hoặc thêm app/google-services.json."
 }
@@ -105,10 +108,13 @@ android {
         buildConfigField("String", "FIREBASE_API_KEY", "\"$firebaseApiKey\"")
         buildConfigField("String", "FIREBASE_APP_ID", "\"$firebaseAppId\"")
         buildConfigField("String", "FIREBASE_PROJECT_ID", "\"$firebaseProjectId\"")
+        buildConfigField("String", "FIREBASE_SENDER_ID", "\"$firebaseSenderId\"")
         // Trống → nút "Tiếp tục với Google" báo chưa cấu hình (đăng nhập email vẫn chạy)
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${firebaseValue("GOOGLE_WEB_CLIENT_ID")}\"")
         // Máy chạy Firebase Emulator (vd 10.0.2.2 cho emulator Android, IP LAN cho máy thật); trống = Firebase thật
         buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"${envValue("FIREBASE_EMULATOR_HOST")}\"")
+        // Relay push miễn phí (Vercel, firebase/functions/api/push.js); trống = không gửi push ra máy khác
+        buildConfigField("String", "PUSH_RELAY_URL", "\"${envValue("PUSH_RELAY_URL")}\"")
         buildConfigField("String", "CLOUDINARY_CLOUD_NAME", "\"${envValue("CLOUDINARY_CLOUD_NAME")}\"")
         buildConfigField("String", "CLOUDINARY_UPLOAD_PRESET", "\"${envValue("CLOUDINARY_UPLOAD_PRESET")}\"")
         // VietMap tách 2 loại key: consumer API (tìm địa điểm, Place, đổi toạ độ → tỉnh/phường) và
@@ -192,6 +198,7 @@ dependencies {
     implementation(libs.firebase.analytics)
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
+    implementation(libs.firebase.messaging)
     implementation(libs.kotlinx.coroutines.play.services)
     // Đăng nhập Google: Credential Manager hiện hộp chọn tài khoản → ID token → Firebase Auth
     implementation(libs.androidx.credentials)

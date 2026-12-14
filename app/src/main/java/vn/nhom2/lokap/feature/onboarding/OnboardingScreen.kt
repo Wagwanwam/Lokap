@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
 import androidx.core.app.ActivityCompat
@@ -75,6 +76,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import vn.nhom2.lokap.core.designsystem.adaptive.CardMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.FormMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.feature.auth.LoginRoute
@@ -207,6 +213,7 @@ fun OnboardingRoute(
         },
         onRequestNotification = {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                vn.nhom2.lokap.core.permissions.NotificationPermission.markRequested(context)
                 permissionsLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
             } else {
                 viewModel.onAction(
@@ -237,15 +244,24 @@ fun OnboardingScreen(
         modifier = modifier
             .fillMaxSize()
             .background(LokapTheme.colors.background)
-            .systemBarsPadding()
-            .padding(horizontal = LokapTheme.spacing.lg, vertical = LokapTheme.spacing.md)
+            .safeDrawingPadding()
+            .padding(horizontal = LokapTheme.spacing.lg, vertical = LokapTheme.spacing.md),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        LokapLogo(size = 36.dp, showText = true)
+        LokapLogo(
+            size = 36.dp,
+            showText = true,
+            modifier = Modifier.align(Alignment.Start)
+        )
 
-        Box(
+        // Phần giữa cuộn được: máy 320dp, chữ lớn vẫn thấy đủ 3 quyền; còn chỗ thì căn giữa
+        Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             PermissionsPage(
                 uiState = uiState,
@@ -261,10 +277,20 @@ fun OnboardingScreen(
             onClick = { onAction(OnboardingAction.StartClicked) },
             enabled = uiState.canStart,
             loading = uiState.isSubmitting,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .widthIn(max = FormMaxWidth)
+                .fillMaxWidth()
         )
     }
 }
+
+/** Một quyền trên màn: icon, tên, trạng thái và việc xin quyền khi chưa bị từ chối. */
+private class PermissionEntry(
+    val icon: ImageVector,
+    val title: String,
+    val status: PermissionStatus,
+    val onRequest: () -> Unit
+)
 
 @Composable
 private fun PermissionsPage(
@@ -274,67 +300,67 @@ private fun PermissionsPage(
     onRequestNotification: () -> Unit,
     onOpenAppSettings: () -> Unit
 ) {
-    val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
+    val wc = LokapTheme.windowClass
+    // Máy hẹp, chữ lớn: 3 thẻ vuông không đủ chỗ cho tên quyền nên xếp thành 3 hàng
+    val useList = wc.isNarrow || isLargeFont()
+    val permissionEntries = listOf(
+        PermissionEntry(Icons.Filled.CameraAlt, "Camera", uiState.cameraStatus, onRequestCamera),
+        PermissionEntry(Icons.Filled.LocationOn, "Vị trí", uiState.locationStatus, onRequestLocation),
+        PermissionEntry(Icons.Filled.Notifications, "Thông báo", uiState.notificationStatus, onRequestNotification)
+    )
+    // Bị từ chối hẳn thì mở cài đặt app, còn lại hỏi quyền
+    val onEntryClick: (PermissionEntry) -> Unit = { entry ->
+        if (entry.status == PermissionStatus.DENIED) onOpenAppSettings() else entry.onRequest()
+    }
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
             .padding(vertical = spacing.md),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-
-            PermissionMinimalCard(
-                icon = Icons.Filled.CameraAlt,
-                title = "Camera",
-                isGranted = uiState.cameraStatus == PermissionStatus.GRANTED,
-                isDenied = uiState.cameraStatus == PermissionStatus.DENIED,
-                onClick = {
-                    if (uiState.cameraStatus == PermissionStatus.DENIED) {
-                        onOpenAppSettings()
-                    } else {
-                        onRequestCamera()
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            )
-
-            PermissionMinimalCard(
-                icon = Icons.Filled.LocationOn,
-                title = "Vị trí",
-                isGranted = uiState.locationStatus == PermissionStatus.GRANTED,
-                isDenied = uiState.locationStatus == PermissionStatus.DENIED,
-                onClick = {
-                    if (uiState.locationStatus == PermissionStatus.DENIED) {
-                        onOpenAppSettings()
-                    } else {
-                        onRequestLocation()
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            )
-
-            PermissionMinimalCard(
-                icon = Icons.Filled.Notifications,
-                title = "Thông báo",
-                isGranted = uiState.notificationStatus == PermissionStatus.GRANTED,
-                isDenied = uiState.notificationStatus == PermissionStatus.DENIED,
-                onClick = {
-                    if (uiState.notificationStatus == PermissionStatus.DENIED) {
-                        onOpenAppSettings()
-                    } else {
-                        onRequestNotification()
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            )
+        if (useList) {
+            Column(
+                modifier = Modifier.centeredMaxWidth(FormMaxWidth),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                permissionEntries.forEach { entry ->
+                    PermissionRow(
+                        icon = entry.icon,
+                        title = entry.title,
+                        isGranted = entry.status == PermissionStatus.GRANTED,
+                        isDenied = entry.status == PermissionStatus.DENIED,
+                        onClick = { onEntryClick(entry) }
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.centeredMaxWidth(CardMaxWidth),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                permissionEntries.forEach { entry ->
+                    PermissionMinimalCard(
+                        icon = entry.icon,
+                        title = entry.title,
+                        isGranted = entry.status == PermissionStatus.GRANTED,
+                        isDenied = entry.status == PermissionStatus.DENIED,
+                        onClick = { onEntryClick(entry) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
     }
+}
+
+/** Câu TalkBack đọc cho một quyền: tên + trạng thái, đọc một lần. */
+private fun permissionStatusText(title: String, isGranted: Boolean, isDenied: Boolean): String = when {
+    isGranted -> "$title, đã cấp"
+    isDenied -> "$title, bị từ chối, bấm để mở cài đặt"
+    else -> "$title, chưa cấp, bấm để cấp quyền"
 }
 
 @Composable
@@ -348,11 +374,7 @@ private fun PermissionMinimalCard(
 ) {
     val colors = LokapTheme.colors
     val primaryColor = colors.primary
-    val statusAccessibilityText = when {
-        isGranted -> "$title, đã cấp"
-        isDenied -> "$title, bị từ chối, bấm để mở cài đặt"
-        else -> "$title, chưa cấp, bấm để cấp quyền"
-    }
+    val statusAccessibilityText = permissionStatusText(title, isGranted, isDenied)
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -379,26 +401,10 @@ private fun PermissionMinimalCard(
                 .padding(10.dp)
         ) {
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(if (isGranted) primaryColor else colors.surfaceHigh)
-                    .border(
-                        width = 0.5.dp,
-                        color = if (isGranted) primaryColor else colors.outline.copy(alpha = 0.35f),
-                        shape = CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isGranted) Icons.Filled.Check else Icons.Filled.Close,
-                    contentDescription = if (isGranted) "Đã cấp" else "Chưa cấp",
-                    tint = if (isGranted) colors.buttonText else colors.textSecondary.copy(alpha = 0.7f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
+            PermissionStatusDot(
+                isGranted = isGranted,
+                modifier = Modifier.align(Alignment.TopEnd)
+            )
 
             Column(
                 modifier = Modifier
@@ -430,6 +436,91 @@ private fun PermissionMinimalCard(
     }
 }
 
+/** Một quyền dạng hàng (máy hẹp, chữ lớn): icon 32dp, tên tối đa 2 dòng, chấm trạng thái. */
+@Composable
+private fun PermissionRow(
+    icon: ImageVector,
+    title: String,
+    isGranted: Boolean,
+    isDenied: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    val primaryColor = colors.primary
+    val statusAccessibilityText = permissionStatusText(title, isGranted, isDenied)
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        border = BorderStroke(
+            width = if (isGranted) 2.dp else 1.dp,
+            color = if (isGranted) primaryColor else colors.outline.copy(alpha = 0.25f)
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            // Như thẻ: TalkBack đọc tên + trạng thái một lần
+            .clearAndSetSemantics {
+                role = Role.Button
+                contentDescription = statusAccessibilityText
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (isGranted) primaryColor else colors.textPrimary.copy(alpha = 0.85f),
+                modifier = Modifier.size(32.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (isGranted) FontWeight.ExtraBold else FontWeight.Bold,
+                color = if (isGranted) colors.textPrimary else colors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            PermissionStatusDot(isGranted = isGranted)
+        }
+    }
+}
+
+/** Chấm trạng thái 24dp: ✓ đã cấp, ✕ chưa cấp. */
+@Composable
+private fun PermissionStatusDot(isGranted: Boolean, modifier: Modifier = Modifier) {
+    val colors = LokapTheme.colors
+    val primaryColor = colors.primary
+
+    Box(
+        modifier = modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(if (isGranted) primaryColor else colors.surfaceHigh)
+            .border(
+                width = 0.5.dp,
+                color = if (isGranted) primaryColor else colors.outline.copy(alpha = 0.35f),
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isGranted) Icons.Filled.Check else Icons.Filled.Close,
+            contentDescription = if (isGranted) "Đã cấp" else "Chưa cấp",
+            tint = if (isGranted) colors.buttonText else colors.textSecondary.copy(alpha = 0.7f),
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
 private fun Context.findActivity(): Activity? {
     var ctx = this
     while (ctx is ContextWrapper) {
@@ -458,6 +549,24 @@ private fun OnboardingPermissionsPreview() {
                 cameraStatus = PermissionStatus.GRANTED,
                 locationStatus = PermissionStatus.GRANTED,
                 locationAccuracy = LocationAccuracyState.COARSE_ONLY,
+                notificationStatus = PermissionStatus.DENIED
+            ),
+            onAction = {},
+            onRequestCamera = {},
+            onRequestLocation = {},
+            onRequestNotification = {},
+            onOpenAppSettings = {}
+        )
+    }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun OnboardingAdaptivePreview() {
+    LokapTheme {
+        OnboardingScreen(
+            uiState = OnboardingUiState(
+                cameraStatus = PermissionStatus.GRANTED,
                 notificationStatus = PermissionStatus.DENIED
             ),
             onAction = {},

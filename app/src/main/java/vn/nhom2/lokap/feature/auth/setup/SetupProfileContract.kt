@@ -30,13 +30,18 @@ data class SetupProfileUiState(
     val usernameAvailability: UsernameAvailability = UsernameAvailability.IDLE,
     val isSubmitting: Boolean = false,
     val serverError: String? = null,
-    val isOffline: Boolean = false
+    val isOffline: Boolean = false,
+    /** Chưa tải được hồ sơ trên server (mất mạng): chỉ hiện nút Thử lại, không cho điền hồ sơ mới. */
+    val profileUnavailable: Boolean = false,
+    val isReloadingProfile: Boolean = false
 ) {
     val isFormValid: Boolean
         get() = displayName.trim().length in 2..30 &&
             displayNameError == null &&
             usernameError == null &&
             (usernameAvailability == UsernameAvailability.AVAILABLE || (username.isNotEmpty() && usernameError == null)) &&
+            // Bắt buộc năm sinh (kiểm tra đủ 13 tuổi); rules cũng bắt buộc khi tạo hồ sơ riêng
+            birthYear != null &&
             birthYearError == null &&
             bioError == null &&
             !isSubmitting
@@ -46,7 +51,7 @@ sealed interface SetupProfileAction {
     data class AvatarSelected(val avatarUrl: String?) : SetupProfileAction
     data class DisplayNameChanged(val value: String) : SetupProfileAction
     data class UsernameChanged(val value: String) : SetupProfileAction
-    data class BirthYearChanged(val year: Int) : SetupProfileAction
+    data class BirthYearChanged(val year: Int?) : SetupProfileAction
     data class HomeProvinceChanged(val province: String) : SetupProfileAction
     data object ToggleProvincePicker : SetupProfileAction
     data class BioChanged(val bio: String) : SetupProfileAction
@@ -54,6 +59,8 @@ sealed interface SetupProfileAction {
     data object UsernameFocusLost : SetupProfileAction
     data object SubmitClicked : SetupProfileAction
     data object RetryClicked : SetupProfileAction
+    /** Tải lại hồ sơ khi mở app lúc mất mạng (AuthSession.ProfileUnavailable). */
+    data object ReloadProfileClicked : SetupProfileAction
 }
 
 sealed interface SetupProfileEffect {

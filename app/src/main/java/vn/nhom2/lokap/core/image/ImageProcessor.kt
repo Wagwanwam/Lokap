@@ -9,6 +9,10 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.ExifInterface
 import java.io.File
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
@@ -97,6 +101,18 @@ class ImageProcessor @Inject constructor() {
         return output
     }
 
+    /**
+     * Lúc chụp theo EXIF (ảnh chọn từ thư viện có thể chụp từ hôm trước). Không có, sai định dạng, ở tương lai
+     * hay trước năm 2000 (đồng hồ máy chụp sai) thì null → dùng giờ gửi.
+     */
+    fun capturedAt(input: File, now: Long = System.currentTimeMillis()): Long? = runCatching {
+        val exif = ExifInterface(input.absolutePath)
+        parseExifTime(
+            exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) ?: exif.getAttribute(ExifInterface.TAG_DATETIME),
+            exif.getAttribute(TAG_OFFSET_TIME_ORIGINAL) ?: exif.getAttribute(TAG_OFFSET_TIME)
+        )
+    }.getOrNull()?.takeIf { it in EARLIEST_CAPTURE..now }
+
     private fun readOrientation(input: File): Int = runCatching {
         ExifInterface(input.absolutePath).getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
@@ -129,3 +145,20 @@ class ImageProcessor @Inject constructor() {
         }
     }
 }
+
+private const val TAG_OFFSET_TIME_ORIGINAL = "OffsetTimeOriginal"
+private const val TAG_OFFSET_TIME = "OffsetTime"
+private const val EARLIEST_CAPTURE = 946_684_800_000L // 01/01/2000 UTC
+
+/** "2026:12:13 18:05:09" (+ "+07:00" nếu máy ghi múi giờ) → epoch ms. Không có múi giờ thì theo [zone] của máy. */
+internal fun parseExifTime(dateTime: String?, offset: String?, zone: ZoneId = ZoneId.systemDefault()): Long? {
+    val local = dateTime?.trim()?.let {
+        runCatching { LocalDateTime.parse(it, EXIF_FORMAT) }.getOrNull()
+    } ?: return null
+    val at = offset?.trim()?.let { runCatching { ZoneOffset.of(it) }.getOrNull() }
+        ?.let { local.atOffset(it).toInstant() }
+        ?: local.atZone(zone).toInstant()
+    return at.toEpochMilli()
+}
+
+private val EXIF_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")

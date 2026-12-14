@@ -10,6 +10,10 @@ data class PostComment(val id: String, val author: User, val content: String,
     val parentId: String?, val createdAt: Instant, val score: Int, val myVote: Int)
 data class ChatData(val conversation: Conversation?, val messages: List<Message>)
 
+/** Có thể đọc lịch sử sau khi hết bạn. Chỉ bạn bè không chặn nhau mới được nhắn tiếp. */
+internal fun SocialGraph.canMessageUser(userId: String): Boolean =
+    statusOf(userId) == FriendStatus.FRIENDS && userId !in excludedUserIds
+
 interface MessagingRepository {
     fun observeInbox(): Flow<Result<List<Conversation>>>
     fun observeChat(id: String): Flow<Result<ChatData>>
@@ -18,7 +22,8 @@ interface MessagingRepository {
     suspend fun send(id: String, body: String, replyTo: Post? = null): Result<Unit>
     suspend fun edit(id: String, messageId: String, body: String): Result<Unit>
     suspend fun delete(id: String, messageId: String): Result<Unit>
-    suspend fun markRead(id: String): Result<Unit>
+    /** Mốc của tin đến cuối cùng đã hiển thị, kể cả khi xác nhận được gửi lại sau khi mất mạng. */
+    suspend fun markRead(id: String, through: Instant): Result<Unit>
     fun observeTheme(id: String): Flow<ChatThemeConfig>
     suspend fun saveTheme(id: String, theme: ChatThemeConfig): Result<Unit>
 }

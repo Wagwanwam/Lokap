@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
@@ -32,9 +33,12 @@ fun BadgeDot(
             .padding(horizontal = 5.dp, vertical = 1.dp),
         contentAlignment = Alignment.Center
     ) {
+        // Huy hiệu nằm đè góc icon: chữ hệ thống > 1.3 thì giữ ở mức 1.3 để không che hết icon
+        val base = MaterialTheme.typography.labelSmall
+        val cap = minOf(1f, 1.3f / LocalDensity.current.fontScale)
         Text(
             text = displayText,
-            style = MaterialTheme.typography.labelSmall,
+            style = base.copy(fontSize = base.fontSize * cap, lineHeight = base.lineHeight * cap),
             color = colors.onPrimary
         )
     }

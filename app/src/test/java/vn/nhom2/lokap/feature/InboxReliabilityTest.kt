@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -15,6 +16,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import vn.nhom2.lokap.data.fake.FakeSocialRepository
@@ -26,6 +28,7 @@ import vn.nhom2.lokap.domain.repository.ChatData
 import vn.nhom2.lokap.domain.repository.SocialGraph
 import vn.nhom2.lokap.domain.repository.SocialRepository
 import vn.nhom2.lokap.feature.inbox.InboxAction
+import vn.nhom2.lokap.feature.inbox.InboxEffect
 import vn.nhom2.lokap.feature.inbox.InboxViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -47,6 +50,26 @@ class InboxReliabilityTest {
     }
 
     private fun model(social: PendingRefresh) = InboxViewModel(content, social).also { models += it }
+
+    @Test fun `blocked peer leaves the new message picker and the inbox list`() = runTest(dispatcher) {
+        val social = PendingRefresh()
+        val friend = conversation.friend
+        val connected = SocialGraph(mapOf(friend.id to FriendStatus.FRIENDS), mapOf(friend.id to friend))
+        social.graph.value = connected
+        val model = model(social)
+        model.onAction(InboxAction.OpenNewMessageSheet)
+        runCurrent()
+        assertEquals(listOf(friend), model.uiState.value.friends)
+        social.graph.value = connected.copy(excludedUserIds = setOf(friend.id))
+        model.onAction(InboxAction.SelectFriendToChat(friend))
+        runCurrent()
+        assertTrue(model.uiState.value.friends.isEmpty())
+        // Chặn (một trong hai phía) thì cuộc trò chuyện cũng rời hộp thư
+        assertTrue(model.uiState.value.items.isEmpty())
+        model.onAction(InboxAction.OpenConversation(conversation.id))
+        assertEquals(InboxEffect.NavigateToChat(conversation.id), model.effects.first())
+        social.gate.complete(Result.success(Unit))
+    }
 
     @Test fun `cached inbox and incoming updates appear while friend refresh is suspended`() = runTest(dispatcher) {
         val social = PendingRefresh()

@@ -39,6 +39,8 @@ import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import kotlinx.coroutines.launch
+import vn.nhom2.lokap.core.designsystem.adaptive.CardMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.Route
@@ -120,7 +122,7 @@ fun PostDetailScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding()
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             .imePadding(),
         containerColor = colors.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -181,15 +183,20 @@ fun PostDetailScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = spacing.md, vertical = spacing.sm),
-            verticalArrangement = Arrangement.spacedBy(spacing.md)
+            verticalArrangement = Arrangement.spacedBy(spacing.md),
+            // Màn rộng: thẻ không quá 560dp, căn giữa
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (state.isOffline) {
-                OfflineBanner()
+                OfflineBanner(modifier = Modifier.widthIn(max = CardMaxWidth))
             }
 
             PostCard(
                 post = post,
                 now = state.now,
+                modifier = Modifier
+                    .widthIn(max = CardMaxWidth)
+                    .fillMaxWidth(),
                 onReact = { emoji -> onAction(PostDetailAction.OnReact(emoji)) },
                 onAuthorClick = { onAction(PostDetailAction.OnAuthorClick) },
                 commentsCount = if (state.showComments) state.commentsCount else null,
@@ -220,7 +227,11 @@ fun PostDetailScreen(
         }
 
         if (state.isCommentsOpen) {
-            PostCommentsSheet(postId = post.id, onDismiss = { onAction(PostDetailAction.OnDismissComments) })
+            PostCommentsSheet(
+                postId = post.id,
+                onDismiss = { onAction(PostDetailAction.OnDismissComments) },
+                postAuthorId = post.author.id
+            )
         }
 
         if (state.isReportSheetOpen) {
@@ -231,9 +242,11 @@ fun PostDetailScreen(
                 containerColor = colors.surface,
                 contentColor = colors.textPrimary
             ) {
+                // Máy thấp / chữ lớn: danh sách lý do cuộn được
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = spacing.lg, vertical = spacing.md),
                     verticalArrangement = Arrangement.spacedBy(spacing.md)
                 ) {
@@ -247,11 +260,13 @@ fun PostDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(shapes.card)
                                 .background(colors.surfaceHigh)
                                 .border(1.dp, colors.outline, shapes.card)
                                 .clickable { onAction(PostDetailAction.OnSubmitReport(reason)) }
-                                .padding(horizontal = spacing.lg, vertical = spacing.md)
+                                .padding(horizontal = spacing.lg, vertical = spacing.md),
+                            contentAlignment = Alignment.CenterStart
                         ) {
                             Text(
                                 text = reason,
@@ -433,6 +448,20 @@ private fun DeletePostDialog(
 @Preview(name = "PostDetail - Không tồn tại", showBackground = true, backgroundColor = 0xFF0B0B0D)
 @Composable
 private fun PostDetailNotFoundPreview() {
+    LokapTheme {
+        PostDetailScreen(
+            state = PostDetailUiState(
+                post = null,
+                isNotFound = true
+            ),
+            onAction = {}
+        )
+    }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun PostDetailNotFoundAdaptivePreview() {
     LokapTheme {
         PostDetailScreen(
             state = PostDetailUiState(

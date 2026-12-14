@@ -20,6 +20,7 @@ import vn.nhom2.lokap.data.fake.FakeAuthRepository
 import vn.nhom2.lokap.data.fake.FakeLandmarkRepository
 import vn.nhom2.lokap.data.fake.FakePostRepository
 import vn.nhom2.lokap.data.fake.FakePostStore
+import vn.nhom2.lokap.data.fake.FakeSettingsRepository
 import vn.nhom2.lokap.data.fake.FakeSocialRepository
 import vn.nhom2.lokap.data.fake.SampleData
 import vn.nhom2.lokap.data.fake.SampleData2
@@ -57,7 +58,7 @@ class FeedComposerLogicTest {
     // ViewModel nhận Repository; bản giả bọc đúng các store cũ nên hành vi tuần 2 không đổi
     private fun feed() = FeedViewModel(FakePostRepository(), FakeSocialRepository(), FakeAuthRepository(), ContentTestRepository(), ContentTestRepository(), ContentTestRepository())
 
-    private fun composer() = ComposerViewModel(FakePostRepository(), FakeLocationRepository(), FakeLandmarkRepository())
+    private fun composer() = ComposerViewModel(FakePostRepository(), FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository())
 
     // ---------- Feed ----------
 
@@ -246,7 +247,7 @@ class FeedComposerLogicTest {
 
     @Test
     fun `gửi thất bại thì báo lỗi, mở lại nút Gửi và không quay về Camera`() = runBlocking {
-        val vm = ComposerViewModel(OfflinePostRepository(), FakeLocationRepository(), FakeLandmarkRepository())
+        val vm = ComposerViewModel(OfflinePostRepository(), FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository())
         vm.onAction(ComposerAction.OnCaptionChange("mất mạng"))
         vm.onAction(ComposerAction.OnSendClick)
         val effect = withTimeoutOrNull(1000) { vm.effects.first() }

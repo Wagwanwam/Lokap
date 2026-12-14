@@ -1,0 +1,6 @@
+# Files Vercel must never upload. The service-account key goes in as an environment variable only.
+*-firebase-adminsdk-*.json
+.env*
+node_modules
+test
+*.log

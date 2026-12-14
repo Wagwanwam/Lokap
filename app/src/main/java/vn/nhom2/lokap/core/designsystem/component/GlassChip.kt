@@ -10,11 +10,13 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
@@ -33,6 +35,8 @@ fun GlassChip(
 
     Row(
         modifier = modifier
+            // Chip bấm được: vùng chạm 48dp, pill nhìn thấy giữ cỡ cũ
+            .then(if (onClick != null) Modifier.minimumInteractiveComponentSize() else Modifier)
             .clip(shape)
             .background(colors.surfaceHigh)
             .border(width = if (selected) 1.5.dp else 1.dp, color = borderColor, shape = shape)
@@ -59,7 +63,9 @@ fun GlassChip(
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) colors.primary else colors.textPrimary
+            color = if (selected) colors.primary else colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

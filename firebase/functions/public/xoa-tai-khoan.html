@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <title>Xoá tài khoản Lokap</title>
+  <style>
+    :root {
+      --bg: #ffffff; --fg: #1b1b1f; --muted: #4a4a52; --line: #c9c9d1; --card: #f6f6f9;
+      --accent: #1d4ed8; --danger: #b3261e; --on-danger: #ffffff; --ok: #1e6b34; --error-bg: #fdecea;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #121214; --fg: #f1f1f4; --muted: #c4c4cc; --line: #4a4a52; --card: #1d1d21;
+        --accent: #93b4ff; --danger: #ffb4ab; --on-danger: #3b0906; --ok: #8fd7a0; --error-bg: #3b1513;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font: 18px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 34rem; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+    h1 { font-size: 1.75rem; line-height: 1.25; margin: 0 0 1rem; }
+    h2 { font-size: 1.2rem; margin: 1.5rem 0 .5rem; }
+    h2:focus { outline: none; }
+    ul { padding-left: 1.25rem; margin: .25rem 0; }
+    li { margin: .2rem 0; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: .25rem 1rem 1rem; }
+    .warn { font-weight: 600; }
+    label { display: block; font-weight: 600; margin: 1rem 0 .35rem; }
+    input[type="email"], input[type="password"], input[type="text"] {
+      width: 100%; min-height: 48px; padding: .6rem .75rem; font: inherit; color: var(--fg);
+      background: var(--bg); border: 1px solid var(--muted); border-radius: 8px;
+    }
+    input[aria-invalid="true"] { border-color: var(--danger); border-width: 2px; }
+    .check { display: flex; gap: .75rem; align-items: flex-start; margin-top: 1rem; }
+    .check input { width: 24px; height: 24px; margin: .15rem 0 0; flex: none; accent-color: var(--danger); }
+    .check label { margin: 0; font-weight: 400; }
+    button {
+      display: block; width: 100%; min-height: 48px; margin-top: 1rem; padding: .6rem 1rem; font: inherit; font-weight: 600;
+      border-radius: 999px; border: 1px solid var(--accent); background: var(--accent); color: var(--bg); cursor: pointer;
+    }
+    button.secondary { background: transparent; color: var(--accent); }
+    button.danger { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
+    button:disabled { opacity: .55; cursor: progress; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    .or { text-align: center; color: var(--muted); margin: 1rem 0 0; }
+    .hint { color: var(--muted); font-size: .9rem; margin: .35rem 0 0; }
+    #status { min-height: 1.5em; color: var(--muted); margin: 1.25rem 0 0; }
+    #error { background: var(--error-bg); color: var(--fg); border-left: 4px solid var(--danger); padding: .6rem .8rem; border-radius: 6px; }
+    #step-done h2 { color: var(--ok); }
+    [hidden] { display: none !important; }
+  </style>
+  <script type="module" src="/xoa-tai-khoan.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Xoá tài khoản Lokap</h1>
+
+    <section class="card" aria-labelledby="deleted-title">
+      <h2 id="deleted-title">Sẽ bị xoá vĩnh viễn</h2>
+      <ul>
+        <li>Hồ sơ, tên người dùng, ảnh đại diện, email và cài đặt</li>
+        <li>Mọi ảnh bạn đã gửi, kèm vị trí gốc, bình luận và lượt đăng lại trên ảnh đó</li>
+        <li>Bình luận, cảm xúc, lượt đăng lại của bạn trên ảnh người khác</li>
+        <li>Tin nhắn bạn đã gửi, thông báo bạn tạo cho người khác</li>
+        <li>Bạn bè, lời mời kết bạn, danh sách chặn</li>
+        <li>Tài khoản đăng nhập</li>
+      </ul>
+      <h2 id="kept-title">Được giữ lại</h2>
+      <ul aria-labelledby="kept-title">
+        <li>Địa danh bạn đã thêm (ảnh của người khác đang gắn vào)</li>
+        <li>Phiếu báo cáo vi phạm</li>
+        <li>Tin nhắn người khác gửi cho bạn</li>
+      </ul>
+      <p class="warn">Không thể khôi phục sau khi xoá.</p>
+    </section>
+
+    <p id="status" role="status" aria-live="polite">Đang tải… Nếu trang không đổi, kiểm tra kết nối mạng rồi tải lại.</p>
+    <p id="error" role="alert" hidden></p>
+    <noscript><p>Cần bật JavaScript để xoá tài khoản.</p></noscript>
+
+    <section id="step-signin" aria-labelledby="signin-title" hidden>
+      <h2 id="signin-title" tabindex="-1">1. Đăng nhập</h2>
+      <form id="signin-form" novalidate>
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" autocomplete="email" inputmode="email" required>
+        <label for="password">Mật khẩu</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit">Đăng nhập</button>
+      </form>
+      <p class="or">hoặc</p>
+      <button id="google" type="button" class="secondary">Tiếp tục với Google</button>
+    </section>
+
+    <section id="step-confirm" aria-labelledby="confirm-title" hidden>
+      <h2 id="confirm-title" tabindex="-1">2. Xác nhận xoá</h2>
+      <p>Tài khoản: <strong id="who"></strong></p>
+      <form id="confirm-form" novalidate>
+        <div class="check">
+          <input id="understand" type="checkbox">
+          <label for="understand">Tôi hiểu tài khoản và dữ liệu ở trên sẽ bị xoá vĩnh viễn.</label>
+        </div>
+        <label id="phrase-label" for="phrase">Nhập XOA để xác nhận</label>
+        <input id="phrase" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"
+               aria-describedby="phrase-hint">
+        <p id="phrase-hint" class="hint">Có thể mất đến 1 phút. Đừng đóng trang khi đang xoá.</p>
+        <button id="delete" type="submit" class="danger">Xoá tài khoản</button>
+      </form>
+      <button id="signout" type="button" class="secondary">Đăng xuất</button>
+    </section>
+
+    <section id="step-done" aria-labelledby="done-title" hidden>
+      <h2 id="done-title" tabindex="-1">Đã xoá tài khoản</h2>
+      <p id="done-detail"></p>
+    </section>
+  </main>
+</body>
+</html>

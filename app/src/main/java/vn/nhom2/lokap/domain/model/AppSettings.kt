@@ -6,5 +6,6 @@ data class AppSettingsData(
     val notifyNewPhotos: Boolean = true,
     val notifyReactions: Boolean = true,
     val notifyMessages: Boolean = true,
-    val notifyFriendRequests: Boolean = true
+    val notifyFriendRequests: Boolean = true,
+    val showOnline: Boolean = true
 )

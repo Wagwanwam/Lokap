@@ -6,6 +6,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -43,7 +44,7 @@ data class PostEntity(
     val createdAt: Long,
     val reactionsJson: String,
     val myReaction: String?,
-    /** PENDING / SENT / FAILED (PostSendState) */
+    /** PENDING / SENT / FAILED, hoặc DELETING khi chờ máy chủ xác nhận xoá. */
     val sendState: String,
     val inFriendFeed: Boolean,
     val inPublicFeed: Boolean,
@@ -58,21 +59,36 @@ data class PostEntity(
 
 @Dao
 interface PostDao {
-    @Query("SELECT * FROM posts WHERE inFriendFeed = 1 ORDER BY createdAt DESC")
+    @Query("SELECT * FROM posts WHERE inFriendFeed = 1 AND sendState != 'DELETING' ORDER BY createdAt DESC")
     fun observeFriendFeed(): Flow<List<PostEntity>>
 
-    @Query("SELECT * FROM posts WHERE inPublicFeed = 1 ORDER BY publicVisibleAt DESC, createdAt DESC")
+    @Query("SELECT * FROM posts WHERE inPublicFeed = 1 AND sendState != 'DELETING' ORDER BY publicVisibleAt DESC, createdAt DESC")
     fun observePublicFeed(): Flow<List<PostEntity>>
 
     @Query("SELECT * FROM posts WHERE id = :id")
     fun observeById(id: String): Flow<PostEntity?>
 
-    @Query("SELECT * FROM posts WHERE authorId = :authorId ORDER BY createdAt DESC")
+    @Query("SELECT * FROM posts WHERE authorId = :authorId AND sendState != 'DELETING' ORDER BY createdAt DESC")
     fun observeByAuthor(authorId: String): Flow<List<PostEntity>>
 
     /** Ảnh của một địa danh (chỉ bài public mới gắn được địa danh). */
-    @Query("SELECT * FROM posts WHERE landmarkId = :landmarkId AND audience = 'PUBLIC' ORDER BY createdAt DESC")
+    @Query("SELECT * FROM posts WHERE landmarkId = :landmarkId AND audience = 'PUBLIC' AND sendState != 'DELETING' ORDER BY createdAt DESC")
     fun observeByLandmark(landmarkId: String): Flow<List<PostEntity>>
+
+    /** Ảnh công khai đã gửi của một tỉnh / phường (album vùng). */
+    @Query(
+        "SELECT * FROM posts WHERE audience = 'PUBLIC' AND sendState = 'SENT' AND " +
+            "((:ward = 0 AND provinceCode = :code) OR (:ward = 1 AND wardCode = :code)) ORDER BY takenAt DESC"
+    )
+    fun observeByRegion(code: String, ward: Boolean): Flow<List<PostEntity>>
+
+    /** Bài công khai của người khác trong vùng không còn trên server (xoá, ẩn, đổi chỗ) thì bỏ khỏi máy. */
+    @Query(
+        "DELETE FROM posts WHERE audience = 'PUBLIC' AND sendState = 'SENT' AND authorId != :me " +
+            "AND inFriendFeed = 0 AND inPublicFeed = 0 AND landmarkId IS NULL AND id NOT IN (:keepIds) AND " +
+            "((:ward = 0 AND provinceCode = :code) OR (:ward = 1 AND wardCode = :code))"
+    )
+    suspend fun deleteStaleByRegion(code: String, ward: Boolean, me: String, keepIds: List<String>)
 
     @Query("SELECT * FROM posts WHERE id = :id")
     suspend fun getById(id: String): PostEntity?
@@ -81,17 +97,62 @@ interface PostDao {
     suspend fun getByIds(ids: List<String>): List<PostEntity>
 
     /** Ảnh đăng lại (tab Bạn bè, tab Đăng lại ở Hồ sơ): thứ tự do bên gọi sắp. */
-    @Query("SELECT * FROM posts WHERE id IN (:ids)")
+    @Query("SELECT * FROM posts WHERE id IN (:ids) AND sendState != 'DELETING'")
     fun observeByIds(ids: List<String>): Flow<List<PostEntity>>
 
     @Query("SELECT * FROM posts WHERE sendState = 'PENDING'")
     suspend fun getPending(): List<PostEntity>
+
+    /** File ảnh tạm còn được bài nào dùng (đang gửi / gửi lỗi chờ thử lại). */
+    @Query("SELECT localImagePath FROM posts WHERE localImagePath IS NOT NULL")
+    suspend fun localImagePaths(): List<String>
+
+    @Query("SELECT id FROM posts WHERE authorId = :authorId AND sendState = 'DELETING'")
+    suspend fun pendingDeletes(authorId: String): List<String>
 
     @Upsert
     suspend fun upsert(item: PostEntity)
 
     @Upsert
     suspend fun upsertAll(items: List<PostEntity>)
+
+    /** Không cho lần làm mới feed ghi đè bài đang được worker xử lý hoặc đang chờ xoá. */
+    @Transaction
+    suspend fun cacheServerPosts(items: List<PostEntity>) {
+        if (items.isEmpty()) return
+        val busy = getByIds(items.map { it.id }).filter { it.sendState != "SENT" }.mapTo(HashSet()) { it.id }
+        upsertAll(items.filterNot { it.id in busy })
+    }
+
+    @Query("UPDATE posts SET myReaction = :reaction, reactionsJson = :counts WHERE id = :id AND sendState = 'SENT'")
+    suspend fun updateReactions(id: String, reaction: String?, counts: String)
+
+    @Transaction
+    suspend fun updateLandmark(item: PostEntity) {
+        val current = getById(item.id) ?: return
+        if (current.sendState != "SENT") return
+        upsert(current.copy(
+            landmarkId = item.landmarkId, locationLevel = item.locationLevel,
+            provinceCode = item.provinceCode, provinceName = item.provinceName,
+            wardCode = item.wardCode, wardName = item.wardName,
+            placeId = item.placeId, placeName = item.placeName,
+            displayLat = item.displayLat, displayLng = item.displayLng
+        ))
+    }
+
+    @Query("UPDATE posts SET caption = :caption WHERE id = :id AND sendState != 'DELETING'")
+    suspend fun updateCaption(id: String, caption: String?)
+
+    @Query("UPDATE posts SET sendState = 'FAILED' WHERE id = :id AND sendState = 'PENDING'")
+    suspend fun failPending(id: String)
+
+    @Query(
+        "UPDATE posts SET sendState = 'SENT', imagePath = :publicId, remoteImageUrl = :url, " +
+            "publicVisibleAt = COALESCE(:visibleAt, publicVisibleAt), localImagePath = NULL, " +
+            "pendingExactLat = NULL, pendingExactLng = NULL, pendingAccuracyM = NULL " +
+            "WHERE id = :id AND sendState = 'PENDING'"
+    )
+    suspend fun markSent(id: String, publicId: String, url: String?, visibleAt: Long?)
 
     @Query("UPDATE posts SET sendState = :state WHERE id = :id")
     suspend fun updateSendState(id: String, state: String)
@@ -119,6 +180,9 @@ interface PostDao {
             "AND inFriendFeed = 0 AND inPublicFeed = 0 AND id NOT IN (:keepIds)"
     )
     suspend fun deleteStaleByLandmark(landmarkId: String, me: String, keepIds: List<String>)
+
+    @Query("DELETE FROM posts WHERE id = :id AND sendState = 'SENT'")
+    suspend fun deleteSentById(id: String)
 
     @Query("DELETE FROM posts WHERE id = :id")
     suspend fun deleteById(id: String)

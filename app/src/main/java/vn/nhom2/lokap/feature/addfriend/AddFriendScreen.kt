@@ -59,6 +59,9 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import androidx.navigation.navDeepLink
 import kotlinx.coroutines.delay
+import vn.nhom2.lokap.core.designsystem.adaptive.FormMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
 import vn.nhom2.lokap.core.designsystem.component.AvatarRing
 import vn.nhom2.lokap.core.designsystem.component.GhostButton
 import vn.nhom2.lokap.core.designsystem.component.PinkButton
@@ -175,7 +178,7 @@ fun AddFriendScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding(),
+            .safeDrawingPadding(),
         containerColor = colors.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
@@ -191,6 +194,7 @@ fun AddFriendScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
+                .centeredMaxWidth(FormMaxWidth)
                 .padding(horizontal = spacing.lg),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -320,9 +324,12 @@ private fun MyCodeCard(me: User?) {
     val username = me?.username.orEmpty()
     val cardShape = RoundedCornerShape(32.dp)
 
+    // Cạnh thẻ ≈ 84% bề rộng, kẹp 200–340dp (min đặt trước fill, max sau wrapContent mới có tác dụng)
     Box(
         modifier = Modifier
+            .widthIn(min = 200.dp)
             .fillMaxWidth(0.84f)
+            .wrapContentWidth()
             .widthIn(max = 340.dp)
             .aspectRatio(1f),
         contentAlignment = Alignment.Center
@@ -471,7 +478,9 @@ private fun AddFriendActionButton(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
-            color = content
+            color = content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -521,6 +530,7 @@ private fun FriendLookupSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = LokapTheme.spacing.xl)
                 .padding(bottom = LokapTheme.spacing.xl),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -736,6 +746,17 @@ private val previewMe = User(
 @Preview(name = "Thêm bạn", showBackground = true, backgroundColor = 0xFF0B0B0D)
 @Composable
 private fun AddFriendPreview() {
+    LokapTheme {
+        AddFriendScreen(
+            uiState = AddFriendUiState(me = previewMe, friendCount = 5),
+            onAction = {}
+        )
+    }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun AddFriendAdaptivePreview() {
     LokapTheme {
         AddFriendScreen(
             uiState = AddFriendUiState(me = previewMe, friendCount = 5),

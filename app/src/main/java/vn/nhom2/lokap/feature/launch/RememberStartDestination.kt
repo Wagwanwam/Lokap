@@ -42,6 +42,8 @@ internal fun startDestinationFor(session: AuthSession, onboardingDone: Boolean):
     session is AuthSession.Loading -> null
     session is AuthSession.SignedOut -> LoginRoute
     session is AuthSession.NeedsProfile -> SetupProfileRoute
+    // Chưa tải được hồ sơ (mất mạng): màn Thiết lập hồ sơ chỉ hiện nút Thử lại, không cho điền
+    session is AuthSession.ProfileUnavailable -> SetupProfileRoute
     else -> Route.Feed
 }
 

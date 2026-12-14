@@ -20,7 +20,7 @@ data class InboxUiState(
 
 sealed interface InboxAction {
     data class OpenConversation(val conversationId: String) : InboxAction
-    data class MarkAsRead(val conversationId: String) : InboxAction
+    data class MarkAsRead(val conversationId: String, val through: Instant) : InboxAction
     data object OpenNewMessageSheet : InboxAction
     data object DismissNewMessageSheet : InboxAction
     data class SelectFriendToChat(val friend: User) : InboxAction
