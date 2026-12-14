@@ -33,6 +33,8 @@ val LightAccentYellowStrong = Color(0xFF854D0E) // 6,0–6,9:1 trên nền sáng
 val DarkAccentYellowStrong = Color(0xFFFDE047)  // 11–14:1 trên nền tối
 val LightOnPrimarySoft = Color(0xFFBE185D)      // 5,5:1 trên LightPrimarySoft
 val DarkOnPrimarySoft = Color(0xFF9D174D)       // 5,7:1 trên SoftPinkPrimarySoft
+val LightPrimaryText = Color(0xFFBE185D)        // 5,9:1 trên LightSurface, 5,6:1 trên LightBackground
+val DarkPrimaryText = SoftPinkPrimary           // 7,4:1 trên DarkBackground, 6,7:1 trên DarkSurface
 
 val BackgroundToken = DarkBackground
 val SurfaceToken = DarkSurface
@@ -58,6 +60,7 @@ data class LokapColors(
     val surfaceHigh: Color = DarkSurfaceHigh,
     val outline: Color = DarkOutline,
     val primary: Color = SoftPinkPrimary,
+    val primaryText: Color = DarkPrimaryText,
     val primarySoft: Color = SoftPinkPrimarySoft,
     /** Chữ, icon đặt trên nền primarySoft (vd. chip đếm bạn bè). */
     val onPrimarySoft: Color = DarkOnPrimarySoft,
@@ -84,6 +87,7 @@ fun DarkLokapColors(): LokapColors = LokapColors(
     surfaceHigh = DarkSurfaceHigh,
     outline = DarkOutline,
     primary = SoftPinkPrimary,
+    primaryText = DarkPrimaryText,
     primarySoft = SoftPinkPrimarySoft,
     onPrimarySoft = DarkOnPrimarySoft,
     onPrimary = DarkOnPrimary,
@@ -105,6 +109,7 @@ fun LightLokapColors(): LokapColors = LokapColors(
     surfaceHigh = LightSurfaceHigh,
     outline = LightOutline,
     primary = SoftPinkPrimary,
+    primaryText = LightPrimaryText,
     primarySoft = LightPrimarySoft,
     onPrimarySoft = LightOnPrimarySoft,
     onPrimary = Color(0xFF18181B),

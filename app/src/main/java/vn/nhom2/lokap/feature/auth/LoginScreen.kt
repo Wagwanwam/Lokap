@@ -62,7 +62,7 @@ import vn.nhom2.lokap.feature.auth.verify.VerifyEmailRoute
  * Lỗi L12: trước đây dùng primarySoft – màu nền hồng nhạt – nên ở giao diện sáng chữ gần như
  * vô hình (tương phản 1,04:1). primary đạt 2,51:1 ở giao diện sáng và 7,06:1 ở giao diện tối.
  */
-internal fun forgotPasswordLinkColor(colors: LokapColors): Color = colors.primary
+internal fun forgotPasswordLinkColor(colors: LokapColors): Color = colors.primaryText
 
 fun NavGraphBuilder.loginScreen(navController: NavController) {
     composable<LoginRoute> {
@@ -319,13 +319,13 @@ fun LoginScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LokapTheme.spacing.sm)
         ) {
-            HorizontalDivider(modifier = Modifier.weight(1f), color = LokapTheme.colors.outline.copy(alpha = 0.3f))
+            HorizontalDivider(modifier = Modifier.weight(1f), color = LokapTheme.colors.outline)
             Text(
                 text = "HOẶC",
                 style = MaterialTheme.typography.labelSmall,
-                color = LokapTheme.colors.textTertiary
+                color = LokapTheme.colors.textSecondary
             )
-            HorizontalDivider(modifier = Modifier.weight(1f), color = LokapTheme.colors.outline.copy(alpha = 0.3f))
+            HorizontalDivider(modifier = Modifier.weight(1f), color = LokapTheme.colors.outline)
         }
 
         Spacer(modifier = Modifier.height(LokapTheme.spacing.md))
@@ -356,10 +356,13 @@ fun LoginScreen(
             Text(
                 text = "Đăng ký ngay",
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                color = LokapTheme.colors.primary,
-                modifier = Modifier.clickable(enabled = !uiState.isBusy) {
-                    onAction(LoginAction.RegisterClicked)
-                }
+                color = LokapTheme.colors.primaryText,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !uiState.isBusy) {
+                        onAction(LoginAction.RegisterClicked)
+                    }
+                    .padding(horizontal = 4.dp, vertical = 8.dp)
             )
         }
     }
@@ -377,7 +380,7 @@ internal fun lokapTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = LokapTheme.colors.primary,
     unfocusedBorderColor = LokapTheme.colors.outline,
     errorBorderColor = LokapTheme.colors.error,
-    focusedLabelColor = LokapTheme.colors.primary,
+    focusedLabelColor = LokapTheme.colors.primaryText,
     unfocusedLabelColor = LokapTheme.colors.textSecondary,
     errorLabelColor = LokapTheme.colors.error,
     cursorColor = LokapTheme.colors.primary

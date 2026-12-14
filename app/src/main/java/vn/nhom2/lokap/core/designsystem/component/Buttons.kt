@@ -54,7 +54,7 @@ fun PinkButton(
             Icon(
                 imageVector = leadingIcon,
                 contentDescription = null,
-                modifier = Modifier.size(28.dp)
+                modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(spacing.sm))
         }
@@ -104,7 +104,7 @@ fun GhostButton(
             Icon(
                 imageVector = leadingIcon,
                 contentDescription = null,
-                modifier = Modifier.size(28.dp)
+                modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(spacing.sm))
         }

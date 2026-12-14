@@ -123,27 +123,32 @@ fun RegisterScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Surface(
-                shape = CircleShape,
-                color = colors.surfaceHigh,
+            Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .clickable { onAction(RegisterAction.BackToLoginClicked) }
+                    .clickable { onAction(RegisterAction.BackToLoginClicked) },
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Quay lại",
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(25.dp)
-                    )
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceHigh,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Quay lại",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 
             LokapLogo(size = 28.dp, showText = true)
 
-            Spacer(modifier = Modifier.size(40.dp))
+            Spacer(modifier = Modifier.size(48.dp))
         }
 
         Spacer(modifier = Modifier.height(spacing.md))
@@ -155,13 +160,13 @@ fun RegisterScreen(
 
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = colors.primary.copy(alpha = 0.12f),
+            color = colors.primarySoft,
             border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f))
         ) {
             Text(
                 text = "Bước 1/2: Tài khoản & Bảo mật",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.primary,
+                color = colors.onPrimarySoft,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
             )
         }
@@ -199,7 +204,7 @@ fun RegisterScreen(
                             Icon(
                                 imageVector = Icons.Filled.Email,
                                 contentDescription = null,
-                                tint = if (uiState.emailError != null) colors.error else colors.primary
+                                tint = if (uiState.emailError != null) colors.error else colors.textSecondary
                             )
                         },
                         // Kiểm tra email trùng ngay khi gõ (debounce trong RegisterViewModel)
@@ -244,7 +249,7 @@ fun RegisterScreen(
                             Icon(
                                 imageVector = Icons.Filled.Lock,
                                 contentDescription = null,
-                                tint = if (uiState.passwordError != null) colors.error else colors.primary
+                                tint = if (uiState.passwordError != null) colors.error else colors.textSecondary
                             )
                         },
                         trailingIcon = {
@@ -300,7 +305,7 @@ fun RegisterScreen(
                             Icon(
                                 imageVector = Icons.Filled.Lock,
                                 contentDescription = null,
-                                tint = if (uiState.confirmPasswordError != null) colors.error else colors.primary
+                                tint = if (uiState.confirmPasswordError != null) colors.error else colors.textSecondary
                             )
                         },
                         trailingIcon = {
@@ -414,8 +419,11 @@ fun RegisterScreen(
             Text(
                 text = "Đăng nhập ngay",
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.primary,
-                modifier = Modifier.clickable { onAction(RegisterAction.BackToLoginClicked) }
+                color = colors.primaryText,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onAction(RegisterAction.BackToLoginClicked) }
+                    .padding(horizontal = 4.dp, vertical = 8.dp)
             )
         }
 

@@ -2,7 +2,9 @@ package vn.nhom2.lokap.feature.auth
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -17,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -87,18 +90,42 @@ fun ForgotPasswordScreen(
             Spacer(modifier = Modifier.height(LokapTheme.spacing.sm))
         }
 
-        IconButton(
-            onClick = { onAction(ForgotPasswordAction.BackToLoginClicked) },
-            enabled = !uiState.isLoading
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Quay lại",
-                tint = LokapTheme.colors.textPrimary
-            )
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !uiState.isLoading) {
+                        onAction(ForgotPasswordAction.BackToLoginClicked)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = LokapTheme.colors.surfaceHigh,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Quay lại",
+                            tint = LokapTheme.colors.textPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+
+            LokapLogo(size = 28.dp, showText = true)
+
+            Spacer(modifier = Modifier.size(48.dp))
         }
 
-        Spacer(modifier = Modifier.height(LokapTheme.spacing.md))
+        Spacer(modifier = Modifier.height(LokapTheme.spacing.lg))
 
         Text(
             text = "Quên mật khẩu",
@@ -108,6 +135,11 @@ fun ForgotPasswordScreen(
 
         Spacer(modifier = Modifier.height(LokapTheme.spacing.xs))
 
+        Text(
+            text = "Nhập email đã đăng ký, chúng tôi sẽ gửi liên kết đặt lại mật khẩu cho bạn.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = LokapTheme.colors.textSecondary
+        )
 
         Spacer(modifier = Modifier.height(LokapTheme.spacing.lg))
 

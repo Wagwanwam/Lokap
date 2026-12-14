@@ -36,11 +36,11 @@ private val LokapDarkColorScheme = darkColorScheme(
 
 private val LokapLightColorScheme = lightColorScheme(
     primary = SoftPinkPrimary,
-    onPrimary = LightOnPrimary,
+    onPrimary = LightTextPrimary,
     primaryContainer = LightPrimarySoft,
-    onPrimaryContainer = LightTextPrimary,
+    onPrimaryContainer = LightOnPrimarySoft,
     secondary = SoftPinkPrimary,
-    onSecondary = LightOnPrimary,
+    onSecondary = LightTextPrimary,
     tertiary = LightTextSecondary,
     onTertiary = LightOnPrimary,
     background = LightBackground,

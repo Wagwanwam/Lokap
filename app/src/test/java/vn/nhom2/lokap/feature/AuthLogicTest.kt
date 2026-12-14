@@ -480,17 +480,13 @@ class AuthLogicTest {
 
     @Test
     fun `link Quen mat khau doc duoc o giao dien sang va toi`() {
-        // Trước khi sửa, link dùng primarySoft (màu nền): ở giao diện sáng chỉ còn 1,04:1, gần như vô hình.
-        // Ngưỡng sáng 2,4 là mức sàn chống tái phát: hồng thương hiệu hiện đạt 2,51:1, chưa tới chuẩn AA 4,5:1.
-        // Ngưỡng tối 4,5 là chuẩn AA cho chữ thường.
         val light = LightLokapColors()
         val dark = DarkLokapColors()
         val sang = contrastRatio(forgotPasswordLinkColor(light), light.background)
         val toi = contrastRatio(forgotPasswordLinkColor(dark), dark.background)
-        assertTrue("tương phản giao diện sáng = $sang", sang >= 2.4f)
+        assertTrue("tương phản giao diện sáng = $sang", sang >= 4.5f)
         assertTrue("tương phản giao diện tối = $toi", toi >= 4.5f)
-        // Cùng màu với link "Đăng ký ngay" trên cùng màn hình
-        assertEquals(light.primary, forgotPasswordLinkColor(light))
-        assertEquals(dark.primary, forgotPasswordLinkColor(dark))
+        assertEquals(light.primaryText, forgotPasswordLinkColor(light))
+        assertEquals(dark.primaryText, forgotPasswordLinkColor(dark))
     }
 }

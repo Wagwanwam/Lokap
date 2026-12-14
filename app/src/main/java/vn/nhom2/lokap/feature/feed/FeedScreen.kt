@@ -346,45 +346,55 @@ private fun FeedTopBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
 
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surfaceHigh,
-                    border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.25f)),
+                Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = onSearchClick)
+                        .clickable(onClick = onSearchClick),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = "Tìm kiếm",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(25.dp)
-                        )
-                    }
-                }
-
-                Box(contentAlignment = Alignment.TopEnd) {
                     Surface(
                         shape = CircleShape,
                         color = colors.surfaceHigh,
                         border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.25f)),
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onNotificationsClick)
+                        modifier = Modifier.size(38.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.Notifications,
-                                contentDescription = "Thông báo",
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Tìm kiếm",
                                 tint = colors.textPrimary,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
-                    BadgeDot(count = unreadNotificationsCount)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onNotificationsClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.surfaceHigh,
+                            border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.25f)),
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Notifications,
+                                    contentDescription = "Thông báo",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        BadgeDot(count = unreadNotificationsCount)
+                    }
                 }
             }
         }
@@ -426,23 +436,31 @@ private fun FeedTopBar(
                     ) {
                         if (isFriendsTab) {
                             val selectedFriend = friendFilterOptions.firstOrNull { it.id == selectedFriendId }
-                            Box {
-                                FitText(
-                                    text = selectedFriend?.let { friendFilterLabel(it, currentUserId) } ?: tab.labelVi,
-                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (isSelected) colors.primary else colors.textSecondary,
-                                    widthFraction = 0.6f
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Chọn người",
-                                    tint = if (isSelected) colors.primary else colors.textSecondary,
-                                    modifier = Modifier
-                                        .align(Alignment.CenterEnd)
-                                        .padding(end = 10.dp)
-                                        .size(24.dp)
-                                        .rotate(arrowRotation)
-                                )
+                            Box(contentAlignment = Alignment.Center) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp)
+                                ) {
+                                    Text(
+                                        text = selectedFriend?.let { friendFilterLabel(it, currentUserId) } ?: tab.labelVi,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                        ),
+                                        color = if (isSelected) colors.primaryText else colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "Chọn người",
+                                        tint = if (isSelected) colors.primaryText else colors.textSecondary,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .rotate(arrowRotation)
+                                    )
+                                }
                                 FriendFilterMenu(
                                     expanded = friendMenuExpanded,
                                     onDismiss = { friendMenuExpanded = false },
@@ -453,11 +471,18 @@ private fun FeedTopBar(
                                 )
                             }
                         } else {
-                            FitText(
-                                text = tab.labelVi,
-                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                color = if (isSelected) colors.primary else colors.textSecondary
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = tab.labelVi,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 14.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                    ),
+                                    color = if (isSelected) colors.primaryText else colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

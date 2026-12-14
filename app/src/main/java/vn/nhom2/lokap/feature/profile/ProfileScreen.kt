@@ -547,7 +547,7 @@ private fun ProfileHeaderSection(
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
-                        color = colors.primary,
+                        color = colors.primaryText,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -649,7 +649,8 @@ private fun ProfileHeaderSection(
                             color = colors.primary,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(38.dp)
+                                .height(46.dp)
+                                .clip(CircleShape)
                                 .clickable { onAction(ProfileAction.OpenEditProfileSheet) }
                         ) {
                             Row(
@@ -660,17 +661,17 @@ private fun ProfileHeaderSection(
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
                                     contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(19.dp)
+                                    tint = colors.onPrimary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Chỉnh sửa hồ sơ",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 14.5.sp
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
                                     ),
-                                    color = Color.White
+                                    color = colors.onPrimary
                                 )
                             }
                         }
@@ -680,15 +681,16 @@ private fun ProfileHeaderSection(
                             color = colors.primarySoft,
                             modifier = Modifier
                                 .width(52.dp)
-                                .height(38.dp)
+                                .height(46.dp)
+                                .clip(CircleShape)
                                 .clickable { onAction(ProfileAction.OpenAddFriend) }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Filled.PersonAdd,
                                     contentDescription = "Thêm bạn",
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(30.dp)
+                                    tint = colors.onPrimarySoft,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
@@ -736,7 +738,7 @@ private fun ProfileStatItem(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             ),
-            color = colors.textTertiary
+            color = colors.textSecondary
         )
     }
 }
@@ -908,7 +910,7 @@ private fun ProfileTabSelector(
             }
 
             val itemColor by animateColorAsState(
-                targetValue = if (isSelected) colors.primary else colors.textSecondary,
+                targetValue = if (isSelected) colors.primaryText else colors.textSecondary,
                 animationSpec = spring(stiffness = Spring.StiffnessLow)
             )
 
@@ -918,24 +920,23 @@ private fun ProfileTabSelector(
                     .clickable { onSelectTab(tab) }
                     .padding(vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = itemColor,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(22.dp)
                 )
-                FitText(
+                Text(
                     text = tab.titleVi,
                     color = itemColor,
-                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                    widthFraction = 0.85f,
-                    heightFraction = 1f,
-                    maxFontSize = 13.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
