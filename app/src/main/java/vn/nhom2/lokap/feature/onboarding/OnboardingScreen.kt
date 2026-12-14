@@ -300,6 +300,7 @@ private fun PermissionsPage(
     onRequestNotification: () -> Unit,
     onOpenAppSettings: () -> Unit
 ) {
+    val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
     val wc = LokapTheme.windowClass
     // Máy hẹp, chữ lớn: 3 thẻ vuông không đủ chỗ cho tên quyền nên xếp thành 3 hàng
@@ -321,6 +322,22 @@ private fun PermissionsPage(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Text(
+            text = "Cấp quyền để bắt đầu",
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(spacing.xs))
+        Text(
+            text = "Chụp khoảnh khắc tức thì, ghim lên bản đồ và nhận tin từ bạn bè.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = spacing.md)
+        )
+        Spacer(modifier = Modifier.height(spacing.xl))
+
         if (useList) {
             Column(
                 modifier = Modifier.centeredMaxWidth(FormMaxWidth),
@@ -339,7 +356,7 @@ private fun PermissionsPage(
         } else {
             Row(
                 modifier = Modifier.centeredMaxWidth(CardMaxWidth),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 permissionEntries.forEach { entry ->
                     PermissionMinimalCard(
@@ -413,23 +430,30 @@ private fun PermissionMinimalCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (isGranted) primaryColor else colors.textPrimary.copy(alpha = 0.85f),
-                    modifier = Modifier.size(52.dp)
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                FitText(
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(if (isGranted) colors.primarySoft else colors.surfaceHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (isGranted) colors.onPrimarySoft else colors.textSecondary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
                     text = title,
                     color = if (isGranted) colors.textPrimary else colors.textSecondary,
-                    fontWeight = if (isGranted) FontWeight.ExtraBold else FontWeight.Bold,
-                    widthFraction = 0.85f,
-                    heightFraction = 1f,
-                    maxFontSize = 15.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(26.dp)
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = if (isGranted) FontWeight.Bold else FontWeight.SemiBold
+                    ),
+                    maxLines = 1,
+                    textAlign = TextAlign.Center
                 )
             }
         }

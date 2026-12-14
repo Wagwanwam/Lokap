@@ -68,7 +68,6 @@ import vn.nhom2.lokap.core.designsystem.adaptive.CardMaxWidth
 import vn.nhom2.lokap.core.designsystem.adaptive.LocalTabBarSpace
 import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
 import vn.nhom2.lokap.core.designsystem.adaptive.PhotoGridCells
-import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.ThemeManager
@@ -570,7 +569,7 @@ private fun ProfileHeaderSection(
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
-                        color = colors.primary,
+                        color = colors.primaryText,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -678,6 +677,7 @@ private fun ProfileHeaderSection(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
+                                .clip(CircleShape)
                                 .clickable { onAction(ProfileAction.OpenEditProfileSheet) }
                         ) {
                             Row(
@@ -690,17 +690,17 @@ private fun ProfileHeaderSection(
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
                                     contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(19.dp)
+                                    tint = colors.onPrimary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Chỉnh sửa hồ sơ",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 14.5.sp
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
                                     ),
-                                    color = Color.White,
+                                    color = colors.onPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -712,14 +712,15 @@ private fun ProfileHeaderSection(
                             color = colors.primarySoft,
                             modifier = Modifier
                                 .sizeIn(minWidth = 52.dp, minHeight = 48.dp)
+                                .clip(CircleShape)
                                 .clickable { onAction(ProfileAction.OpenAddFriend) }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Filled.PersonAdd,
                                     contentDescription = "Thêm bạn",
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(30.dp)
+                                    tint = colors.onPrimarySoft,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
@@ -769,7 +770,7 @@ private fun ProfileStatItem(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             ),
-            color = colors.textTertiary,
+            color = colors.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -922,7 +923,6 @@ private fun ProfileTabSelector(
     modifier: Modifier = Modifier
 ) {
     val colors = LokapTheme.colors
-    val largeFont = isLargeFont()
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceAround,
@@ -938,7 +938,7 @@ private fun ProfileTabSelector(
             }
 
             val itemColor by animateColorAsState(
-                targetValue = if (isSelected) colors.primary else colors.textSecondary,
+                targetValue = if (isSelected) colors.primaryText else colors.textSecondary,
                 animationSpec = spring(stiffness = Spring.StiffnessLow)
             )
 
@@ -948,45 +948,24 @@ private fun ProfileTabSelector(
                     .clickable { onSelectTab(tab) }
                     .padding(vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = itemColor,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(22.dp)
                 )
-                if (largeFont) {
-                    // Chữ lớn: FitText trong khung 24dp sẽ thu nhỏ chữ, nên dùng Text theo cỡ hệ thống
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = tab.titleVi,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = itemColor,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                } else {
-                    FitText(
-                        text = tab.titleVi,
-                        color = itemColor,
-                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        widthFraction = 0.85f,
-                        heightFraction = 1f,
-                        maxFontSize = 13.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(24.dp)
-                    )
-                }
+                Text(
+                    text = tab.titleVi,
+                    color = itemColor,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
 
                 Spacer(modifier = Modifier.height(6.dp))
 

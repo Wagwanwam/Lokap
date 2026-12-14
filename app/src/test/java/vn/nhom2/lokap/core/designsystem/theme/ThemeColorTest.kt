@@ -77,6 +77,16 @@ class ThemeColorTest {
     }
 
     @Test
+    fun primaryText_isReadableOnEverySurfaceInBothThemes() {
+        for (c in listOf(LightLokapColors(), DarkLokapColors())) {
+            for ((name, bg) in listOf("background" to c.background, "surface" to c.surface, "surfaceHigh" to c.surfaceHigh)) {
+                val ratio = contrastRatio(c.primaryText, bg)
+                assertTrue("primaryText trên $name (isDark=${c.isDark}) = $ratio", ratio >= 4.5f)
+            }
+        }
+    }
+
+    @Test
     fun readableOn_keepsReadableColorAndFallsBackWhenTooFaint() {
         val light = LightLokapColors()
         val dark = DarkLokapColors()

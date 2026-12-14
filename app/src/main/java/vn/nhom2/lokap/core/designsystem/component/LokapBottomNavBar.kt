@@ -41,7 +41,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
@@ -160,11 +163,11 @@ private fun CameraCenterButton(
 
     Box(
         modifier = Modifier
-            .size(58.dp)
+            .size(54.dp)
             .scale(scale)
             .clip(CircleShape)
             .background(
-                if (isSelected) colors.primary.copy(alpha = 0.25f)
+                if (isSelected) colors.primary.copy(alpha = 0.22f)
                 else colors.primary.copy(alpha = 0.12f)
             )
             .border(
@@ -172,16 +175,18 @@ private fun CameraCenterButton(
                 color = if (isSelected) colors.primary else colors.primary.copy(alpha = 0.4f),
                 shape = CircleShape
             )
+            .semantics { selected = isSelected }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Tab,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(44.dp)
                 .clip(CircleShape)
                 .background(colors.primary),
             contentAlignment = Alignment.Center
@@ -190,7 +195,7 @@ private fun CameraCenterButton(
                 imageVector = Icons.Filled.PhotoCamera,
                 contentDescription = "Chụp ảnh",
                 tint = colors.onPrimary,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(24.dp)
             )
         }
     }
@@ -210,11 +215,7 @@ private fun BottomNavItem(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     val scale by animateFloatAsState(
-        targetValue = when {
-            isPressed -> 0.88f
-            isSelected -> 1.08f
-            else -> 1.0f
-        },
+        targetValue = if (isPressed) 0.92f else 1.0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -222,7 +223,7 @@ private fun BottomNavItem(
     )
 
     val itemColor by animateColorAsState(
-        targetValue = if (isSelected) colors.primary else colors.textTertiary,
+        targetValue = if (isSelected) colors.primaryText else colors.textSecondary,
         animationSpec = spring(stiffness = Spring.StiffnessLow)
     )
 
@@ -231,35 +232,35 @@ private fun BottomNavItem(
             // heightIn thay fillMaxHeight: Row chỉ đặt cao tối thiểu, fillMaxHeight sẽ kéo thanh cao kín màn
             .heightIn(min = LokapBottomNavBarHeight)
             .clip(RoundedCornerShape(12.dp))
+            .semantics { selected = isSelected }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Tab,
                 onClick = onClick
             )
-            .padding(vertical = 6.dp),
+            .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = itemColor,
             modifier = Modifier
-                .size(32.dp)
+                .size(24.dp)
                 .scale(scale)
         )
         if (showLabel) {
-            // Nhãn lấp gần hết bề ngang ô tab; cùng cỡ tối đa để các tab đều nhau
-            FitText(
+            Text(
                 text = label,
                 color = itemColor,
-                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                widthFraction = 0.9f,
-                heightFraction = 1f,
-                maxFontSize = 12.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(18.dp)
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -339,7 +340,7 @@ private fun RailItem(
             Icon(
                 imageVector = tab.icon(selected),
                 contentDescription = tab.title,
-                tint = if (selected) colors.primary else colors.textTertiary,
+                tint = if (selected) colors.primaryText else colors.textSecondary,
                 modifier = Modifier.size(28.dp)
             )
         }
@@ -358,8 +359,9 @@ private fun RailItem(
         label = null,
         alwaysShowLabel = false,
         colors = NavigationRailItemDefaults.colors(
-            selectedIconColor = colors.primary,
-            unselectedIconColor = colors.textTertiary,
+            // Cùng màu với thanh dưới (bản tương phản WCAG AA của Nhật)
+            selectedIconColor = colors.primaryText,
+            unselectedIconColor = colors.textSecondary,
             indicatorColor = colors.primary.copy(alpha = 0.15f)
         )
     )

@@ -154,7 +154,7 @@ fun RegisterScreen(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Quay lại",
                                 tint = colors.textPrimary,
-                                modifier = Modifier.size(25.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
@@ -175,13 +175,13 @@ fun RegisterScreen(
 
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = colors.primary.copy(alpha = 0.12f),
+                color = colors.primarySoft,
                 border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f))
             ) {
                 Text(
                     text = "Bước 1/2: Tài khoản & Bảo mật",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.primary,
+                    color = colors.onPrimarySoft,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
@@ -219,7 +219,7 @@ fun RegisterScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Email,
                                     contentDescription = null,
-                                    tint = if (uiState.emailError != null) colors.error else colors.primary
+                                    tint = if (uiState.emailError != null) colors.error else colors.textSecondary
                                 )
                             },
                             // Kiểm tra email trùng ngay khi gõ (debounce trong RegisterViewModel)
@@ -264,7 +264,7 @@ fun RegisterScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Lock,
                                     contentDescription = null,
-                                    tint = if (uiState.passwordError != null) colors.error else colors.primary
+                                    tint = if (uiState.passwordError != null) colors.error else colors.textSecondary
                                 )
                             },
                             trailingIcon = {
@@ -320,7 +320,7 @@ fun RegisterScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Lock,
                                     contentDescription = null,
-                                    tint = if (uiState.confirmPasswordError != null) colors.error else colors.primary
+                                    tint = if (uiState.confirmPasswordError != null) colors.error else colors.textSecondary
                                 )
                             },
                             trailingIcon = {
@@ -435,7 +435,7 @@ fun RegisterScreen(
                     Text(
                         text = "Đăng nhập ngay",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.primary
+                        color = colors.primaryText
                     )
                 }
             }
