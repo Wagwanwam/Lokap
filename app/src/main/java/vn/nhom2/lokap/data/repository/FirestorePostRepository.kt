@@ -8,7 +8,6 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.google.firebase.Timestamp
-import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
@@ -16,11 +15,15 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import java.io.File
+import java.io.IOException
 import java.time.Instant
 import java.util.Date
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+import vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH
+import vn.nhom2.lokap.data.local.ReportedPostStore
+import vn.nhom2.lokap.data.location.ProvinceCatalog
 import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.Duration
@@ -46,6 +49,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -53,12 +58,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import vn.nhom2.lokap.core.image.ImageProcessor
+import vn.nhom2.lokap.core.notifications.PushTrigger
 import vn.nhom2.lokap.data.local.LocalCache
 import vn.nhom2.lokap.data.local.PostDao
 import vn.nhom2.lokap.data.local.PostEntity
 import vn.nhom2.lokap.data.local.RefreshThrottles
 import vn.nhom2.lokap.data.remote.CloudinaryUploader
 import vn.nhom2.lokap.data.remote.Fs
+import vn.nhom2.lokap.data.remote.UploadedImage
 import vn.nhom2.lokap.data.remote.isPermissionDenied
 import vn.nhom2.lokap.data.remote.isRetryable
 import vn.nhom2.lokap.data.remote.toAppException
@@ -95,7 +102,6 @@ internal data class ReactionCount(val emoji: String, val count: Int)
 @Singleton
 class FirestorePostRepository @Inject constructor(
     private val dbLazy: dagger.Lazy<FirebaseFirestore>,
-    private val firebaseAuthLazy: dagger.Lazy<FirebaseAuth>,
     private val dao: PostDao,
     private val auth: AuthRepository,
     private val graph: FirestoreGraph,
@@ -103,19 +109,38 @@ class FirestorePostRepository @Inject constructor(
     private val localCache: LocalCache,
     private val workManager: Provider<WorkManager>,
     private val imageProcessor: ImageProcessor,
-    private val refreshThrottles: RefreshThrottles
+    private val refreshThrottles: RefreshThrottles,
+    private val push: PushTrigger,
+    private val reportedPosts: ReportedPostStore
 ) : PostRepository, PostUploader {
 
     private val db: FirebaseFirestore get() = dbLazy.get()
     private val posts get() = db.collection(Fs.POSTS)
+    private val mutations = PostMutationLocks()
+    // Ngăn một lượt tải feed đã bắt đầu trước khi xoá chèn lại bài vừa được xác nhận xoá.
+    private val cacheWrites = Mutex()
+    private val removedIds = LinkedHashSet<String>()
+    @Volatile private var resumedUploadsFor: String? = null
     private val json = Json { ignoreUnknownKeys = true }
 
-    // Room truy vấn lại sau mỗi lần ghi bảng posts: bỏ kết quả trùng, giải mã JSON từng bài ngoài luồng chính
-    override val friendFeed: Flow<List<Post>> = dao.observeFriendFeed().distinctUntilChanged()
-        .map { list -> list.map { it.toDomain() } }.flowOn(Dispatchers.Default)
+    private val currentUid: Flow<String?> = auth.currentUser.map { it?.id }.distinctUntilChanged()
 
-    override val publicPosts: Flow<List<Post>> = dao.observePublicFeed().distinctUntilChanged()
-        .map { list -> list.map { it.toDomain() } }.flowOn(Dispatchers.Default)
+    // Lọc ngay lúc hiển thị, kể cả khi Room còn bài cũ hoặc một lượt tải trước khi chặn về muộn.
+    private val visibility = combine(currentUid, graph.live) { uid, latest ->
+        val state = latest?.takeIf { it.uid == uid }
+        FeedVisibility(uid, state?.friends?.since?.mapValues { it.value?.toDate()?.time },
+            state?.excluded.orEmpty())
+    }.distinctUntilChanged()
+
+    private fun Flow<List<PostEntity>>.visiblePosts(friendFeed: Boolean = false) =
+        combine(distinctUntilChanged(), visibility) { list, access ->
+            list.filter { access.canSee(it, friendFeed) }.map { it.toDomain() }
+        }.flowOn(Dispatchers.Default)
+
+    // Room truy vấn lại sau mỗi lần ghi bảng posts: bỏ kết quả trùng, giải mã JSON từng bài ngoài luồng chính
+    override val friendFeed: Flow<List<Post>> = dao.observeFriendFeed().visiblePosts(friendFeed = true)
+
+    override val publicPosts: Flow<List<Post>> = dao.observePublicFeed().visiblePosts()
 
     // Chưa có collection "đã lưu"
     override val savedPosts: Flow<List<Post>> = flowOf(emptyList())
@@ -126,27 +151,28 @@ class FirestorePostRepository @Inject constructor(
     /** Chủ tài khoản + danh sách: đăng nhập tài khoản khác thì không hiện danh sách cũ. */
     private val repostRefs = MutableStateFlow<Pair<String?, List<RepostRef>>>(null to emptyList())
 
-    private val currentUid: Flow<String?> = auth.currentUser.map { it?.id }.distinctUntilChanged()
-
     override val friendReposts: Flow<List<Post>> =
-        combine(repostRefs, currentUid) { (owner, refs), me -> if (me != null && owner == me) refs else emptyList() }
-            .distinctUntilChanged()
-            .flatMapLatest { refs ->
+        combine(repostRefs, visibility) { (owner, refs), access ->
+            access to if (owner != null && owner == access.uid) refs.filter { access.canSeeReposter(it.by.id) }
+                else emptyList()
+        }.distinctUntilChanged()
+            .flatMapLatest { (access, refs) ->
                 if (refs.isEmpty()) {
                     flowOf(emptyList())
                 } else {
                     dao.observeByIds(refs.map { it.postId }.distinct()).distinctUntilChanged().map { entities ->
                         val byId = entities.associateBy { it.id }
                         refs.mapNotNull { ref ->
-                            byId[ref.postId]?.toDomain()?.copy(repostedBy = ref.by, repostedAt = Instant.ofEpochMilli(ref.at))
+                            byId[ref.postId]?.takeIf { access.canSee(it) }?.toDomain()?.copy(repostedBy = ref.by, repostedAt = Instant.ofEpochMilli(ref.at))
                         }
                     }
                 }
             }.flowOn(Dispatchers.Default)
 
     override fun observeRepostedPosts(userId: String): Flow<List<Post>> =
-        currentUid.flatMapLatest { me ->
-            if (me == null) {
+        visibility.flatMapLatest { access ->
+            val me = access.uid
+            if (me == null || userId in access.excluded || !access.ready) {
                 flowOf(emptyList())
             } else {
                 repostsBy(listOf(userId)).limit(USER_POSTS_LIMIT).watch()
@@ -175,8 +201,10 @@ class FirestorePostRepository @Inject constructor(
             if (me == null) {
                 flowOf(RepostState())
             } else {
-                posts.document(postId).collection(Fs.REPOSTS).watch()
-                    .map { docs -> RepostState(count = docs.size, isMine = docs.any { it.id == me }) }
+                combine(posts.document(postId).collection(Fs.REPOSTS).watch(), visibility) { docs, access ->
+                    if (!access.ready) RepostState() else RepostState(
+                        count = docs.count { it.id !in access.excluded }, isMine = docs.any { it.id == me })
+                }
                     .retryListen(fallback = RepostState())
             }
         }.distinctUntilChanged()
@@ -203,18 +231,19 @@ class FirestorePostRepository @Inject constructor(
     }
 
     override fun observePost(postId: String): Flow<Post?> =
-        dao.observeById(postId).distinctUntilChanged().map { it?.toDomain() }.flowOn(Dispatchers.Default)
+        combine(dao.observeById(postId).distinctUntilChanged(), visibility) { post, access ->
+            post?.takeIf { access.canSee(it) }?.toDomain()
+        }.flowOn(Dispatchers.Default)
 
     override fun observeUserPosts(userId: String): Flow<List<Post>> =
-        combine(dao.observeByAuthor(userId).distinctUntilChanged(), auth.currentUser) { list, me ->
-            val isMe = me?.id == userId
+        combine(dao.observeByAuthor(userId).visiblePosts(), currentUid) { list, me ->
+            val isMe = me == userId
             // Bài riêng (gửi 1 người) không hiện trên trang hồ sơ, trừ hồ sơ của chính mình
-            list.map { it.toDomain() }.filter { isMe || it.audience != Audience.DIRECT }
+            list.filter { isMe || it.audience != Audience.DIRECT }
         }.flowOn(Dispatchers.Default)
 
     override fun observeLandmarkPosts(landmarkId: String): Flow<List<Post>> =
-        dao.observeByLandmark(landmarkId).distinctUntilChanged()
-            .map { list -> list.map { it.toDomain() } }.flowOn(Dispatchers.Default)
+        dao.observeByLandmark(landmarkId).visiblePosts()
 
     override fun now(): Instant = Instant.now()
 
@@ -227,10 +256,20 @@ class FirestorePostRepository @Inject constructor(
 
     private suspend fun refreshFeedsNow(): Result<Unit> = appCall {
         val me = requireMe()
-        val friendIds = graph.friendIds(me.id)
-        val blocked = graph.blockedIds(me.id)
-        // Vừa kết bạn / đổi tên: cập nhật người xem + tên trên bài của mình (lỗi thì để lần làm mới sau)
-        runCatching { graph.reconcileMyPosts(me, friendIds) }
+        retryPendingDeletes(me.id)
+        resumePendingUploads(me.id)
+        val state = graph.currentRelations(me.id)
+        val friends = state.friends
+        val friendIds = friends.ids
+        val blocked = state.excluded
+        // Thu hồi quyền cũ, cập nhật tên tác giả. Không thêm bạn mới vào bài đã đăng.
+        try {
+            graph.reconcileMyPosts(me, friends)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Chưa ghi fingerprint thành công, lần làm mới sau sẽ thử lại.
+        }
 
         // Chỉ giữ bài của mình + bạn hiện tại: người đã huỷ kết bạn mà viewerIds còn tên mình (rút tên lỗi lúc
         // mất mạng, máy bên kia đăng bài khi chưa biết đã hết là bạn) cũng không hiện ở feed Bạn bè nữa
@@ -336,9 +375,9 @@ class FirestorePostRepository @Inject constructor(
         if (ids.isEmpty()) {
             flowOf(emptyList())
         } else {
-            dao.observeByIds(ids).distinctUntilChanged().map { entities ->
+            dao.observeByIds(ids).visiblePosts().map { entities ->
                 val byId = entities.associateBy { it.id }
-                ids.mapNotNull { byId[it]?.toDomain() }
+                ids.mapNotNull { byId[it] }
             }
         }
 
@@ -350,10 +389,10 @@ class FirestorePostRepository @Inject constructor(
             // Không còn quyền xem (bị huỷ kết bạn, bài bị ẩn…) cũng coi như bài không còn
             if (e.isPermissionDenied) null else throw e
         }
-        val visible = snap != null && snap.exists() &&
+        val visible = snap != null && snap.exists() && snap.getString(Fs.STATUS) != SERVER_DELETING &&
             (snap.getString(Fs.STATUS) == Fs.ACTIVE || snap.getString(Fs.AUTHOR_ID) == me.id)
         if (!visible) {
-            if (dao.getById(postId)?.sendState == PostSendState.SENT.name) dao.deleteById(postId)
+            dao.deleteSentById(postId)
         } else {
             storeServerPosts(listOf(snap!!), me.id)
         }
@@ -362,13 +401,19 @@ class FirestorePostRepository @Inject constructor(
     override suspend fun refreshUserPosts(userId: String): Result<Unit> = appCall {
         val me = requireMe()
         val docs = if (userId == me.id) {
+            retryPendingDeletes(me.id)
             posts.whereEqualTo(Fs.AUTHOR_ID, me.id)
                 .orderBy(Fs.CREATED_AT, Query.Direction.DESCENDING)
                 .limit(USER_POSTS_LIMIT)
                 .get().await().documents
         } else {
+            val state = graph.currentRelations(me.id)
+            if (userId in state.excluded) {
+                dao.deleteByAuthor(userId)
+                return@appCall
+            }
             // Người lạ chỉ thấy bài public đã tới giờ; bạn bè thấy thêm bài có mình trong viewerIds
-            val asViewer = posts.whereEqualTo(Fs.AUTHOR_ID, userId)
+            val asViewer = if (userId !in state.friends.since) emptyList() else posts.whereEqualTo(Fs.AUTHOR_ID, userId)
                 .whereArrayContains(Fs.VIEWER_IDS, me.id)
                 .whereEqualTo(Fs.STATUS, Fs.ACTIVE)
                 .orderBy(Fs.CREATED_AT, Query.Direction.DESCENDING)
@@ -380,7 +425,9 @@ class FirestorePostRepository @Inject constructor(
             (asViewer + asPublic).distinctBy { it.id }
         }
         storeServerPosts(docs, me.id)
-        if (docs.size < USER_POSTS_LIMIT.toInt()) dao.deleteStaleByAuthor(userId, docs.map { it.id })
+        if (docs.size < USER_POSTS_LIMIT.toInt()) {
+            dao.deleteStaleByAuthor(userId, docs.filterNot { it.getString(Fs.STATUS) == SERVER_DELETING }.map { it.id })
+        }
     }
 
     override suspend fun refreshLandmarkPosts(landmarkId: String): Result<Unit> = appCall {
@@ -397,6 +444,25 @@ class FirestorePostRepository @Inject constructor(
         }
     }
 
+    override fun observeRegionPosts(level: String, code: String): Flow<List<Post>> =
+        dao.observeByRegion(code, ward = level.equals(LEVEL_WARD, ignoreCase = true)).visiblePosts()
+
+    override suspend fun refreshRegionPosts(level: String, code: String, limit: Long): Result<Boolean> = appCall {
+        val me = requireMe()
+        val ward = level.equals(LEVEL_WARD, ignoreCase = true)
+        val blocked = graph.blockedIds(me.id)
+        val all = publicVisible(
+            posts.whereEqualTo(if (ward) Fs.WARD_CODE else Fs.PROVINCE_CODE, code).whereEqualTo(Fs.AUDIENCE, AUDIENCE_PUBLIC),
+            limit = limit
+        )
+        val docs = all.filterNot { it.getString(Fs.AUTHOR_ID) in blocked }
+        storeServerPosts(docs, me.id)
+        val hasMore = all.size >= limit.toInt()
+        // Có đủ cả vùng thì mới biết bài nào đã mất (đang cắt theo limit thì bài ngoài trang vẫn có thể còn)
+        if (!hasMore) dao.deleteStaleByRegion(code, ward, me.id, docs.map { it.id })
+        hasMore
+    }
+
     override suspend fun setPostLandmark(postId: String, landmark: Landmark?): Result<Unit> = appCall {
         val me = requireMe()
         val local = dao.getById(postId)
@@ -407,10 +473,35 @@ class FirestorePostRepository @Inject constructor(
         val updated: PostEntity
         val changes: Map<String, Any?>
         if (landmark == null) {
-            // Gỡ ra: giữ vị trí ở điểm của địa danh (đã công khai từ trước), chỉ bỏ liên kết
-            updated = local.copy(landmarkId = null)
-            changes = mapOf(Fs.LANDMARK_ID to null)
+            if (local.landmarkId == null) return@appCall
+            // Gỡ ra: bài về mức tỉnh (tâm tỉnh), không giữ toạ độ của địa danh như thể vẫn "ở" đó
+            val province = local.provinceCode?.let(ProvinceCatalog::findByCode)
+                ?: throw AppException("Không xác định được tỉnh của bài để gỡ địa danh")
+            updated = local.copy(
+                landmarkId = null,
+                locationLevel = LocationLevel.PROVINCE.name,
+                wardCode = null,
+                wardName = null,
+                placeId = null,
+                placeName = null,
+                displayLat = province.lat,
+                displayLng = province.lng
+            )
+            changes = mapOf(
+                Fs.LANDMARK_ID to null,
+                Fs.LOCATION_LEVEL to "province",
+                Fs.WARD_CODE to null,
+                Fs.WARD_NAME to null,
+                Fs.PLACE_ID to null,
+                Fs.PLACE_NAME to null,
+                Fs.DISPLAY_LAT to province.lat,
+                Fs.DISPLAY_LNG to province.lng
+            )
         } else {
+            // Chỉ gắn vào địa danh cùng tỉnh với bài: không "có thêm tỉnh" ở Dấu chân bằng cách gắn địa danh xa
+            if (local.provinceCode != landmark.provinceCode) {
+                throw AppException("Chỉ gắn được vào địa danh cùng tỉnh với nơi chụp ảnh")
+            }
             // Vị trí hiển thị = điểm công khai của địa danh (rules so khớp với document địa danh)
             updated = local.copy(
                 landmarkId = landmark.id,
@@ -438,16 +529,26 @@ class FirestorePostRepository @Inject constructor(
             )
         }
         posts.document(postId).update(changes).await()
-        dao.upsert(updated)
+        dao.updateLandmark(updated)
     }
 
     override suspend fun createPost(draft: PostDraft): Result<String> = appCall {
         val me = auth.currentUser.value
             ?: throw AppException("Bạn cần đăng nhập để gửi bài", AppException.Reason.NOT_SIGNED_IN)
+        if (draft.audience == Audience.DIRECT && (draft.recipientId.isNullOrBlank() || draft.recipientId == me.id)) {
+            throw AppException("Chưa chọn người nhận ảnh riêng")
+        }
         val postId = UUID.randomUUID().toString()
         // Ghi file mới đã xoay, cắt vuông, thu nhỏ và KHÔNG có EXIF (không lộ toạ độ GPS trong ảnh)
-        val prepared = withContext(Dispatchers.Default) {
-            imageProcessor.prepareForUpload(File(draft.imagePath), File(localCache.pendingImagesDir, "$postId.jpg"))
+        // Đọc lúc chụp (EXIF) trước khi ghi file mới: ảnh thư viện chụp hôm trước không ghi thành "vừa chụp"
+        val (prepared, capturedAt) = withContext(Dispatchers.Default) {
+            val source = File(draft.imagePath)
+            val shotAt = imageProcessor.capturedAt(source)
+            imageProcessor.prepareForUpload(source, File(localCache.pendingImagesDir, "$postId.jpg")) to shotAt
+        }
+        if (auth.currentUser.value?.id != me.id) {
+            prepared.delete()
+            throw AppException("Phiên đăng nhập đã thay đổi", AppException.Reason.NOT_SIGNED_IN)
         }
         val now = System.currentTimeMillis()
         val isPublic = draft.audience == Audience.PUBLIC
@@ -461,7 +562,7 @@ class FirestorePostRepository @Inject constructor(
                 imagePath = "",
                 localImagePath = prepared.absolutePath,
                 remoteImageUrl = null,
-                caption = draft.caption?.trim()?.take(60)?.ifEmpty { null },
+                caption = draft.caption?.trim()?.take(POST_CAPTION_MAX_LENGTH)?.ifEmpty { null },
                 audience = draft.audience.name,
                 locationLevel = draft.location.level.name,
                 provinceCode = draft.location.provinceCode,
@@ -473,7 +574,7 @@ class FirestorePostRepository @Inject constructor(
                 landmarkId = draft.location.landmarkId,
                 displayLat = draft.location.lat,
                 displayLng = draft.location.lng,
-                takenAt = now,
+                takenAt = capturedAt ?: now,
                 publicVisibleAt = if (isPublic) now + draft.publishDelay.days.days.inWholeMilliseconds else null,
                 createdAt = now,
                 reactionsJson = "[]",
@@ -492,7 +593,9 @@ class FirestorePostRepository @Inject constructor(
         postId
     }
 
-    override suspend fun retrySend(postId: String) {
+    override suspend fun retrySend(postId: String) = mutations.run(postId) {
+        val local = dao.getById(postId) ?: return@run
+        if (local.authorId != auth.currentUser.value?.id || local.sendState != PostSendState.FAILED.name) return@run
         dao.updateSendState(postId, PostSendState.PENDING.name)
         enqueueUpload(postId, ExistingWorkPolicy.REPLACE)
     }
@@ -500,27 +603,72 @@ class FirestorePostRepository @Inject constructor(
     override suspend fun updateCaption(postId: String, caption: String?): Result<Unit> = appCall {
         val clean = caption?.trim()?.ifEmpty { null }
         if (clean != null && clean.length > 60) throw AppException("Lời nhắn tối đa 60 ký tự")
-        val local = dao.getById(postId)
-        if (local != null && local.sendState != PostSendState.SENT.name) {
-            // Chưa gửi xong: sửa trên máy, worker sẽ gửi caption mới
-            dao.upsert(local.copy(caption = clean))
-            return@appCall
+        mutations.run(postId) {
+            val me = requireMe()
+            val local = dao.getById(postId)
+            if (local != null && local.authorId != me.id) throw AppException("Chỉ sửa được bài của bạn")
+            if (local?.sendState == DELETING) throw AppException("Bài đang chờ xoá")
+            if (local == null || local.sendState == PostSendState.SENT.name) {
+                posts.document(postId).update(Fs.CAPTION, clean).await()
+            }
+            // Nếu đang tải tệp, bước ghi Firestore sẽ đọc lại lời nhắn dưới cùng khoá.
+            if (auth.currentUser.value?.id == me.id) dao.updateCaption(postId, clean)
         }
-        posts.document(postId).update(Fs.CAPTION, clean).await()
-        if (local != null) dao.upsert(local.copy(caption = clean))
     }
 
     override suspend fun deletePost(postId: String): Result<Unit> = appCall {
-        val local = dao.getById(postId)
-        if (local != null && local.sendState != PostSendState.SENT.name) {
-            workManager.get().cancelUniqueWork(UploadPostWorker.uniqueName(postId))
-            removeLocal(local)
-            // Phòng khi worker đã kịp tạo bài trên server
-            runCatching { deleteOnServer(postId) }
-            return@appCall
+        mutations.run(postId) {
+            val me = requireMe()
+            val local = dao.getById(postId)
+            if (local == null) {
+                db.deletePostTree(posts.document(postId))
+                return@run
+            }
+            if (local.authorId != me.id) throw AppException("Chỉ xoá được bài của bạn")
+            // Ghi ý định xoá trước khi hủy tác vụ gửi. Cả worker và lần làm mới đều có thể tiếp tục.
+            dao.updateSendState(postId, DELETING)
+            enqueueUpload(postId, ExistingWorkPolicy.REPLACE)
+            try {
+                finishDeletion(local)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!e.isRetryable()) throw e
+                throw AppException(
+                    "Đang chờ mạng để xoá. Người khác vẫn có thể thấy bài cho đến khi xoá xong.",
+                    AppException.Reason.OFFLINE, e
+                )
+            }
         }
-        deleteOnServer(postId)
-        if (local != null) removeLocal(local) else dao.deleteById(postId)
+    }
+
+    /** Chỉ bỏ bản trên máy sau khi chắc chắn bài không còn trên máy chủ. Gọi dưới khoá của bài. */
+    private suspend fun finishDeletion(local: PostEntity) {
+        if (requireMe().id != local.authorId) throw AppException("Phiên đăng nhập đã thay đổi")
+        val ref = posts.document(local.id)
+        val snapshot = ref.get(Source.SERVER).await()
+        if (snapshot.metadata.hasPendingWrites()) throw IOException("Bài đang chờ máy chủ xác nhận")
+        if (snapshot.exists()) {
+            if (snapshot.getString(Fs.AUTHOR_ID) != local.authorId) throw AppException("Chỉ xoá được bài của bạn")
+            db.deletePostTree(ref)
+        }
+        removeLocal(local)
+    }
+
+    private suspend fun retryPendingDeletes(uid: String) {
+        for (id in dao.pendingDeletes(uid)) {
+            try {
+                mutations.run(id) {
+                    val local = dao.getById(id) ?: return@run
+                    if (local.authorId == uid && local.sendState == DELETING) finishDeletion(local)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Mất mạng thì dừng vòng lặp, vẫn cho đọc các bài khác đã lưu trên máy.
+                if (e.isRetryable()) break
+            }
+        }
     }
 
     override suspend fun toggleReaction(postId: String, emoji: String): Result<Unit> = appCall {
@@ -531,49 +679,75 @@ class FirestorePostRepository @Inject constructor(
         val next = if (local.myReaction == emoji) null else emoji
         // Đổi ngay trên máy cho mượt, lỗi thì trả lại
         val counts = recount(decodeReactions(local.reactionsJson), previous = local.myReaction, next = next)
-        dao.upsert(local.copy(myReaction = next, reactionsJson = json.encodeToString(counts)))
+        dao.updateReactions(postId, next, json.encodeToString(counts))
         try {
             // Rules: người xem chỉ được sửa đúng ô reactions.<uid của mình>
-            val batch = db.batch().update(posts.document(postId), FieldPath.of(Fs.REACTIONS, me.id), next ?: FieldValue.delete())
-            if (next != null && local.authorId != me.id) batch.set(
-                db.collection(Fs.USERS).document(local.authorId).collection("notifications").document(),
-                notificationData("REACTION", me.id, postId = postId, sourceId = me.id))
-            batch.commit().await()
+            val postRef = posts.document(postId)
+            val field = FieldPath.of(Fs.REACTIONS, me.id)
+            val value = next ?: FieldValue.delete()
+            // id thông báo cố định theo bài + người thả (rules ép): đổi cảm xúc liên tục chỉ có 1 thông báo
+            val notice = if (next != null && local.authorId != me.id) {
+                db.collection(Fs.USERS).document(local.authorId).collection("notifications")
+                    .document("reaction_${postId}_${me.id}")
+            } else null
+            var notified = false
+            if (notice != null) {
+                try {
+                    db.batch().update(postRef, field, value)
+                        .set(notice, notificationData("REACTION", me.id, postId = postId, sourceId = me.id))
+                        .commit().await()
+                    notified = true
+                } catch (e: Exception) {
+                    // Tác giả chưa xoá thông báo cũ → rules không cho tạo lại: chỉ đổi cảm xúc, không báo nữa
+                    if (!e.isPermissionDenied) throw e
+                }
+            }
+            if (!notified) db.batch().update(postRef, field, value).commit().await()
+            if (notified && notice != null) push.notify(me.id, local.authorId, notice.id)
         } catch (e: Exception) {
-            dao.upsert(local)
+            dao.updateReactions(postId, local.myReaction, local.reactionsJson)
             throw e
         }
     }
 
     override suspend fun reportPost(postId: String, reason: String): Result<Unit> = appCall {
         val me = requireMe()
-        val createdAt = firebaseAuthLazy.get().currentUser?.metadata?.creationTimestamp ?: 0L
-        if (System.currentTimeMillis() - createdAt < 24.hours.inWholeMilliseconds) {
-            throw AppException("Tài khoản mới tạo dưới 24 giờ chưa báo cáo được", AppException.Reason.ACCOUNT_TOO_NEW)
-        }
         val postRef = posts.document(postId)
         val post = postRef.get().await()
         if (!post.exists()) throw AppException("Bài đã bị xoá hoặc ẩn", AppException.Reason.NOT_FOUND)
-        if (post.getString(Fs.AUTHOR_ID) == me.id) throw AppException("Không thể báo cáo bài của chính mình")
+        val authorId = post.getString(Fs.AUTHOR_ID)
+        if (authorId == me.id) throw AppException("Không thể báo cáo bài của chính mình")
+        ReportPolicy.requireTrusted(db, me.id)
         val reportRef = postRef.collection(Fs.REPORTS).document(me.id)
-        // Transaction: đếm báo cáo và tự ẩn bài khi đủ 3 (rules kiểm tra đúng +1 và có phiếu báo cáo đi kèm)
+        // Transaction: đếm báo cáo và tự ẩn bài khi đủ 3 (rules kiểm tra đúng +1 và có phiếu báo cáo đi kèm).
+        // Phiếu ẩn bài phải kèm thông báo cho tác giả, không ghi tên người báo cáo.
         db.runTransaction { tx ->
             val fresh = tx.get(postRef)
             val already = tx.get(reportRef).exists()
             if (fresh.exists() && !already) {
                 val count = (fresh.getLong(Fs.REPORT_COUNT) ?: 0L) + 1
+                val hides = count >= ReportPolicy.VOTES_TO_HIDE
                 tx.set(reportRef, mapOf(Fs.REASON to reason, Fs.CREATED_AT to FieldValue.serverTimestamp()))
                 tx.update(
                     postRef,
                     mapOf(
                         Fs.REPORT_COUNT to count,
-                        Fs.STATUS to if (count >= REPORTS_TO_HIDE) Fs.HIDDEN else (fresh.getString(Fs.STATUS) ?: Fs.ACTIVE)
+                        Fs.STATUS to if (hides) Fs.HIDDEN else (fresh.getString(Fs.STATUS) ?: Fs.ACTIVE)
                     )
                 )
+                val owner = fresh.getString(Fs.AUTHOR_ID)
+                if (hides && owner != null) {
+                    tx.set(
+                        db.collection(Fs.USERS).document(owner).collection("notifications")
+                            .document(ReportPolicy.postNoticeId(postId, count)),
+                        ReportPolicy.notice(ReportPolicy.POST_HIDDEN, postId, postId)
+                    )
+                }
             }
             null
         }.await()
-        // Bài mình đã báo cáo thì bỏ khỏi máy luôn
+        // Bài mình đã báo cáo: bỏ khỏi máy và nhớ lại để lần tải sau (bài chưa đủ phiếu vẫn active) không hiện lại
+        reportedPosts.add(me.id, postId)
         dao.deleteById(postId)
     }
 
@@ -582,78 +756,64 @@ class FirestorePostRepository @Inject constructor(
     // ------------------------------------------------------------------ upload (UploadPostWorker)
 
     override suspend fun upload(postId: String): UploadOutcome {
-        val entity = dao.getById(postId) ?: return UploadOutcome.DONE
-        if (entity.sendState == PostSendState.SENT.name) return UploadOutcome.DONE
-        val file = entity.localImagePath?.let(::File)?.takeIf { it.exists() } ?: return UploadOutcome.FAILED
-        val me = auth.currentUser.value ?: return UploadOutcome.FAILED
-        val postRef = posts.document(postId)
+        val local = dao.getById(postId) ?: return UploadOutcome.DONE
+        // WorkManager có thể khởi động trước khi Firebase khôi phục xong hồ sơ.
+        val me = auth.currentUser.value ?: return UploadOutcome.RETRY
+        if (local.authorId != me.id) return UploadOutcome.DONE
         return try {
-            // Lần trước đã ghi xong nhưng mất mạng lúc chờ phản hồi → coi như đã gửi
-            val existing = runCatching { postRef.get(Source.SERVER).await() }.getOrNull()
-            if (existing != null && existing.exists()) {
-                notifyPostViewers(postId, me.id, (existing.get(Fs.VIEWER_IDS) as? List<*>)?.filterIsInstance<String>().orEmpty())
-                markSent(postId, existing.getString(Fs.IMAGE_PUBLIC_ID).orEmpty(), existing.getString(Fs.IMAGE_URL), null)
+            if (local.sendState == DELETING) {
+                mutations.run(postId) {
+                    val pending = dao.getById(postId)
+                    if (pending?.sendState == DELETING && pending.authorId == me.id) finishDeletion(pending)
+                }
                 return UploadOutcome.DONE
             }
-
-            val image = cloudinary.uploadPostImage(file, me.id, postId)
-            val audience = Audience.valueOf(entity.audience)
-            val viewers = when (audience) {
-                Audience.DIRECT -> listOfNotNull(me.id, entity.pendingRecipientId)
-                else -> listOf(me.id) + graph.friendIds(me.id)
-            }.distinct()
-            // Rules so giờ này với giờ server (cho lệch vài phút) → tính lúc gửi, không phải lúc soạn
-            val visibleAt = if (audience == Audience.PUBLIC) {
-                System.currentTimeMillis() + entity.pendingDelayDays.days.inWholeMilliseconds
+            val existing = posts.document(postId).get(Source.SERVER).await()
+            if (existing.metadata.hasPendingWrites()) return UploadOutcome.RETRY
+            val viewers = if (existing.exists()) {
+                // Kể cả khi Room đã là SENT, lần chạy lại vẫn phải bù những biên nhận chưa tạo.
+                if (existing.getString(Fs.AUTHOR_ID) != me.id) return UploadOutcome.FAILED
+                if (existing.getString(Fs.STATUS) == SERVER_DELETING) return UploadOutcome.DONE
+                mutations.run(postId) {
+                    val latest = dao.getById(postId) ?: return@run
+                    if (latest.sendState != PostSendState.PENDING.name || auth.currentUser.value?.id != me.id) return@run
+                    if (latest.caption != existing.getString(Fs.CAPTION)) {
+                        existing.reference.update(Fs.CAPTION, latest.caption).await()
+                    }
+                    dao.markSent(postId, existing.getString(Fs.IMAGE_PUBLIC_ID).orEmpty(),
+                        existing.getString(Fs.IMAGE_URL), existing.getTimestamp(Fs.PUBLIC_VISIBLE_AT)?.toDate()?.time)
+                    deleteLocalImage(latest.localImagePath)
+                }
+                (existing.get(Fs.VIEWER_IDS) as? List<*>)?.filterIsInstance<String>().orEmpty()
             } else {
-                null
+                // Một bài đã gửi và bị xoá trên máy khác không được tạo lại khi thử bù thông báo.
+                if (local.sendState != PostSendState.PENDING.name) return UploadOutcome.DONE
+                val file = local.localImagePath?.let(::File)?.takeIf { it.exists() } ?: return UploadOutcome.FAILED
+                if (auth.currentUser.value?.id != me.id) return UploadOutcome.DONE
+                val image = cloudinary.uploadPostImage(file, me.id, postId)
+                if (auth.currentUser.value?.id != me.id) return UploadOutcome.DONE
+                val current = graph.currentRelations(me.id)
+                val ids = if (local.audience == Audience.DIRECT.name) {
+                    val recipient = local.pendingRecipientId?.takeUnless { it.isBlank() || it == me.id }
+                        ?: return UploadOutcome.FAILED
+                    if (recipient !in current.friends.since) return UploadOutcome.FAILED
+                    listOf(me.id, recipient)
+                } else {
+                    listOf(me.id) + current.friends.ids
+                }
+                // Tên/ảnh tác giả lấy từ hồ sơ trên server: rules từ chối bản chụp lệch hồ sơ (chống giả danh)
+                val author = graph.serverProfile(me.id)?.toAuthorMap() ?: return UploadOutcome.RETRY
+                val outcome = mutations.run(postId) {
+                    val latest = dao.getById(postId) ?: return@run UploadOutcome.DONE
+                    if (latest.sendState != PostSendState.PENDING.name || latest.authorId != me.id ||
+                        auth.currentUser.value?.id != me.id) return@run UploadOutcome.DONE
+                    commitPost(latest, image, me, author, ids)
+                }
+                if (outcome != UploadOutcome.DONE) return outcome
+                ids
             }
-            val data = mapOf(
-                Fs.AUTHOR_ID to me.id,
-                Fs.AUTHOR to me.toAuthorMap(),
-                Fs.IMAGE_URL to image.url,
-                Fs.IMAGE_PUBLIC_ID to image.publicId,
-                Fs.CAPTION to entity.caption,
-                Fs.AUDIENCE to audience.name.lowercase(),
-                Fs.VIEWER_IDS to viewers,
-                Fs.RECIPIENT_ID to entity.pendingRecipientId,
-                Fs.LOCATION_LEVEL to entity.locationLevel.lowercase(),
-                Fs.PROVINCE_CODE to entity.provinceCode,
-                Fs.PROVINCE_NAME to entity.provinceName,
-                Fs.WARD_CODE to entity.wardCode,
-                Fs.WARD_NAME to entity.wardName,
-                Fs.PLACE_ID to entity.placeId,
-                Fs.PLACE_NAME to entity.placeName,
-                Fs.LANDMARK_ID to entity.landmarkId,
-                Fs.DISPLAY_LAT to entity.displayLat,
-                Fs.DISPLAY_LNG to entity.displayLng,
-                Fs.DELAY_DAYS to entity.pendingDelayDays,
-                Fs.PUBLIC_VISIBLE_AT to visibleAt?.let { Timestamp(Date(it)) },
-                Fs.TAKEN_AT to Timestamp(Date(entity.takenAt)),
-                Fs.CREATED_AT to FieldValue.serverTimestamp(),
-                Fs.STATUS to Fs.ACTIVE,
-                Fs.REACTIONS to emptyMap<String, String>(),
-                Fs.REPORT_COUNT to 0
-            )
-            val batch = db.batch()
-            batch.set(postRef, data)
-            val lat = entity.pendingExactLat
-            val lng = entity.pendingExactLng
-            if (lat != null && lng != null) {
-                batch.set(
-                    postRef.collection(Fs.PRIVATE).document(Fs.LOCATION),
-                    mapOf(Fs.LAT to lat, Fs.LNG to lng, Fs.ACCURACY_M to entity.pendingAccuracyM?.toDouble())
-                )
-            }
-            // Firestore giữ lệnh ghi trong hàng đợi khi mất mạng; quá lâu thì để worker thử lại sau
-            withTimeoutOrNull(COMMIT_TIMEOUT) { batch.commit().await() } ?: return UploadOutcome.RETRY
-
-            if (dao.getById(postId) == null) {
-                // Người dùng đã xoá bài trong lúc đang gửi: xoá luôn trên server
-                runCatching { deleteOnServer(postId) }
-            } else {
+            if (auth.currentUser.value?.id == me.id && dao.getById(postId)?.sendState == PostSendState.SENT.name) {
                 notifyPostViewers(postId, me.id, viewers)
-                markSent(postId, image.publicId, image.url, visibleAt)
             }
             UploadOutcome.DONE
         } catch (e: CancellationException) {
@@ -663,24 +823,95 @@ class FirestorePostRepository @Inject constructor(
         }
     }
 
-    override suspend fun markFailed(postId: String) = dao.updateSendState(postId, PostSendState.FAILED.name)
+    // Lỗi thông báo hoặc một worker cũ không được chuyển bài đã gửi hay đang xoá sang FAILED.
+    override suspend fun markFailed(postId: String) = dao.failPending(postId)
 
     // ------------------------------------------------------------------ helpers
 
-    private suspend fun markSent(postId: String, publicId: String, url: String?, visibleAt: Long?) {
-        val latest = dao.getById(postId) ?: return
-        dao.upsert(
-            latest.copy(
-                sendState = PostSendState.SENT.name,
-                imagePath = publicId,
-                remoteImageUrl = url,
-                publicVisibleAt = visibleAt ?: latest.publicVisibleAt,
-                // Toạ độ gốc đã nằm trên server (chỉ mình đọc được), không giữ thêm trên máy
-                pendingExactLat = null,
-                pendingExactLng = null,
-                pendingAccuracyM = null
-            )
+    private suspend fun commitPost(
+        entity: PostEntity,
+        image: UploadedImage,
+        me: User,
+        author: Map<String, Any?>,
+        viewers: List<String>
+    ): UploadOutcome {
+        val audience = Audience.valueOf(entity.audience)
+        // Rules so giờ này với giờ server (cho lệch vài phút) → tính lúc gửi, không phải lúc soạn
+        val visibleAt = if (audience == Audience.PUBLIC) {
+            System.currentTimeMillis() + entity.pendingDelayDays.days.inWholeMilliseconds
+        } else {
+            null
+        }
+        val data = mapOf(
+            Fs.AUTHOR_ID to me.id,
+            Fs.AUTHOR to author,
+            Fs.IMAGE_URL to image.url,
+            Fs.IMAGE_PUBLIC_ID to image.publicId,
+            Fs.CAPTION to entity.caption,
+            Fs.AUDIENCE to audience.name.lowercase(),
+            Fs.VIEWER_IDS to viewers,
+            Fs.RECIPIENT_ID to entity.pendingRecipientId,
+            Fs.LOCATION_LEVEL to entity.locationLevel.lowercase(),
+            Fs.PROVINCE_CODE to entity.provinceCode,
+            Fs.PROVINCE_NAME to entity.provinceName,
+            Fs.WARD_CODE to entity.wardCode,
+            Fs.WARD_NAME to entity.wardName,
+            Fs.PLACE_ID to entity.placeId,
+            Fs.PLACE_NAME to entity.placeName,
+            Fs.LANDMARK_ID to entity.landmarkId,
+            Fs.DISPLAY_LAT to entity.displayLat,
+            Fs.DISPLAY_LNG to entity.displayLng,
+            Fs.DELAY_DAYS to entity.pendingDelayDays,
+            Fs.PUBLIC_VISIBLE_AT to visibleAt?.let { Timestamp(Date(it)) },
+            Fs.TAKEN_AT to Timestamp(Date(entity.takenAt)),
+            Fs.CREATED_AT to FieldValue.serverTimestamp(),
+            Fs.STATUS to Fs.ACTIVE,
+            Fs.REACTIONS to emptyMap<String, String>(),
+            Fs.REPORT_COUNT to 0
         )
+        val batch = db.batch()
+        val postRef = posts.document(entity.id)
+        batch.set(postRef, data)
+        val lat = entity.pendingExactLat
+        val lng = entity.pendingExactLng
+        if (lat != null && lng != null) {
+            batch.set(
+                postRef.collection(Fs.PRIVATE).document(Fs.LOCATION),
+                mapOf(Fs.LAT to lat, Fs.LNG to lng, Fs.ACCURACY_M to entity.pendingAccuracyM?.toDouble())
+            )
+        }
+        // Task<Void> trả null khi thành công. Trả Unit rõ ràng để phân biệt với timeout.
+        withTimeoutOrNull(COMMIT_TIMEOUT) {
+            batch.commit().await()
+            Unit
+        } ?: return UploadOutcome.RETRY
+        dao.markSent(entity.id, image.publicId, image.url, visibleAt)
+        // Ảnh đã lên Cloudinary: bỏ bản tạm trên máy (không để filesDir phình dần theo số bài đã gửi)
+        deleteLocalImage(entity.localImagePath)
+        return UploadOutcome.DONE
+    }
+
+    private suspend fun deleteLocalImage(path: String?) {
+        path ?: return
+        withContext(Dispatchers.IO) { runCatching { File(path).delete() } }
+    }
+
+    /**
+     * Mỗi phiên đăng nhập chạy 1 lần: bài còn "đang gửi" mà mất tác vụ WorkManager (máy dọn dữ liệu, tác vụ bị huỷ)
+     * thì xếp lại; ảnh tạm không còn bài nào dùng (sót từ bản cũ, bài đã xoá) thì xoá.
+     */
+    private suspend fun resumePendingUploads(me: String) {
+        if (resumedUploadsFor == me) return
+        resumedUploadsFor = me
+        dao.getPending().filter { it.authorId == me }.forEach { enqueueUpload(it.id, ExistingWorkPolicy.KEEP) }
+        val inUse = dao.localImagePaths().toSet()
+        // Chừa file mới ghi: createPost ghi ảnh trước rồi mới lưu bài vào Room
+        val cutoff = System.currentTimeMillis() - ORPHAN_IMAGE_AGE.inWholeMilliseconds
+        withContext(Dispatchers.IO) {
+            localCache.pendingImagesDir.listFiles().orEmpty()
+                .filter { it.isFile && it.absolutePath !in inUse && it.lastModified() < cutoff }
+                .forEach { runCatching { it.delete() } }
+        }
     }
 
     /**
@@ -713,48 +944,40 @@ class FirestorePostRepository @Inject constructor(
 
     /** Separate small transactions retain all block checks without exceeding rules' batch access limit. */
     private suspend fun notifyPostViewers(postId: String, authorId: String, viewers: List<String>) {
-        viewers.filter { it != authorId }.forEach { recipient ->
-            val receipt = posts.document(postId).collection("notificationReceipts").document(recipient)
-            try {
-                db.runTransaction { tx ->
-                    if (!tx.get(receipt).exists()) {
-                        tx.set(receipt, mapOf("createdAt" to FieldValue.serverTimestamp()))
-                        tx.set(db.collection(Fs.USERS).document(recipient).collection("notifications").document("post_" + postId),
-                            notificationData("NEW_POST", authorId, postId = postId, sourceId = postId))
-                    }
-                }.await()
-            } catch (e: Exception) {
-                // A recipient can block the author while upload is in progress. Never bypass that block.
-                if (!e.isPermissionDenied) throw e
-            }
-        }
-    }
-
-    /** Xoá bài + toạ độ gốc. Ảnh trên Cloudinary còn lại (app không có API secret để xoá). */
-    private suspend fun deleteOnServer(postId: String) {
-        val postRef = posts.document(postId)
-        // Firestore does not cascade into subcollections; remove comments while the parent still exists.
-        postRef.collection("comments").get(Source.SERVER).await().documents.chunked(400).forEach { docs ->
-            db.batch().apply { docs.forEach { delete(it.reference) } }.commit().await()
-        }
-        // Lượt đăng lại (tác giả được xoá); server còn rules cũ thì bỏ qua, không chặn việc xoá bài
+        val notified = mutableListOf<String>()
         try {
-            postRef.collection(Fs.REPOSTS).get(Source.SERVER).await().documents.chunked(400).forEach { docs ->
-                db.batch().apply { docs.forEach { delete(it.reference) } }.commit().await()
+            viewers.filter { it != authorId }.forEach { recipient ->
+                if (auth.currentUser.value?.id != authorId) return
+                val receipt = posts.document(postId).collection("notificationReceipts").document(recipient)
+                var wroteNotice = false // transaction có thể chạy lại callback
+                try {
+                    db.runTransaction { tx ->
+                        wroteNotice = false
+                        if (!tx.get(receipt).exists()) {
+                            tx.set(receipt, mapOf("createdAt" to FieldValue.serverTimestamp()))
+                            tx.set(db.collection(Fs.USERS).document(recipient).collection("notifications").document("post_" + postId),
+                                notificationData("NEW_POST", authorId, postId = postId, sourceId = postId))
+                            wroteNotice = true
+                        }
+                    }.await()
+                    if (wroteNotice) notified += recipient
+                } catch (e: Exception) {
+                    // A recipient can block the author while upload is in progress. Never bypass that block.
+                    if (!e.isPermissionDenied) throw e
+                }
             }
-        } catch (e: Exception) {
-            if (!e.isPermissionDenied) throw e
+        } finally {
+            // Lỗi giữa chừng: người đã có thông báo vẫn nhận push (lần chạy lại thấy biên nhận nên không ghi nữa).
+            push.notify(authorId, notified.map { it to "post_$postId" })
         }
-        val receipts = postRef.collection("notificationReceipts").get(Source.SERVER).await().documents
-        db.batch().apply {
-            receipts.forEach { delete(it.reference) }
-            delete(postRef.collection(Fs.PRIVATE).document(Fs.LOCATION))
-            delete(postRef)
-        }.commit().await()
     }
 
     private suspend fun removeLocal(entity: PostEntity) {
-        dao.deleteById(entity.id)
+        cacheWrites.withLock {
+            removedIds.add(entity.id)
+            if (removedIds.size > USER_POSTS_LIMIT) removedIds.remove(removedIds.first())
+            dao.deleteById(entity.id)
+        }
         entity.localImagePath?.let { path -> withContext(Dispatchers.IO) { File(path).delete() } }
     }
 
@@ -771,7 +994,13 @@ class FirestorePostRepository @Inject constructor(
         val entities = withContext(Dispatchers.Default) {
             docs.mapNotNull { it.toEntity(me, existing[it.id], inFriendFeed, inPublicFeed) }
         }
-        dao.upsertAll(entities)
+        cacheWrites.withLock {
+            if (auth.currentUser.value?.id == me) {
+                val excluded = graph.live.value?.takeIf { it.uid == me }?.excluded.orEmpty()
+                val reported = reportedPosts.ids(me)
+                dao.cacheServerPosts(entities.filterNot { it.id in removedIds || it.id in reported || it.authorId in excluded })
+            }
+        }
     }
 
     private fun DocumentSnapshot.toEntity(
@@ -780,6 +1009,7 @@ class FirestorePostRepository @Inject constructor(
         inFriendFeed: Boolean?,
         inPublicFeed: Boolean?
     ): PostEntity? {
+        if (getString(Fs.STATUS) == SERVER_DELETING || metadata.hasPendingWrites()) return null
         val authorId = getString(Fs.AUTHOR_ID) ?: return null
         val author = get(Fs.AUTHOR) as? Map<*, *>
         val reactions = (get(Fs.REACTIONS) as? Map<*, *>).orEmpty().entries
@@ -874,13 +1104,16 @@ class FirestorePostRepository @Inject constructor(
     }
 
     private companion object {
+        const val DELETING = "DELETING"
+        const val SERVER_DELETING = "deleting"
         const val AUDIENCE_PUBLIC = "public"
+        const val LEVEL_WARD = "WARD"
         const val FEED_LIMIT = 50L
         const val USER_POSTS_LIMIT = 100L
         const val LANDMARK_POSTS_LIMIT = 100L
-        const val REPORTS_TO_HIDE = 3L
         /** Firestore giới hạn `in` 30 giá trị. */
         const val IN_QUERY_LIMIT = 30
         val COMMIT_TIMEOUT = 30.seconds
+        val ORPHAN_IMAGE_AGE = 1.hours
     }
 }

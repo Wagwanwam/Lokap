@@ -23,6 +23,8 @@ import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.DeviceSettingsRepository
 import vn.nhom2.lokap.domain.repository.PhotoGalleryRepository
 import vn.nhom2.lokap.domain.repository.SocialRepository
+import kotlinx.coroutines.flow.combine
+import vn.nhom2.lokap.domain.model.FriendStatus
 
 @HiltViewModel
 class CameraViewModel @Inject constructor(
@@ -56,9 +58,13 @@ class CameraViewModel @Inject constructor(
         viewModelScope.launch {
             social.graph.collect { graph -> _uiState.update { it.copy(friendCount = graph.friendCount) } }
         }
-        // Số tin chưa đọc từ các cuộc trò chuyện trên Firestore
+        // Số tin chưa đọc từ các cuộc trò chuyện trên Firestore (bỏ người đã chặn / chặn mình, như hộp thư)
         viewModelScope.launch {
-            messages.observeInbox().collect { result -> _uiState.update { it.copy(unreadMessages = result.getOrDefault(emptyList()).sumOf { c -> c.unreadCount }) } }
+            combine(messages.observeInbox(), social.graph) { result, graph ->
+                result.getOrDefault(emptyList())
+                    .filterNot { c -> c.friend.id in graph.excludedUserIds || graph.statusOf(c.friend.id) == FriendStatus.BLOCKED }
+                    .sumOf { c -> c.unreadCount }
+            }.collect { unread -> _uiState.update { it.copy(unreadMessages = unread) } }
         }
     }
 

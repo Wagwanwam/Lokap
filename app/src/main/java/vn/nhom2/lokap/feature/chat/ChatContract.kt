@@ -29,9 +29,11 @@ data class ChatUiState(
     val deletingMessageId: String? = null,
     val isOffline: Boolean = false,
     val errorMessage: String? = null,
+    /** Lỗi thao tác (gửi, sửa, xoá, đổi nền…): hiện thông báo ngắn rồi xoá, không thay khung chat. */
+    val actionError: String? = null,
     val conversationId: String = "",
     val friend: User? = null,
-    val isFriendStatusValid: Boolean = true,
+    val isFriendStatusValid: Boolean = false,
     val timelineItems: List<ChatTimelineItem> = emptyList(),
     val inputText: String = "",
     val isFriendTyping: Boolean = false,
@@ -59,6 +61,7 @@ sealed interface ChatAction {
     data class OpenPostDetail(val postId: String) : ChatAction
     data object OpenFriendProfile : ChatAction
     data object RetryLoad : ChatAction
+    data object DismissActionError : ChatAction
     data object NavigateBack : ChatAction
     data object OpenThemeSheet : ChatAction
     data object DismissThemeSheet : ChatAction
@@ -69,7 +72,7 @@ sealed interface ChatAction {
 
 sealed interface ChatEffect {
     data object NavigateBack : ChatEffect
-    data object NavigateToCamera : ChatEffect
+    data class NavigateToCamera(val recipientId: String, val recipientName: String) : ChatEffect
     data class NavigateToPostDetail(val postId: String) : ChatEffect
     data class NavigateToProfile(val userId: String) : ChatEffect
 }

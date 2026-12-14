@@ -50,7 +50,7 @@ class FriendsViewModel @Inject constructor(
                         maxFriends = social.maxFriends,
                         // Kết quả tìm kiếm đang hiện: cập nhật nút theo trạng thái mới
                         searchResults = prev.searchResults
-                            .filter { graph.statusOf(it.user.id) != FriendStatus.BLOCKED }
+                            .filter { it.user.id !in graph.excludedUserIds && graph.statusOf(it.user.id) != FriendStatus.BLOCKED }
                             .map { it.copy(status = graph.statusOf(it.user.id)) }
                     )
                 }
@@ -100,7 +100,7 @@ class FriendsViewModel @Inject constructor(
                         debouncedQuery = query,
                         isOffline = false,
                         searchResults = users
-                            .filter { user -> graph.statusOf(user.id) != FriendStatus.BLOCKED }
+                            .filter { user -> user.id !in graph.excludedUserIds && graph.statusOf(user.id) != FriendStatus.BLOCKED }
                             .map { user -> FriendUserItemUi(user = user, status = graph.statusOf(user.id)) }
                     )
                 }

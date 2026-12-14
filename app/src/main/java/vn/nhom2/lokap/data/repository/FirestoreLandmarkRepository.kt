@@ -1,6 +1,5 @@
 package vn.nhom2.lokap.data.repository
 
-import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -40,7 +39,6 @@ import vn.nhom2.lokap.domain.repository.LandmarkRepository.Companion.NAME_MAX_LE
 @Singleton
 class FirestoreLandmarkRepository @Inject constructor(
     private val dbLazy: dagger.Lazy<FirebaseFirestore>,
-    private val firebaseAuthLazy: dagger.Lazy<FirebaseAuth>,
     private val auth: AuthRepository,
     private val refreshThrottles: RefreshThrottles
 ) : LandmarkRepository {
@@ -59,8 +57,10 @@ class FirestoreLandmarkRepository @Inject constructor(
 
     private suspend fun refreshCatalog(): Result<Unit> = appCall {
         requireSignedIn()
-        // Rules chỉ cho liệt kê địa danh đang hoạt động → truy vấn phải có đúng điều kiện này
-        val docs = collection.whereEqualTo(Fs.STATUS, Fs.ACTIVE).limit(CATALOG_LIMIT).get().await().documents
+        // Rules chỉ cho liệt kê địa danh đang hoạt động → truy vấn phải có đúng điều kiện này.
+        // Sắp theo ngày tạo (cũ trước): địa danh rác tạo dồn sau không đẩy được địa danh có sẵn ra khỏi danh mục.
+        val docs = collection.whereEqualTo(Fs.STATUS, Fs.ACTIVE).orderBy(Fs.CREATED_AT).limit(CATALOG_LIMIT)
+            .get().await().documents
         // Đổi tới 500 document ngoài luồng chính
         cache.value = withContext(Dispatchers.Default) { docs.mapNotNull { it.toLandmark() }.associateBy { it.id } }
     }
@@ -110,19 +110,45 @@ class FirestoreLandmarkRepository @Inject constructor(
             Fs.STATUS to Fs.ACTIVE,
             Fs.REPORT_COUNT to 0
         )
-        // Transaction: hai người thêm cùng địa điểm một lúc thì người sau nhận địa danh của người trước
-        val existing = try {
-            db.runTransaction { tx ->
-                val snap = tx.get(ref)
-                when {
-                    !snap.exists() -> {
-                        tx.set(ref, data)
-                        null
+        // Transaction: hai người thêm cùng địa điểm một lúc thì người sau nhận địa danh của người trước.
+        // Kèm bộ đếm hạn mức (rules: tối đa 5 địa danh trong 24 giờ). App đoán đợt cũ còn hạn theo đồng hồ máy;
+        // đồng hồ lệch làm rules từ chối thì thử lại một lần với nhánh còn lại.
+        val quotaRef = db.collection(Fs.USERS).document(me).collection(QUOTA).document(QUOTA_LANDMARKS)
+        suspend fun attempt(flipWindow: Boolean) = db.runTransaction { tx ->
+            val snap = tx.get(ref)
+            when {
+                !snap.exists() -> {
+                    val quota = tx.get(quotaRef)
+                    val start = quota.getTimestamp(WINDOW_START)
+                    val running = start != null &&
+                        System.currentTimeMillis() - start.toDate().time < QUOTA_WINDOW.inWholeMilliseconds
+                    val sameWindow = start != null && (running != flipWindow)
+                    val count = if (sameWindow) (quota.getLong(COUNT) ?: 0L) + 1 else 1L
+                    if (count > QUOTA_MAX) {
+                        throw AppException("Mỗi người chỉ tạo được $QUOTA_MAX địa danh trong 24 giờ, thử lại sau")
                     }
-                    snap.getString(Fs.STATUS) == Fs.ACTIVE -> snap.toLandmark() ?: HIDDEN
-                    else -> HIDDEN
+                    tx.set(ref, data)
+                    tx.set(
+                        quotaRef,
+                        mapOf(
+                            WINDOW_START to if (sameWindow) start else FieldValue.serverTimestamp(),
+                            COUNT to count,
+                            LAST_LANDMARK_ID to ref.id,
+                            UPDATED_AT to FieldValue.serverTimestamp()
+                        )
+                    )
+                    null
                 }
-            }.await()
+                snap.getString(Fs.STATUS) == Fs.ACTIVE -> snap.toLandmark() ?: HIDDEN
+                else -> HIDDEN
+            }
+        }.await()
+        val existing = try {
+            try {
+                attempt(flipWindow = false)
+            } catch (e: Exception) {
+                if (e.isPermissionDenied || (e.cause?.isPermissionDenied == true)) attempt(flipWindow = true) else throw e
+            }
         } catch (e: Exception) {
             // Địa danh của người khác đã bị ẩn: Rules không cho đọc
             if (e.isPermissionDenied || (e.cause?.isPermissionDenied == true)) HIDDEN else throw e
@@ -140,25 +166,32 @@ class FirestoreLandmarkRepository @Inject constructor(
 
     override suspend fun reportLandmark(id: String, reason: String): Result<Unit> = appCall {
         val me = requireSignedIn()
-        val createdAt = firebaseAuthLazy.get().currentUser?.metadata?.creationTimestamp ?: 0L
-        if (System.currentTimeMillis() - createdAt < 24.hours.inWholeMilliseconds) {
-            throw AppException("Tài khoản mới tạo dưới 24 giờ chưa báo cáo được", AppException.Reason.ACCOUNT_TOO_NEW)
-        }
+        ReportPolicy.requireTrusted(db, me)
         val ref = collection.document(id)
         val reportRef = ref.collection(Fs.REPORTS).document(me)
         db.runTransaction { tx ->
             val fresh = tx.get(ref)
-            if (fresh.getString(Fs.CREATED_BY) == me) throw AppException("Không thể báo cáo địa danh của chính mình")
+            val creator = fresh.getString(Fs.CREATED_BY)
+            if (creator == me) throw AppException("Không thể báo cáo địa danh của chính mình")
             if (fresh.exists() && !tx.get(reportRef).exists()) {
                 val count = (fresh.getLong(Fs.REPORT_COUNT) ?: 0L) + 1
+                val hides = count >= ReportPolicy.VOTES_TO_HIDE
                 tx.set(reportRef, mapOf(Fs.REASON to reason, Fs.CREATED_AT to FieldValue.serverTimestamp()))
                 tx.update(
                     ref,
                     mapOf(
                         Fs.REPORT_COUNT to count,
-                        Fs.STATUS to if (count >= REPORTS_TO_HIDE) Fs.HIDDEN else Fs.ACTIVE
+                        Fs.STATUS to if (hides) Fs.HIDDEN else Fs.ACTIVE
                     )
                 )
+                // Phiếu ẩn địa danh phải kèm thông báo cho người tạo (rules bắt buộc), không ghi tên người báo cáo
+                if (hides && creator != null) {
+                    tx.set(
+                        db.collection(Fs.USERS).document(creator).collection("notifications")
+                            .document(ReportPolicy.landmarkNoticeId(id, count)),
+                        ReportPolicy.notice(ReportPolicy.LANDMARK_HIDDEN, null, id)
+                    )
+                }
             }
             null
         }.await()
@@ -211,7 +244,14 @@ class FirestoreLandmarkRepository @Inject constructor(
     companion object {
         private const val CATALOG_LIMIT = 500L
         private const val CATALOG_THROTTLE_KEY = "catalog"
-        private const val REPORTS_TO_HIDE = 3L
+        private const val QUOTA = "quota"
+        private const val QUOTA_LANDMARKS = "landmarks"
+        private const val WINDOW_START = "windowStart"
+        private const val COUNT = "count"
+        private const val LAST_LANDMARK_ID = "lastLandmarkId"
+        private const val UPDATED_AT = "updatedAt"
+        private const val QUOTA_MAX = 5L
+        private val QUOTA_WINDOW = 24.hours
         private const val METERS_PER_DEGREE = 111_320.0
 
         /** Đánh dấu "có document nhưng bị ẩn" trong transaction (null = vừa tạo mới). */

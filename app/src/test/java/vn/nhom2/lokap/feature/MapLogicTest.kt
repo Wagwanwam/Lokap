@@ -33,8 +33,15 @@ import vn.nhom2.lokap.feature.map.MapPlacementCandidate
 import vn.nhom2.lokap.feature.map.MapPlacementKind
 import vn.nhom2.lokap.feature.map.projectLatLngToPixel
 import vn.nhom2.lokap.feature.map.resolveMapPlacement
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntRect
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import vn.nhom2.lokap.feature.map.MapPickerRing
 import vn.nhom2.lokap.feature.region.RegionAlbumAction
 import vn.nhom2.lokap.feature.region.RegionAlbumViewModel
 import vn.nhom2.lokap.feature.region.RegionAudienceFilter
@@ -58,7 +65,7 @@ class MapLogicTest {
         override val publicPosts = flowOf(emptyList<vn.nhom2.lokap.domain.model.Post>())
     }
 
-    private fun map() = MapViewModel(FakeLocationRepository(), mapPosts(), FakeSocialRepository(), FakeLandmarkRepository())
+    private fun map() = MapViewModel(FakeLocationRepository(), mapPosts(), FakeSocialRepository(), FakeLandmarkRepository(), FakeAuthRepository())
 
     private fun landmarkVm(id: String, landmarks: FakeLandmarkRepository = FakeLandmarkRepository()) = LandmarkViewModel(
         SavedStateHandle(mapOf("id" to id)), mapPosts(), landmarks, FakeSocialRepository(), FakeAuthRepository(), FakeImageImporter()
@@ -119,7 +126,7 @@ class MapLogicTest {
 
     @Test
     fun `chua cap quyen vi tri thi khong ve cham do va giu nguyen ban do`() {
-        val vm = MapViewModel(FakeLocationRepository(available = false), mapPosts(), FakeSocialRepository(), FakeLandmarkRepository())
+        val vm = MapViewModel(FakeLocationRepository(available = false), mapPosts(), FakeSocialRepository(), FakeLandmarkRepository(), FakeAuthRepository())
         val before = vm.uiState.value.camera
         vm.onAction(MapAction.OnMyLocationClick)
         assertNull(vm.uiState.value.myLocation)
@@ -275,6 +282,119 @@ class MapLogicTest {
         }
     }
 
+    // ---------- Vòng chọn theo bề rộng ----------
+
+    // Mật độ 1: px = dp. Nút sát cạnh phải, tâm cách mép phải 42dp; lựa chọn rộng 54dp
+    private val ringItemPx = 54f
+    private val ringFirstPx = MapPickerRing.FirstRadius.value
+    private val ringGapPx = MapPickerRing.RingGap.value
+    private val ringSpacingPx = MapPickerRing.ItemSpacing.value
+    private val ringTightPx = 56f
+
+    /** Tâm nút (x) và vị trí 21 lựa chọn (20 bạn + "Tất cả bạn bè") trên màn rộng [widthPx]. */
+    private fun friendRing(widthPx: Float, maxUpPx: Float, maxDownPx: Float, count: Int = 21): Pair<Float, List<Offset>> {
+        val anchorX = widthPx - 42f
+        val positions = MapPickerRing.layout(
+            count = count,
+            firstRadiusPx = ringFirstPx,
+            ringGapPx = ringGapPx,
+            spacingPx = ringSpacingPx,
+            maxUpPx = maxUpPx,
+            maxDownPx = maxDownPx,
+            maxLeftPx = anchorX - 12f - ringItemPx / 2,
+            tightSpacingPx = ringTightPx,
+            tightGapPx = ringTightPx
+        )
+        return anchorX to positions
+    }
+
+    @Test
+    fun `vong chon ban be khong ra mep trai o 320, 360, 448dp`() {
+        for (width in listOf(320f, 360f, 448f)) {
+            for (maxDown in listOf(0f, 1000f)) {
+                val (anchorX, positions) = friendRing(width, maxUpPx = 300f, maxDownPx = maxDown)
+                assertTrue("W=$width maxDown=$maxDown: phải có lựa chọn \"Tất cả bạn bè\"", positions.isNotEmpty())
+                assertTrue("W=$width maxDown=$maxDown: thừa vị trí", positions.size <= 21)
+                positions.forEachIndexed { i, p ->
+                    assertTrue(
+                        "W=$width maxDown=$maxDown: lựa chọn $i ra mép trái (x=${anchorX + p.x})",
+                        anchorX + p.x >= ringItemPx / 2
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `may 448dp mo hai phia thi du 21 vi tri`() {
+        val (_, positions) = friendRing(448f, maxUpPx = 300f, maxDownPx = 300f)
+        assertEquals(21, positions.size)
+    }
+
+    @Test
+    fun `khong du cho thi chi tra vi tri cho cac lua chon dau, lua chon 0 luon co`() {
+        // 320dp, không còn chỗ phía dưới: không đủ cho 21 lựa chọn
+        val (_, cramped) = friendRing(320f, maxUpPx = 300f, maxDownPx = 0f)
+        assertTrue("Phải có ít nhất \"Tất cả bạn bè\"", cramped.isNotEmpty())
+        assertTrue("320dp không thể đủ 21 vị trí: ${cramped.size}", cramped.size < 21)
+        // Cung đầu cũng rộng hơn chỗ trống bên trái: vẫn giữ lựa chọn 0
+        val tiny = MapPickerRing.layout(
+            count = 21, firstRadiusPx = ringFirstPx, ringGapPx = ringGapPx, spacingPx = ringSpacingPx,
+            maxUpPx = 0f, maxDownPx = 0f, maxLeftPx = 10f
+        )
+        assertEquals(1, tiny.size)
+    }
+
+    @Test
+    fun `khong truyen maxLeftPx thi vong chon y nhu cu`() {
+        val spaces = listOf(0f to 0f, 300f to 0f, 0f to 300f, 120f to 80f, 1000f to 1000f)
+        for (count in listOf(1, 2, 3, 8, 21)) {
+            for ((up, down) in spaces) {
+                assertEquals(
+                    "count=$count up=$up down=$down",
+                    legacyRing(count, ringFirstPx, ringGapPx, ringSpacingPx, up, down),
+                    MapPickerRing.layout(count, ringFirstPx, ringGapPx, ringSpacingPx, up, down)
+                )
+            }
+        }
+    }
+
+    /** Bản sao thuật toán vòng chọn trước khi có maxLeftPx, để so kết quả. */
+    private fun legacyRing(
+        count: Int,
+        firstRadiusPx: Float,
+        ringGapPx: Float,
+        spacingPx: Float,
+        maxUpPx: Float,
+        maxDownPx: Float
+    ): List<Offset> {
+        fun tilt(spacePx: Float, radius: Double): Double {
+            val ratio = spacePx.coerceAtLeast(0f) / radius
+            return if (ratio >= 1.0) 80.0 else min(80.0, Math.toDegrees(asin(ratio)))
+        }
+        if (count <= 0) return emptyList()
+        val out = ArrayList<Offset>(count)
+        var radius = firstRadiusPx.toDouble()
+        while (out.size < count) {
+            val up = tilt(maxUpPx, radius)
+            val down = tilt(maxDownPx, radius)
+            val range = up + down
+            val minStep = Math.toDegrees(2 * asin(min(1.0, spacingPx / (2 * radius))))
+            val capacity = (range / minStep).toInt() + 1
+            val n = min(count - out.size, capacity)
+            val step = if (n > 1) min(max(minStep, 42.0), range / (n - 1)) else 0.0
+            val span = step * (n - 1)
+            val low = -up + span / 2
+            val center = 0.0.coerceIn(low, max(low, down - span / 2))
+            for (i in 0 until n) {
+                val phi = Math.toRadians(center - span / 2 + i * step)
+                out += Offset((-radius * cos(phi)).toFloat(), (radius * sin(phi)).toFloat())
+            }
+            radius += ringGapPx
+        }
+        return out
+    }
+
     // ---------- Album khu vực ----------
 
     private fun album(level: String, code: String, posts: PostRepository = mapPosts(), auth: FakeAuthRepository = FakeAuthRepository()) =
@@ -354,5 +474,76 @@ class MapLogicTest {
     @Test
     fun `SampleData co bai muc Viet Nam de test co y nghia`() {
         assertTrue(SampleData.posts.any { it.location.level == LocationLevel.COUNTRY })
+    }
+
+    // ---------- Sửa bản đồ 14/12 ----------
+
+    private fun provincePost(id: String, author: vn.nhom2.lokap.domain.model.User, audience: Audience, takenAtSec: Long = 1_000) =
+        SampleData.posts.first().copy(
+            id = id, author = author, audience = audience, sendState = PostSendState.SENT,
+            takenAt = java.time.Instant.ofEpochSecond(takenAtSec), publicVisibleAt = null,
+            location = SampleData.posts.first().location.copy(
+                level = LocationLevel.PROVINCE, provinceCode = "da-nang", provinceName = "Đà Nẵng",
+                wardCode = null, wardName = null, placeName = null, landmarkId = null, lat = 16.05, lng = 108.2
+            )
+        )
+
+    @Test
+    fun `loc Ban be tren ban do gom ca anh cua chinh minh`() = runTest(dispatcher) {
+        val auth = FakeAuthRepository()
+        val mine = provincePost("mine", auth.currentUser.value!!, Audience.FRIENDS)
+        val repo = object : PostRepository by FakePostRepository() {
+            override val friendFeed = flowOf(listOf(mine))
+            override val publicPosts = flowOf(emptyList<vn.nhom2.lokap.domain.model.Post>())
+        }
+        val vm = MapViewModel(FakeLocationRepository(), repo, FakeSocialRepository(), FakeLandmarkRepository(), auth)
+        advanceUntilIdle()
+        vm.onAction(MapAction.OnAudienceFilterChange(MapAudienceFilter.FRIENDS))
+        assertEquals(1, vm.uiState.value.visibleBubbles.sumOf { it.postCount })
+    }
+
+    @Test
+    fun `nhieu anh cung dia diem gom mot bong bong, bam mo anh moi nhat`() {
+        val stranger = vn.nhom2.lokap.domain.model.User(id = "stranger", username = "s", displayName = "S", avatarUrl = null)
+        fun atCafe(id: String, sec: Long) = provincePost(id, stranger, Audience.PUBLIC, sec).let {
+            it.copy(location = it.location.copy(level = LocationLevel.PLACE, placeName = "Cà phê Muối", lat = 16.07, lng = 108.22))
+        }
+        val bubbles = vn.nhom2.lokap.domain.model.mapBubblesFromPosts(
+            listOf(atCafe("old", 1_000), atCafe("new", 2_000), atCafe("mid", 1_500)), zoom = 14f, friendIds = emptySet()
+        )
+        assertEquals(1, bubbles.size)
+        assertEquals(MapBubbleType.PLACE, bubbles.single().type)
+        assertEquals(3, bubbles.single().postCount)
+        assertEquals("new", bubbles.single().code)
+    }
+
+    @Test
+    fun `album vung lay anh theo vung tu server, Xem them xin trang tiep khi het bai tren may`() = runTest(dispatcher) {
+        val stranger = vn.nhom2.lokap.domain.model.User(id = "stranger", username = "s", displayName = "S", avatarUrl = null)
+        val regionPosts = (1..12).map { provincePost("r$it", stranger, Audience.PUBLIC, it.toLong()) }
+        val limits = mutableListOf<Long>()
+        val repo = object : PostRepository by FakePostRepository() {
+            override val friendFeed = flowOf(emptyList<vn.nhom2.lokap.domain.model.Post>())
+            override val publicPosts = flowOf(emptyList<vn.nhom2.lokap.domain.model.Post>())
+            override fun observeRegionPosts(level: String, code: String) =
+                flowOf(if (code == "da-nang") regionPosts else emptyList())
+            override suspend fun refreshRegionPosts(level: String, code: String, limit: Long): Result<Boolean> {
+                limits += limit
+                return Result.success(true)
+            }
+        }
+        val vm = album("PROVINCE", "da-nang", repo)
+        advanceUntilIdle()
+        // Không có bài nào trong feed, album vẫn có đủ 12 ảnh của vùng
+        assertEquals(12, vm.uiState.value.totalPostCount)
+        assertEquals(9, vm.uiState.value.displayedPosts.size)
+        assertEquals(listOf(60L), limits)
+        vm.onAction(RegionAlbumAction.OnLoadMoreClick)
+        advanceUntilIdle()
+        assertEquals(12, vm.uiState.value.displayedPosts.size)
+        assertTrue(vm.uiState.value.canLoadMore) // server còn bài
+        vm.onAction(RegionAlbumAction.OnLoadMoreClick)
+        advanceUntilIdle()
+        assertEquals(listOf(60L, 120L), limits)
     }
 }

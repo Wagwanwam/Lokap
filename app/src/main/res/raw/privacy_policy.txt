@@ -1,6 +1,6 @@
 Chính sách quyền riêng tư
 
-Ứng dụng Lokap (gói vn.nhom2.lokap) · Hiệu lực từ 15/11/2026
+Ứng dụng Lokap (gói vn.nhom2.lokap) · Hiệu lực từ 14/12/2026
 
 Lokap là ứng dụng chia sẻ ảnh với bạn bè theo địa điểm, do Nhóm 2 phát triển. Trang này nói rõ Lokap thu thập dữ liệu gì, dùng vào việc gì, ai nhìn thấy và cách bạn xoá dữ liệu.
 
@@ -25,6 +25,9 @@ Lokap là ứng dụng chia sẻ ảnh với bạn bè theo địa điểm, do N
 • Tên người dùng, tên hiển thị, ảnh đại diện và giới thiệu hiện với người dùng khác để tìm và kết bạn.
 • Tin nhắn chỉ hai người trong cuộc trò chuyện đọc được, và chỉ nhắn được giữa bạn bè.
 • Ảnh lưu dưới đường dẫn công khai khó đoán: ai có đúng đường dẫn thì mở được ảnh.
+• Bài công khai lưu kèm danh sách mã tài khoản bạn bè được xem sớm. Người dùng khác đọc được danh sách này nên có thể biết ai là bạn của bạn lúc đăng.
+• Lượt đăng lại là công khai: ai đăng nhập Lokap cũng xem được bạn đã đăng lại những bài nào.
+• Khi bài hoặc địa danh của bạn bị ẩn vì đủ 3 báo cáo, bạn nhận một thông báo không kèm tên người báo cáo. Chỉ tài khoản đã tạo từ 7 ngày và có ít nhất 1 bạn mới báo cáo được.
 
 4. Bên thứ ba xử lý dữ liệu
 
@@ -41,11 +44,13 @@ Mọi dữ liệu truyền qua kết nối mã hoá (HTTPS). Quyền đọc/ghi 
 
 Dữ liệu được giữ đến khi bạn xoá. Bạn xoá tài khoản ngay trong app: Hồ sơ → Cài đặt → Xoá tài khoản vĩnh viễn.
 
-Khi xoá, Lokap xoá ngay: tài khoản đăng nhập, hồ sơ, tên người dùng, bài đăng của bạn kèm toạ độ chính xác, quan hệ bạn bè và danh sách chặn. Phiên bản hiện tại chưa xoá: ảnh trên Cloudinary, tin nhắn, bình luận và cảm xúc trên bài của người khác, thông báo, báo cáo vi phạm và địa danh bạn đã tạo. Dữ liệu tạm trên máy bị xoá khi bạn gỡ app.
+Không còn cài app thì xoá trên web: lokap-push.vercel.app/xoa-tai-khoan (đăng nhập lại rồi xác nhận).
+
+Khi xoá, Lokap xoá ngay: tài khoản đăng nhập, hồ sơ, tên người dùng, bài đăng của bạn kèm toạ độ chính xác và ảnh trên Cloudinary, bình luận, lượt đăng lại, tin nhắn bạn đã gửi, thông báo, cảm xúc, quan hệ bạn bè và danh sách chặn. Nếu lúc xoá máy chủ xoá không phản hồi, app vẫn xoá các mục trên, trừ ảnh trên Cloudinary và cảm xúc trên bài của người khác. Báo cáo vi phạm và địa danh bạn tạo được giữ lại để kiểm duyệt. Dữ liệu tạm trên máy bị xoá khi bạn gỡ app.
 
 6. Trẻ em
 
-Lokap dành cho người từ 13 tuổi trở lên. Nếu biết một tài khoản thuộc về trẻ dưới 13 tuổi, nhóm sẽ xoá tài khoản đó.
+Lokap dành cho người từ 13 tuổi trở lên; năm sinh là bắt buộc khi tạo hồ sơ. Nếu biết một tài khoản thuộc về trẻ dưới 13 tuổi, nhóm sẽ xoá tài khoản đó.
 
 7. Thay đổi chính sách
 

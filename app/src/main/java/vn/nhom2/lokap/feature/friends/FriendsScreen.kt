@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -41,6 +43,9 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import vn.nhom2.lokap.core.designsystem.adaptive.ListMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.Route
@@ -98,7 +103,7 @@ fun FriendsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(LokapTheme.colors.background)
-            .systemBarsPadding(),
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
         containerColor = LokapTheme.colors.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
@@ -110,10 +115,12 @@ fun FriendsScreen(
             )
         }
     ) { innerPadding ->
+        // Ô tìm, cảnh báo và danh sách cùng ≤ 640dp, căn giữa
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .centeredMaxWidth(ListMaxWidth)
         ) {
             if (uiState.isOffline) {
                 OfflineBanner(modifier = Modifier.fillMaxWidth())
@@ -342,12 +349,16 @@ private fun FriendsTopBar(
                 text = "Hội bạn thân",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = LokapTheme.colors.textPrimary
+                color = LokapTheme.colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = "$friendCount/$maxFriends bạn",
                 style = MaterialTheme.typography.labelSmall,
-                color = LokapTheme.colors.textSecondary
+                color = LokapTheme.colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -405,7 +416,9 @@ private fun FriendsSearchBar(
         placeholder = {
             Text(
                 text = "Tìm bạn bè theo @username...",
-                color = LokapTheme.colors.textTertiary
+                color = LokapTheme.colors.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         },
         leadingIcon = {
@@ -478,7 +491,10 @@ private fun SectionHeaderRow(
             text = title,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = LokapTheme.colors.textPrimary
+            color = LokapTheme.colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
         if (badgeCount > 0) {
             Spacer(modifier = Modifier.width(LokapTheme.spacing.xs))
@@ -495,98 +511,135 @@ private fun SearchResultUserRow(
     onAction: (FriendsAction) -> Unit
 ) {
     val user = item.user
-    Row(
+    // Máy hẹp (< 360dp): cặp ✕ ✓ xuống dòng dưới tên
+    val stackDecision = item.status == FriendStatus.REQUEST_RECEIVED && LokapTheme.windowClass.isNarrow
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(LokapTheme.shapes.card)
             .background(LokapTheme.colors.surface)
             .border(1.dp, LokapTheme.colors.outline, LokapTheme.shapes.card)
-            .padding(LokapTheme.spacing.sm),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(LokapTheme.spacing.sm)
     ) {
-        AvatarRing(
-            avatarUrl = user.avatarUrl,
-            displayName = user.displayName,
-            size = 44.dp,
-            onClick = { onAction(FriendsAction.OpenProfile(user.id)) }
-        )
-
-        Spacer(modifier = Modifier.width(LokapTheme.spacing.sm))
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .combinedClickable(
-                    onClick = { onAction(FriendsAction.OpenProfile(user.id)) }
-                )
-        ) {
-            Text(
-                text = user.displayName,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = LokapTheme.colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AvatarRing(
+                avatarUrl = user.avatarUrl,
+                displayName = user.displayName,
+                size = 44.dp,
+                onClick = { onAction(FriendsAction.OpenProfile(user.id)) }
             )
-            Text(
-                text = "@${user.username}",
-                style = MaterialTheme.typography.bodySmall,
-                color = LokapTheme.colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
 
-        Spacer(modifier = Modifier.width(LokapTheme.spacing.xs))
+            Spacer(modifier = Modifier.width(LokapTheme.spacing.sm))
 
-        when (item.status) {
-            FriendStatus.NONE -> {
-                PinkButton(
-                    text = "Kết bạn",
-                    leadingIcon = Icons.Default.Add,
-                    enabled = !isFriendLimitReached && !isWorking,
-                    onClick = { onAction(FriendsAction.SendRequest(user.id)) }
-                )
-            }
-
-            FriendStatus.REQUEST_SENT -> {
-                GhostButton(
-                    text = "Huỷ",
-                    enabled = !isWorking,
-                    onClick = { onAction(FriendsAction.CancelSentRequest(user.id)) }
-                )
-            }
-
-            FriendStatus.REQUEST_RECEIVED -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(LokapTheme.spacing.xs)) {
-                    PinkButton(
-                        text = "Chấp nhận",
-                        enabled = !isFriendLimitReached && !isWorking,
-                        onClick = { onAction(FriendsAction.AcceptRequest(user.id)) }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .combinedClickable(
+                        onClick = { onAction(FriendsAction.OpenProfile(user.id)) }
                     )
-                    GhostButton(
-                        text = "Từ chối",
+            ) {
+                Text(
+                    text = user.displayName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LokapTheme.colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "@${user.username}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LokapTheme.colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!stackDecision) {
+                Spacer(modifier = Modifier.width(LokapTheme.spacing.xs))
+
+                // Chỉ nút tròn 48dp để tên đủ chỗ; mô tả đọc màn hình nói rõ hành động
+                when (item.status) {
+                    FriendStatus.NONE -> LokapCircleIconButton(
+                        icon = Icons.Default.PersonAdd,
+                        contentDescription = "Kết bạn",
+                        enabled = !isFriendLimitReached && !isWorking,
+                        containerColor = LokapTheme.colors.primary,
+                        contentColor = LokapTheme.colors.onPrimary,
+                        onClick = { onAction(FriendsAction.SendRequest(user.id)) }
+                    )
+
+                    FriendStatus.REQUEST_SENT -> LokapCircleIconButton(
+                        icon = Icons.Default.Schedule,
+                        contentDescription = "Huỷ lời mời",
                         enabled = !isWorking,
-                        onClick = { onAction(FriendsAction.DeclineRequest(user.id)) }
+                        onClick = { onAction(FriendsAction.CancelSentRequest(user.id)) }
+                    )
+
+                    FriendStatus.REQUEST_RECEIVED -> RequestDecisionButtons(
+                        acceptEnabled = !isFriendLimitReached && !isWorking,
+                        declineEnabled = !isWorking,
+                        onAccept = { onAction(FriendsAction.AcceptRequest(user.id)) },
+                        onDecline = { onAction(FriendsAction.DeclineRequest(user.id)) }
+                    )
+
+                    FriendStatus.FRIENDS -> LokapCircleIconButton(
+                        icon = Icons.Default.HowToReg,
+                        contentDescription = "Bạn bè",
+                        onClick = { onAction(FriendsAction.OpenProfile(user.id)) }
+                    )
+
+                    FriendStatus.BLOCKED -> LokapCircleIconButton(
+                        icon = Icons.Default.Block,
+                        contentDescription = "Bỏ chặn",
+                        enabled = !isWorking,
+                        onClick = { onAction(FriendsAction.UnblockUser(user.id)) }
                     )
                 }
             }
-
-            FriendStatus.FRIENDS -> {
-                GhostButton(
-                    text = "Bạn bè",
-                    onClick = { onAction(FriendsAction.OpenProfile(user.id)) }
-                )
-            }
-
-            FriendStatus.BLOCKED -> {
-                GhostButton(
-                    text = "Bỏ chặn",
-                    enabled = !isWorking,
-                    onClick = { onAction(FriendsAction.UnblockUser(user.id)) }
-                )
-            }
         }
+
+        if (stackDecision) {
+            Spacer(modifier = Modifier.height(LokapTheme.spacing.sm))
+            RequestDecisionButtons(
+                acceptEnabled = !isFriendLimitReached && !isWorking,
+                declineEnabled = !isWorking,
+                onAccept = { onAction(FriendsAction.AcceptRequest(user.id)) },
+                onDecline = { onAction(FriendsAction.DeclineRequest(user.id)) },
+                modifier = Modifier.align(Alignment.End)
+            )
+        }
+    }
+}
+
+/** Cặp nút tròn 48dp: ✕ Từ chối · ✓ Chấp nhận lời mời kết bạn. */
+@Composable
+private fun RequestDecisionButtons(
+    acceptEnabled: Boolean,
+    declineEnabled: Boolean,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(LokapTheme.spacing.sm),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LokapCircleIconButton(
+            icon = Icons.Default.Close,
+            contentDescription = "Từ chối",
+            enabled = declineEnabled,
+            onClick = onDecline
+        )
+        LokapCircleIconButton(
+            icon = Icons.Default.Check,
+            contentDescription = "Chấp nhận",
+            enabled = acceptEnabled,
+            containerColor = LokapTheme.colors.primary,
+            contentColor = LokapTheme.colors.onPrimary,
+            onClick = onAccept
+        )
     }
 }
 
@@ -599,6 +652,8 @@ private fun IncomingRequestRow(
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
+    // Máy hẹp (< 360dp): cặp ✕ ✓ xuống dòng dưới tên
+    val stackDecision = LokapTheme.windowClass.isNarrow
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -627,35 +682,38 @@ private fun IncomingRequestRow(
                     text = user.displayName,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Bold,
-                    color = LokapTheme.colors.textPrimary
+                    color = LokapTheme.colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "@${user.username} muốn kết bạn",
                     style = MaterialTheme.typography.bodySmall,
-                    color = LokapTheme.colors.textSecondary
+                    color = LokapTheme.colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!stackDecision) {
+                Spacer(modifier = Modifier.width(LokapTheme.spacing.xs))
+                RequestDecisionButtons(
+                    acceptEnabled = !isFriendLimitReached && !isWorking,
+                    declineEnabled = !isWorking,
+                    onAccept = onAccept,
+                    onDecline = onDecline
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(LokapTheme.spacing.sm))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(LokapTheme.spacing.sm)
-        ) {
-            PinkButton(
-                text = "Chấp nhận",
-                leadingIcon = Icons.Default.Check,
-                enabled = !isFriendLimitReached && !isWorking,
-                onClick = onAccept,
-                modifier = Modifier.weight(1f)
-            )
-            GhostButton(
-                text = "Từ chối",
-                leadingIcon = Icons.Default.Close,
-                enabled = !isWorking,
-                onClick = onDecline,
-                modifier = Modifier.weight(1f)
+        if (stackDecision) {
+            Spacer(modifier = Modifier.height(LokapTheme.spacing.sm))
+            RequestDecisionButtons(
+                acceptEnabled = !isFriendLimitReached && !isWorking,
+                declineEnabled = !isWorking,
+                onAccept = onAccept,
+                onDecline = onDecline,
+                modifier = Modifier.align(Alignment.End)
             )
         }
     }
@@ -695,17 +753,24 @@ private fun SentRequestRow(
                 text = user.displayName,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = LokapTheme.colors.textPrimary
+                color = LokapTheme.colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = "@${user.username} · Đang chờ phản hồi",
                 style = MaterialTheme.typography.bodySmall,
-                color = LokapTheme.colors.textSecondary
+                color = LokapTheme.colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
-        GhostButton(
-            text = "Huỷ",
+        Spacer(modifier = Modifier.width(LokapTheme.spacing.xs))
+
+        LokapCircleIconButton(
+            icon = Icons.Default.Schedule,
+            contentDescription = "Huỷ lời mời",
             enabled = !isWorking,
             onClick = onCancel
         )
@@ -818,9 +883,9 @@ private fun FriendConfirmationDialog(
         "Huỷ kết bạn với ${pending.user.displayName}?"
     }
     val description = if (isBlock) {
-        "Người này sẽ không thể gửi ảnh Locket, nhắn tin hay tìm thấy hồ sơ của bạn nữa. Bạn có thể bỏ chặn bất cứ lúc nào trong phần Cài đặt."
+        "Hai bạn sẽ bị hủy kết bạn, không thể nhắn tin và không thấy bài của nhau trên bảng tin Bạn bè hoặc Khám phá. Bỏ chặn sẽ không tự kết bạn lại."
     } else {
-        "Hai bạn sẽ không còn nhận được ảnh mới của nhau trên màn hình chính nữa."
+        "Hai bạn sẽ không thể nhắn tin và không còn thấy ảnh của nhau trong bảng tin Bạn bè. Bài đã công khai vẫn có thể xuất hiện ở Khám phá."
     }
     val confirmLabel = if (isBlock) "Chặn ngay" else "Huỷ kết bạn"
 
@@ -924,6 +989,64 @@ private fun FriendsErrorPreview() {
             uiState = FriendsUiState(
                 isLoading = false,
                 errorMessage = "Mất kết nối tới máy chủ Lokap."
+            ),
+            onAction = {}
+        )
+    }
+}
+
+private val previewFriendUsers = listOf(
+    User(id = "u1", username = "nguyen_van_an_khang", displayName = "Nguyễn Văn An Khang Thịnh", avatarUrl = null),
+    User(id = "u2", username = "minhkhoi", displayName = "Minh Khôi", avatarUrl = null),
+    User(id = "u3", username = "thuha", displayName = "Thu Hà", avatarUrl = null)
+)
+
+@LokapAdaptivePreviews
+@Preview(
+    name = "Friends - 320dp chữ 2.0",
+    widthDp = 320,
+    heightDp = 568,
+    fontScale = 2f,
+    showBackground = true,
+    backgroundColor = 0xFF121214
+)
+@Composable
+private fun FriendsRequestsAdaptivePreview() {
+    LokapTheme {
+        FriendsScreen(
+            uiState = FriendsUiState(
+                isLoading = false,
+                incomingRequests = listOf(previewFriendUsers[0]),
+                sentRequests = listOf(previewFriendUsers[1]),
+                friends = listOf(previewFriendUsers[2]),
+                friendCount = 1
+            ),
+            onAction = {}
+        )
+    }
+}
+
+@Preview(
+    name = "Friends - Kết quả tìm, 320dp chữ 2.0",
+    widthDp = 320,
+    heightDp = 568,
+    fontScale = 2f,
+    showBackground = true,
+    backgroundColor = 0xFF121214
+)
+@Composable
+private fun FriendsSearchResultsNarrowPreview() {
+    LokapTheme {
+        FriendsScreen(
+            uiState = FriendsUiState(
+                isLoading = false,
+                searchQuery = "an",
+                debouncedQuery = "an",
+                searchResults = listOf(
+                    FriendUserItemUi(previewFriendUsers[0], FriendStatus.REQUEST_RECEIVED),
+                    FriendUserItemUi(previewFriendUsers[1], FriendStatus.NONE),
+                    FriendUserItemUi(previewFriendUsers[2], FriendStatus.FRIENDS)
+                )
             ),
             onAction = {}
         )

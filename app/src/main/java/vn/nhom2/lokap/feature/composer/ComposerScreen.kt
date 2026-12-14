@@ -1,6 +1,23 @@
 package vn.nhom2.lokap.feature.composer
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.rounded.LocationOff
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.scaleIn
@@ -47,6 +64,7 @@ import androidx.compose.material.icons.rounded.CropPortrait
 import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Schedule
@@ -60,6 +78,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,6 +92,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.input.ImeAction
@@ -95,13 +115,44 @@ import coil3.compose.AsyncImage
 import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import vn.nhom2.lokap.core.designsystem.adaptive.FormMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.core.navigation.popBackStackSafely
 import vn.nhom2.lokap.domain.model.Audience
+import vn.nhom2.lokap.domain.model.LocationLevel
 import vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH
+
+/**
+ * Phần ngoài ảnh của màn Soạn bài, đo theo mã: top bar 52 + đệm 16, khoảng 12 + chấm 12,
+ * hàng nút 96, chọn người xem ~97, đệm đáy 16 = ~301dp; cộng ~19dp cho 3 khoảng giãn.
+ */
+internal val ComposerChromeHeight = 320.dp
+
+/** Cạnh ảnh vuông (dp): vừa bề ngang trừ lề 16 hai bên và chiều cao còn lại sau phần ngoài ảnh, kẹp 160–480. */
+internal fun composerPhotoSide(widthDp: Float, heightDp: Float): Float =
+    minOf(widthDp - 32f, heightDp - ComposerChromeHeight.value).coerceIn(160f, 480f)
+
+/** Nút Gửi tròn, cùng cỡ nút chụp. */
+private val SendButtonSize = 96.dp
+
 fun NavGraphBuilder.composerScreen(navController: NavController) {
+    composable<Route.DirectComposer> { entry ->
+        val route = entry.toRoute<Route.DirectComposer>()
+        ComposerRoute(
+            imagePath = route.imagePath,
+            directRecipient = DirectRecipient(route.recipientId, route.recipientName),
+            onNavigateBack = { navController.popBackStackSafely() },
+            onPostSent = {
+                // Quay về Chat hoặc Hộp thư hai cột, bỏ qua cả màn chụp riêng.
+                if (!navController.popBackStack<Route.DirectCamera>(inclusive = true)) {
+                    navController.popBackStackSafely()
+                }
+            }
+        )
+    }
     composable<Route.Composer> { backStackEntry ->
         val route = backStackEntry.toRoute<Route.Composer>()
         val landmarkId = route.landmarkId
@@ -124,6 +175,7 @@ fun ComposerRoute(
     imagePath: String,
     onNavigateBack: () -> Unit,
     landmarkId: String? = null,
+    directRecipient: DirectRecipient? = null,
     onPostSent: () -> Unit = onNavigateBack,
     modifier: Modifier = Modifier,
     viewModel: ComposerViewModel = hiltViewModel()
@@ -131,14 +183,48 @@ fun ComposerRoute(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
-    LaunchedEffect(imagePath) {
-        viewModel.initImagePath(imagePath)
+    // Quyền vị trí bị từ chối lúc trước: chạm nhãn vị trí để xin lại. Bị từ chối hẳn ("Không hỏi lại")
+    // thì hệ thống không hiện hộp thoại nữa → gợi ý mở Cài đặt ứng dụng.
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results.values.any { it }) {
+            viewModel.onAction(ComposerAction.OnRetryLocation)
+        } else {
+            val activity = context.findActivity()
+            val blocked = activity != null && LocationPermissions.none {
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, it)
+            }
+            if (blocked) {
+                scope.launch {
+                    val result = snackbarHostState.showSnackbar(
+                        message = "Cần quyền vị trí",
+                        actionLabel = "Cài đặt",
+                        withDismissAction = true,
+                        duration = SnackbarDuration.Long
+                    )
+                    if (result == SnackbarResult.ActionPerformed) context.openAppSettings()
+                }
+            }
+        }
     }
+    val onLocationClick: (() -> Unit)? = if (state.canRetryLocation) {
+        {
+            if (context.hasLocationPermission()) viewModel.onAction(ComposerAction.OnRetryLocation)
+            else locationPermissionLauncher.launch(LocationPermissions)
+        }
+    } else null
 
-    LaunchedEffect(landmarkId) {
+    LaunchedEffect(imagePath, directRecipient, landmarkId) {
+        directRecipient?.let(viewModel::initDirectRecipient)
+        viewModel.initImagePath(imagePath)
         viewModel.initLandmark(landmarkId)
     }
+
+    // Không hiển thị chế độ Bạn bè trong lúc khởi tạo hoặc khôi phục ảnh gửi riêng.
+    if (state.directRecipient != directRecipient) return
 
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
@@ -153,7 +239,8 @@ fun ComposerRoute(
     Box(modifier = modifier.fillMaxSize()) {
         ComposerScreen(
             state = state,
-            onAction = viewModel::onAction
+            onAction = viewModel::onAction,
+            onLocationClick = onLocationClick
         )
         // Lỗi gửi bài hiện ở đáy màn; nút Gửi đã mở lại để thử lần nữa
         SnackbarHost(
@@ -175,7 +262,9 @@ fun ComposerRoute(
 fun ComposerScreen(
     state: ComposerUiState,
     onAction: (ComposerAction) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Khác null khi chưa có vị trí vì quyền/GPS: nhãn vị trí thành nút xin quyền lại. */
+    onLocationClick: (() -> Unit)? = null
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
@@ -218,137 +307,166 @@ fun ComposerScreen(
         label = "caption_bottom"
     )
 
-    // Cao tối thiểu = màn hình; bàn phím mở (imePadding) thì nội dung cuộn, ô chú thích tự cuộn vào tầm nhìn.
+    // Lớp ngoài đo cỡ màn TRƯỚC bàn phím: gõ chú thích thì cạnh ảnh không co.
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding()
-            .imePadding()
+            // Thanh hệ thống + tai thỏ (máy xoay ngang). KHÔNG dùng safeDrawing vì gồm cả bàn phím:
+            // lớp ngoài phải đo cỡ màn trước bàn phím, bàn phím do imePadding bên trong lo.
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
     ) {
-        val screenHeight = maxHeight
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .heightIn(min = screenHeight)
-                .padding(bottom = spacing.lg),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            ComposerTopBar(
-                locationLabel = state.locationLabel,
-                isLandmark = state.isLandmarkMode,
+        val fullWidth = maxWidth
+        val fullHeight = maxHeight
+        val photoSide = composerPhotoSide(fullWidth.value, fullHeight.value).dp
+        // Cao tối thiểu = màn hình; bàn phím mở (imePadding) thì nội dung cuộn, ô chú thích tự cuộn vào tầm nhìn.
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().imePadding()) {
+            val screenHeight = maxHeight
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = spacing.lg, vertical = spacing.sm)
-            )
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacing.lg)
-                    .aspectRatio(1f)
-                    .clip(LokapTheme.shapes.cameraFrame)
-                    .background(colors.surface)
-                    .border(1.5.dp, colors.outline, LokapTheme.shapes.cameraFrame)
+                    .verticalScroll(rememberScrollState())
+                    .heightIn(min = screenHeight)
+                    .padding(bottom = spacing.lg),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize()
-                ) { page ->
-                    FramedPhoto(
-                        stamp = stamps[page],
-                        imageModel = imageModel,
-                        showImage = !isPreview && state.imagePath.isNotBlank(),
-                        provinceName = state.currentProvinceName,
+                ComposerTopBar(
+                    locationLabel = state.locationLabel,
+                    isLandmark = state.isLandmarkMode,
+                    screenWidth = fullWidth,
+                    onLocationClick = onLocationClick,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = spacing.lg, vertical = spacing.sm)
+                )
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Cạnh ảnh theo cả bề ngang lẫn chiều cao: máy thấp vẫn thấy đủ ảnh, nút Gửi và người xem
+                Box(
+                    modifier = Modifier
+                        .size(photoSide)
+                        .clip(LokapTheme.shapes.cameraFrame)
+                        .background(colors.surface)
+                        .border(1.5.dp, colors.outline, LokapTheme.shapes.cameraFrame)
+                ) {
+                    HorizontalPager(
+                        state = pagerState,
                         modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        FramedPhoto(
+                            stamp = stamps[page],
+                            imageModel = imageModel,
+                            showImage = !isPreview && state.imagePath.isNotBlank(),
+                            provinceName = state.currentProvinceName,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showStampName,
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(220)),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        val stamp = stamps[pagerState.currentPage]
+                        // Nền hồng chủ đạo như nhãn của vòng bộ lọc
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.primary)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(stamp.icon, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                            Text(stamp.labelVi, color = colors.onPrimary, fontSize = 15f.fixedSp(), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    // Chú thích cố định trên ảnh (không trượt theo trang), cùng kiểu với ảnh ở bảng tin
+                    PhotoCaptionField(
+                        value = state.caption,
+                        onValueChange = { onAction(ComposerAction.OnCaptionChange(it)) },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(start = spacing.md, end = spacing.md, bottom = captionBottom)
                     )
                 }
 
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showStampName,
-                    enter = fadeIn(tween(150)),
-                    exit = fadeOut(tween(220)),
-                    modifier = Modifier.align(Alignment.Center)
-                ) {
-                    val stamp = stamps[pagerState.currentPage]
-                    // Nền hồng chủ đạo như nhãn của vòng bộ lọc
+                Spacer(modifier = Modifier.height(spacing.md))
+                PageDots(count = stamps.size, current = pagerState.currentPage)
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                Box(modifier = Modifier.widthIn(max = FormMaxWidth).fillMaxWidth()) {
                     Row(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.primary)
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .fillMaxWidth()
+                            .padding(horizontal = spacing.lg),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        Icon(stamp.icon, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
-                        Text(stamp.labelVi, color = colors.onPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        ComposerSideButton(
+                            icon = Icons.Rounded.Close,
+                            description = "Huỷ",
+                            onClick = { onAction(ComposerAction.OnCancelClick) }
+                        )
+                        SendButton(
+                            enabled = state.canSend,
+                            loading = state.isSubmitting,
+                            description = state.directRecipient?.let { "Gửi riêng cho ${it.name}" } ?: "Đăng",
+                            onClick = { onAction(ComposerAction.OnSendClick) }
+                        )
+                        ComposerSideButton(
+                            icon = Icons.Rounded.AutoAwesome,
+                            description = "Chọn khung ảnh",
+                            onClick = { showStampPicker = true }
+                        )
+                    }
+
+                    if (showStampPicker) {
+                        StampPickerPopup(
+                            selected = stamps[pagerState.currentPage],
+                            screenWidth = fullWidth,
+                            onSelect = { stamp ->
+                                showStampPicker = false
+                                scope.launch { pagerState.animateScrollToPage(stamp.ordinal) }
+                            },
+                            onDismiss = { showStampPicker = false }
+                        )
                     }
                 }
 
-                // Chú thích cố định trên ảnh (không trượt theo trang), cùng kiểu với ảnh ở bảng tin
-                PhotoCaptionField(
-                    value = state.caption,
-                    onValueChange = { onAction(ComposerAction.OnCaptionChange(it)) },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(start = spacing.md, end = spacing.md, bottom = captionBottom)
-                )
-            }
+                Spacer(modifier = Modifier.weight(1f))
 
-            Spacer(modifier = Modifier.height(spacing.md))
-            PageDots(count = stamps.size, current = pagerState.currentPage)
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            Box(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = spacing.lg),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    ComposerSideButton(
-                        icon = Icons.Rounded.Close,
-                        description = "Huỷ",
-                        onClick = { onAction(ComposerAction.OnCancelClick) }
-                    )
-                    SendButton(
-                        enabled = state.canSend,
-                        loading = state.isSubmitting,
-                        onClick = { onAction(ComposerAction.OnSendClick) }
-                    )
-                    ComposerSideButton(
-                        icon = Icons.Rounded.AutoAwesome,
-                        description = "Chọn khung ảnh",
-                        onClick = { showStampPicker = true }
-                    )
-                }
-
-                if (showStampPicker) {
-                    StampPickerPopup(
-                        selected = stamps[pagerState.currentPage],
-                        onSelect = { stamp ->
-                            showStampPicker = false
-                            scope.launch { pagerState.animateScrollToPage(stamp.ordinal) }
-                        },
-                        onDismiss = { showStampPicker = false }
+                if (state.directRecipient != null) {
+                    Row(
+                        modifier = Modifier.widthIn(max = FormMaxWidth).padding(spacing.lg),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = colors.primary)
+                        Text(
+                            text = "Gửi riêng cho ${state.directRecipient.name}",
+                            color = colors.textPrimary,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                } else {
+                    AudiencePicker(
+                        audience = state.audience,
+                        lockedPublic = state.isLandmarkMode,
+                        onSelectAudience = { onAction(ComposerAction.OnSelectAudience(it)) },
+                        modifier = Modifier.widthIn(max = FormMaxWidth).fillMaxWidth()
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            AudiencePicker(
-                audience = state.audience,
-                lockedPublic = state.isLandmarkMode,
-                onSelectAudience = { onAction(ComposerAction.OnSelectAudience(it)) },
-                modifier = Modifier.fillMaxWidth()
-            )
         }
+    }
+
+    if (state.isPlaceSheetOpen && !state.isLandmarkMode) {
+        PlacePickerDialog(state, onAction)
     }
 
     if (state.showDiscardDialog) {
@@ -378,47 +496,134 @@ fun ComposerScreen(
     }
 }
 
-/** Tiêu đề giữa + vị trí sẽ gắn vào bài ở góc phải (chỗ nút tải ảnh của màn mẫu). */
+/** Mức mặc định Địa điểm cần người gửi xác nhận điểm cụ thể, kể cả khi không tìm được gợi ý. */
+@Composable
+private fun PlacePickerDialog(state: ComposerUiState, onAction: (ComposerAction) -> Unit) {
+    val showProvince = { onAction(ComposerAction.OnSelectLocationLevel(LocationLevel.PROVINCE)) }
+    AlertDialog(
+        onDismissRequest = showProvince,
+        title = { Text("Chọn địa điểm") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = state.placeSearchQuery,
+                    onValueChange = { onAction(ComposerAction.OnPlaceSearchQueryChange(it)) },
+                    label = { Text("Tìm địa điểm") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                    state.filteredPlaces.forEach { place ->
+                        Column(
+                            Modifier.fillMaxWidth().clickable { onAction(ComposerAction.OnSelectPlace(place)) }
+                                .padding(vertical = 10.dp)
+                        ) {
+                            Text(place.name, style = MaterialTheme.typography.titleSmall)
+                            Text(place.address, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = showProvince) { Text("Chỉ hiện tỉnh, thành phố") } },
+        dismissButton = {
+            TextButton(onClick = { onAction(ComposerAction.OnSelectLocationLevel(LocationLevel.COUNTRY)) }) {
+                Text("Toàn quốc")
+            }
+        }
+    )
+}
+
+/**
+ * Tiêu đề giữa + vị trí sẽ gắn vào bài ở góc phải (chỗ nút tải ảnh của màn mẫu).
+ * Thiếu chỗ (máy hẹp, chữ lớn): tiêu đề dịch sang trái chip; vẫn thiếu thì chip xuống dòng dưới.
+ */
 @Composable
 private fun ComposerTopBar(
     locationLabel: String,
     isLandmark: Boolean,
-    modifier: Modifier = Modifier
+    screenWidth: Dp,
+    modifier: Modifier = Modifier,
+    onLocationClick: (() -> Unit)? = null
 ) {
     val colors = LokapTheme.colors
-    Box(modifier = modifier.height(52.dp)) {
-        Text(
-            text = "Gửi đến…",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = colors.textPrimary,
-            modifier = Modifier.align(Alignment.Center)
-        )
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .widthIn(max = if (isLandmark) 136.dp else 112.dp)
-                .clip(CircleShape)
-                .background(colors.surfaceHigh)
-                .border(1.dp, if (isLandmark) colors.accentYellow else colors.outline, CircleShape)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .semantics(mergeDescendants = true) {},
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = if (isLandmark) Icons.Rounded.Star else Icons.Rounded.LocationOn,
-                contentDescription = if (isLandmark) "Địa danh" else "Vị trí",
-                tint = if (isLandmark) colors.accentYellowStrong else colors.primary,
-                modifier = Modifier.size(18.dp)
-            )
+    // Chip không quá 35% bề ngang màn để chừa chỗ cho tiêu đề
+    val chipMaxWidth = (screenWidth * 0.35f).coerceAtMost(if (isLandmark) 136.dp else 112.dp)
+    Layout(
+        content = {
             Text(
-                text = locationLabel,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                text = "Gửi đến…",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
                 color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                textAlign = TextAlign.Center
             )
+            Row(
+                modifier = Modifier
+                    // Chạm để xin lại quyền vị trí: vùng chạm tối thiểu 48dp
+                    .then(if (onLocationClick != null) Modifier.minimumInteractiveComponentSize() else Modifier)
+                    .widthIn(max = chipMaxWidth)
+                    .clip(CircleShape)
+                    .background(colors.surfaceHigh)
+                    .border(1.dp, if (isLandmark) colors.accentYellow else colors.outline, CircleShape)
+                    .then(
+                        if (onLocationClick != null) {
+                            Modifier.clickable(onClickLabel = "Bật vị trí", role = Role.Button, onClick = onLocationClick)
+                        } else Modifier
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = when {
+                        isLandmark -> Icons.Rounded.Star
+                        onLocationClick != null -> Icons.Rounded.LocationOff
+                        else -> Icons.Rounded.LocationOn
+                    },
+                    contentDescription = when {
+                        isLandmark -> "Địa danh"
+                        onLocationClick != null -> "Chưa có vị trí, chạm để bật"
+                        else -> "Vị trí"
+                    },
+                    tint = if (isLandmark) colors.accentYellowStrong else colors.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = locationLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        modifier = modifier.heightIn(min = 52.dp)
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val title = measurables[0].measure(loose)
+        val chip = measurables[1].measure(loose)
+        val gap = 8.dp.roundToPx()
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else title.width + gap + chip.width
+        val chipX = width - chip.width
+        val centeredX = (width - title.width) / 2
+        if (title.width + gap + chip.width <= width) {
+            // Cùng hàng: tiêu đề giữa màn; đụng chip thì căn giữa phần bên trái chip
+            val titleX = if (centeredX + title.width + gap <= chipX) centeredX else (chipX - gap - title.width) / 2
+            val height = constraints.constrainHeight(maxOf(title.height, chip.height))
+            layout(width, height) {
+                title.placeRelative(titleX, (height - title.height) / 2)
+                chip.placeRelative(chipX, (height - chip.height) / 2)
+            }
+        } else {
+            // Hai hàng: tiêu đề trên, chip dưới, cùng căn giữa
+            val rowGap = 4.dp.roundToPx()
+            val height = constraints.constrainHeight(title.height + rowGap + chip.height)
+            layout(width, height) {
+                title.placeRelative(centeredX, 0)
+                chip.placeRelative((width - chip.width) / 2, title.height + rowGap)
+            }
         }
     }
 }
@@ -452,13 +657,16 @@ private fun PageDots(count: Int, current: Int) {
 @Composable
 private fun StampPickerPopup(
     selected: PhotoWatermarkStamp,
+    screenWidth: Dp,
     onSelect: (PhotoWatermarkStamp) -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = LokapTheme.colors
     val density = LocalDensity.current
-    // Đáy popup cách mép trên hàng nút (cao 96dp) 12dp
-    val offsetY = with(density) { -(96.dp + 12.dp).roundToPx() }
+    // Đáy popup cách mép trên hàng nút (cao bằng nút Gửi) 12dp
+    val offsetY = with(density) { -(SendButtonSize + 12.dp).roundToPx() }
+    // 3 ô + đệm 2×12 + khe 2×4 = bề ngang màn − 16dp: popup không chạm mép máy hẹp
+    val cellWidth = ((screenWidth - 48.dp) / 3).coerceAtMost(92.dp)
     val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
 
     Popup(
@@ -490,6 +698,7 @@ private fun StampPickerPopup(
                             StampPickerCell(
                                 stamp = stamp,
                                 selected = stamp == selected,
+                                cellWidth = cellWidth,
                                 onClick = { onSelect(stamp) }
                             )
                         }
@@ -504,12 +713,13 @@ private fun StampPickerPopup(
 private fun StampPickerCell(
     stamp: PhotoWatermarkStamp,
     selected: Boolean,
+    cellWidth: Dp,
     onClick: () -> Unit
 ) {
     val colors = LokapTheme.colors
     Column(
         modifier = Modifier
-            .width(92.dp)
+            .width(cellWidth)
             .clip(LokapTheme.shapes.card)
             .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
             .padding(vertical = 8.dp),
@@ -544,7 +754,8 @@ private fun StampPickerCell(
             color = if (selected) colors.primary else colors.textSecondary,
             textAlign = TextAlign.Center,
             maxLines = 2,
-            minLines = 2
+            minLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -581,17 +792,18 @@ private fun ComposerSideButton(
 private fun SendButton(
     enabled: Boolean,
     loading: Boolean,
+    description: String,
     onClick: () -> Unit
 ) {
     val colors = LokapTheme.colors
     Box(
         modifier = Modifier
-            .size(96.dp)
+            .size(SendButtonSize)
             .alpha(if (enabled || loading) 1f else 0.45f)
             .clip(CircleShape)
             .border(4.8.dp, colors.textPrimary, CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = "Đăng" },
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -740,10 +952,13 @@ private fun FramedPhoto(
                     text = "Khoảnh khắc tại ${provinceName.ifBlank { "Việt Nam" }} · " +
                         LocalDate.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy")),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    fontSize = 11.5f.fixedSp(),
                     color = Color(0xFF64748B),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 14.dp)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
                 )
             }
 
@@ -765,7 +980,7 @@ private fun FramedPhoto(
                         Text(
                             text = "KODAK GOLD 400 · ▶ 24A",
                             color = Color(0xFFF59E0B),
-                            fontSize = 10.sp,
+                            fontSize = 10f.fixedSp(),
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
@@ -879,6 +1094,11 @@ val PhotoWatermarkStamp.icon: ImageVector
         PhotoWatermarkStamp.VIETNAM_PRIDE -> Icons.Rounded.Star
     }
 
+/** Cỡ chữ cố định theo dp cho lớp phủ trang trí trên ảnh: không phình theo cỡ chữ hệ thống. */
+@Composable
+@ReadOnlyComposable
+private fun Float.fixedSp(): TextUnit = with(LocalDensity.current) { this@fixedSp.dp.toSp() }
+
 @Composable
 private fun WatermarkStampOverlay(
     stamp: PhotoWatermarkStamp,
@@ -915,7 +1135,7 @@ private fun WatermarkStampOverlay(
                     Text(
                         text = "Lokap · $displayCity · $currentDate",
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 12f.fixedSp(),
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -929,7 +1149,7 @@ private fun WatermarkStampOverlay(
                 Text(
                     text = "'$digitalDate",
                     color = Color(0xFFFF9E0B),
-                    fontSize = 19.sp,
+                    fontSize = 19f.fixedSp(),
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodyMedium.copy(
@@ -969,26 +1189,27 @@ private fun WatermarkStampOverlay(
                             Text(
                                 text = "★ LOKAP ★",
                                 color = Color(0xFFE11D48),
-                                fontSize = 9.sp,
+                                fontSize = 9f.fixedSp(),
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "ĐÃ KHÁM PHÁ",
                                 color = Color(0xFFE11D48),
-                                fontSize = 10.sp,
+                                fontSize = 10f.fixedSp(),
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
                                 text = displayCity.uppercase(),
                                 color = Color(0xFFE11D48),
-                                fontSize = 8.5.sp,
+                                fontSize = 8.5f.fixedSp(),
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = currentDate,
                                 color = Color(0xFFE11D48),
-                                fontSize = 8.5.sp,
+                                fontSize = 8.5f.fixedSp(),
                                 fontFamily = FontFamily.Monospace
                             )
                         }
@@ -1012,14 +1233,14 @@ private fun WatermarkStampOverlay(
                     Text(
                         text = "● REC",
                         color = Color(0xFFEF4444),
-                        fontSize = 13.sp,
+                        fontSize = 13f.fixedSp(),
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
                         text = "SP  [▮▮▮▯]",
                         color = Color.White,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.5f.fixedSp(),
                         fontFamily = FontFamily.Monospace
                     )
                 }
@@ -1030,13 +1251,13 @@ private fun WatermarkStampOverlay(
                     Text(
                         text = java.time.LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")),
                         color = Color.White,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.5f.fixedSp(),
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
                         text = currentDate,
                         color = Color.White,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.5f.fixedSp(),
                         fontFamily = FontFamily.Monospace
                     )
                 }
@@ -1059,13 +1280,13 @@ private fun WatermarkStampOverlay(
                     Text(
                         text = "LOKAP MOMENT",
                         color = Color(0xFF0F172A),
-                        fontSize = 10.sp,
+                        fontSize = 10f.fixedSp(),
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
                         text = "$displayCity · $currentDate",
                         color = Color(0xFF64748B),
-                        fontSize = 9.sp,
+                        fontSize = 9f.fixedSp(),
                         fontFamily = FontFamily.Monospace
                     )
                     Box(
@@ -1077,9 +1298,9 @@ private fun WatermarkStampOverlay(
                     Text(
                         text = "||||| ||| |||| || |||||",
                         color = Color(0xFF334155),
-                        fontSize = 10.sp,
+                        fontSize = 10f.fixedSp(),
                         fontFamily = FontFamily.Monospace,
-                        letterSpacing = 1.sp
+                        letterSpacing = 1f.fixedSp()
                     )
                 }
             }
@@ -1106,7 +1327,7 @@ private fun WatermarkStampOverlay(
                     Text(
                         text = "Tự hào Việt Nam · $displayCity",
                         color = Color(0xFFFEF3C7),
-                        fontSize = 12.sp,
+                        fontSize = 12f.fixedSp(),
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -1116,4 +1337,41 @@ private fun WatermarkStampOverlay(
         PhotoWatermarkStamp.ART_POLAROID,
         PhotoWatermarkStamp.KODAK_FILM_35MM -> Unit
     }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun ComposerAdaptivePreview() {
+    LokapTheme {
+        ComposerScreen(
+            state = ComposerUiState(
+                caption = "Hoàng hôn",
+                currentProvinceName = "Thành phố Hồ Chí Minh",
+                selectedStamp = PhotoWatermarkStamp.TRAVEL_PASSPORT
+            ),
+            onAction = {}
+        )
+    }
+}
+
+/** Quyền vị trí xin cùng lúc: máy cho "Vị trí gần đúng" thì vẫn đủ biết tỉnh/phường. */
+private val LocationPermissions = arrayOf(
+    Manifest.permission.ACCESS_FINE_LOCATION,
+    Manifest.permission.ACCESS_COARSE_LOCATION
+)
+
+private fun Context.hasLocationPermission(): Boolean = LocationPermissions.any {
+    ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun Context.openAppSettings() {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { startActivity(intent) }
 }

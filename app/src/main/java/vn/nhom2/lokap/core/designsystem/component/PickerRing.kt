@@ -58,7 +58,8 @@ fun PickerRingItem(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (filled) colors.onPrimary else colors.primary,
-                modifier = Modifier.size(size * 0.48f)
+                // Icon ≥ 24dp: ở 54dp không đổi, ở 48dp lên 24dp
+                modifier = Modifier.size(maxOf(24.dp, size * 0.48f))
             )
         }
         content()

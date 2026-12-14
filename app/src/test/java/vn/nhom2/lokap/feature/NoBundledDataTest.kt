@@ -52,7 +52,7 @@ class NoBundledDataTest {
     @Test fun `empty repositories do not populate map or albums`() {
         val repo = repository(MutableStateFlow(emptyList()))
         val social = FakeSocialRepository()
-        val map = MapViewModel(FakeLocationRepository(), repo, social, FakeLandmarkRepository())
+        val map = MapViewModel(FakeLocationRepository(), repo, social, FakeLandmarkRepository(), FakeAuthRepository())
         val album = RegionAlbumViewModel(SavedStateHandle(mapOf("level" to "PROVINCE", "code" to "da-nang")), repo, social, FakeAuthRepository())
         val landmark = landmarkVm("lm_cau_rong", repo)
         assertTrue(map.uiState.value.visibleBubbles.isEmpty())
@@ -68,7 +68,7 @@ class NoBundledDataTest {
         val post = SampleData.posts.first { it.location.level == LocationLevel.PLACE && it.sendState == PostSendState.SENT }
             .copy(audience = Audience.PUBLIC, publicVisibleAt = null)
         val cache = MutableStateFlow(listOf(post))
-        val map = MapViewModel(FakeLocationRepository(), repository(cache), FakeSocialRepository(), FakeLandmarkRepository())
+        val map = MapViewModel(FakeLocationRepository(), repository(cache), FakeSocialRepository(), FakeLandmarkRepository(), FakeAuthRepository())
         assertTrue(map.uiState.value.visibleBubbles.isNotEmpty())
         cache.value = emptyList()
         assertTrue(map.uiState.value.visibleBubbles.isEmpty())
@@ -92,7 +92,7 @@ class NoBundledDataTest {
         )
         val graphState = MutableStateFlow(SocialGraph())
         val social = object : SocialRepository by FakeSocialRepository() { override val graph = graphState }
-        val map = MapViewModel(FakeLocationRepository(), repository(MutableStateFlow(listOf(post))), social, FakeLandmarkRepository())
+        val map = MapViewModel(FakeLocationRepository(), repository(MutableStateFlow(listOf(post))), social, FakeLandmarkRepository(), FakeAuthRepository())
         map.onAction(MapAction.OnAudienceFilterChange(MapAudienceFilter.FRIENDS))
         assertTrue(map.uiState.value.visibleBubbles.isEmpty())
         graphState.value = SocialGraph(statuses = mapOf(post.author.id to FriendStatus.FRIENDS))

@@ -7,6 +7,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -20,13 +22,18 @@ import vn.nhom2.lokap.data.fake.FakeAuthRepository
 import vn.nhom2.lokap.data.fake.FakeSocialRepository
 import vn.nhom2.lokap.data.fake.SampleData
 import vn.nhom2.lokap.data.fake.SampleSocialData
+import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.model.Message
 import vn.nhom2.lokap.domain.model.Post
 import vn.nhom2.lokap.domain.model.PostSendState
 import vn.nhom2.lokap.domain.repository.AppException
 import vn.nhom2.lokap.domain.repository.ChatData
 import vn.nhom2.lokap.domain.repository.MessagingRepository
+import vn.nhom2.lokap.domain.repository.SocialGraph
+import vn.nhom2.lokap.domain.repository.SocialRepository
 import vn.nhom2.lokap.feature.chat.ChatAction
+import vn.nhom2.lokap.feature.chat.ChatEffect
+import vn.nhom2.lokap.feature.chat.ChatTimelineItem
 import vn.nhom2.lokap.feature.chat.ChatViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -46,13 +53,73 @@ class ChatReliabilityTest {
         models.forEach { it.viewModelScope.cancel() }
         Dispatchers.resetMain()
     }
-    private fun chatModel() = ChatViewModel(
-        SavedStateHandle(mapOf("conversationId" to conversation.id)), messages, FakeAuthRepository(), FakeSocialRepository()
+    private fun chatModel(social: SocialRepository = FakeSocialRepository()) = ChatViewModel(
+        SavedStateHandle(mapOf("conversationId" to conversation.id)), messages, FakeAuthRepository(), social
     ).also { models += it }
     private fun incoming(id: String) = Message(
         id, conversation.id, conversation.friend.id, "Incoming $id", null, null,
         Instant.parse("2026-11-17T10:00:00Z"), PostSendState.SENT, false
     )
+
+    @Test fun `unfriending in an open chat locks input and removes photo previews without deleting text`() = runTest(dispatcher) {
+        val friendId = conversation.friend.id
+        val contacts = MutableStateFlow(SocialGraph(statuses = mapOf(friendId to FriendStatus.FRIENDS)))
+        val social = object : SocialRepository by FakeSocialRepository() { override val graph = contacts }
+        val photo = SampleData.posts.first().copy(author = conversation.friend)
+        val message = incoming("m1").copy(replyToPost = photo)
+        content.chat.value = Result.success(ChatData(conversation, listOf(message)))
+        val model = chatModel(social)
+        runCurrent()
+        fun displayed() = model.uiState.value.timelineItems.filterIsInstance<ChatTimelineItem.MessageNode>().single().message
+        assertEquals(photo, displayed().replyToPost)
+        model.onAction(ChatAction.InputChanged("draft"))
+        assertTrue(model.uiState.value.canSend)
+        contacts.value = SocialGraph()
+        // A tap may already be queued before Compose draws the lock.
+        model.onAction(ChatAction.SendMessage)
+        model.onAction(ChatAction.OpenCameraForDirectShot)
+        model.onAction(ChatAction.OpenPostDetail(photo.id))
+        runCurrent()
+        assertFalse(model.uiState.value.canSend)
+        assertEquals("draft", model.uiState.value.inputText)
+        assertNull(displayed().replyToPost)
+        assertEquals(message.body, displayed().body)
+        assertTrue(messages.sentTexts.isEmpty())
+        model.onAction(ChatAction.NavigateBack)
+        assertEquals(ChatEffect.NavigateBack, model.effects.first())
+    }
+
+    @Test fun `either side blocking dismisses edit and unblocking alone does not restore messaging`() = runTest(dispatcher) {
+        val friendId = conversation.friend.id
+        val friends = SocialGraph(statuses = mapOf(friendId to FriendStatus.FRIENDS))
+        val contacts = MutableStateFlow(friends)
+        val social = object : SocialRepository by FakeSocialRepository() { override val graph = contacts }
+        val model = chatModel(social)
+        val mine = incoming("mine").copy(senderId = SampleData.currentUser.id)
+        runCurrent()
+        model.onAction(ChatAction.InputChanged("draft"))
+        model.onAction(ChatAction.EditMessage(mine))
+        assertEquals(mine, model.uiState.value.editingMessage)
+        // The block may arrive before the friendship deletion on the other device.
+        contacts.value = friends.copy(excludedUserIds = setOf(friendId))
+        model.onAction(ChatAction.SaveEdit)
+        runCurrent()
+        assertFalse(model.uiState.value.canSend)
+        assertNull(model.uiState.value.editingMessage)
+        assertEquals(0, messages.edits)
+        contacts.value = SocialGraph(statuses = mapOf(friendId to FriendStatus.BLOCKED))
+        runCurrent()
+        model.onAction(ChatAction.EditMessage(mine))
+        model.onAction(ChatAction.SendMessage)
+        assertNull(model.uiState.value.editingMessage)
+        contacts.value = SocialGraph()
+        runCurrent()
+        assertFalse(model.uiState.value.canSend)
+        assertTrue(messages.sentTexts.isEmpty())
+        contacts.value = friends
+        runCurrent()
+        assertTrue(model.uiState.value.canSend)
+    }
 
     @Test fun `rapid send actions enqueue one mutation before dispatcher runs`() = runTest(dispatcher) {
         val model = chatModel()
@@ -131,7 +198,8 @@ class ChatReliabilityTest {
         model.onAction(ChatAction.VisibilityChanged(true))
         runCurrent()
         assertEquals(1, messages.readCalls)
-        assertEquals("offline", model.uiState.value.errorMessage)
+        assertEquals("offline", model.uiState.value.actionError)
+        assertNull(model.uiState.value.errorMessage)
         messages.readResult = Result.success(Unit)
         model.onAction(ChatAction.RetryLoad)
         runCurrent()
@@ -159,6 +227,11 @@ class ChatReliabilityTest {
     private class ControlledMessages(private val delegate: ContentTestRepository) : MessagingRepository by delegate {
         val sentTexts = mutableListOf<String>()
         var sendGate: CompletableDeferred<Result<Unit>>? = null
+        var edits = 0
+        override suspend fun edit(id: String, messageId: String, body: String): Result<Unit> {
+            edits++
+            return Result.success(Unit)
+        }
         var readCalls = 0
         var readResult = Result.success(Unit)
         var readGate: CompletableDeferred<Unit>? = null
@@ -166,7 +239,7 @@ class ChatReliabilityTest {
             sentTexts += body
             return sendGate?.await() ?: Result.success(Unit)
         }
-        override suspend fun markRead(id: String): Result<Unit> {
+        override suspend fun markRead(id: String, through: java.time.Instant): Result<Unit> {
             readCalls++
             readGate?.await()
             return readResult

@@ -281,7 +281,7 @@ class PostDetailViewModel @Inject constructor(
                         },
                         onFailure = { error ->
                             leaving = false
-                            _uiState.update { it.copy(isDeleting = false) }
+                            _uiState.update { it.copy(isDeleting = false, showDeleteConfirmDialog = false) }
                             sendEffect(PostDetailEffect.ShowSnackbar(error.message ?: "Không xoá được, thử lại sau"))
                         }
                     )

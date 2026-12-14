@@ -10,6 +10,13 @@ sealed interface Route {
     @Serializable
     data class Composer(val imagePath: String, val landmarkId: String? = null) : Route
 
+    /** Luồng từ chat luôn yêu cầu một người nhận, không dùng mặc định của tab Camera. */
+    @Serializable
+    data class DirectCamera(val recipientId: String, val recipientName: String) : Route
+
+    @Serializable
+    data class DirectComposer(val imagePath: String, val recipientId: String, val recipientName: String) : Route
+
     /** Camera mở từ màn Địa danh: chụp xong sang Composer đã chọn sẵn địa danh. */
     @Serializable
     data class LandmarkCamera(val landmarkId: String) : Route
@@ -56,4 +63,8 @@ sealed interface Route {
 
     @Serializable
     data object Search : Route
+
+    /** Đích rỗng của khung chi tiết lồng (Expanded). */
+    @Serializable
+    data object PaneEmpty : Route
 }

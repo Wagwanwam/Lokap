@@ -490,25 +490,32 @@ private fun MapMarkersLayer(
     val visibleLandmarks = if (zoom >= 8f) landmarks else emptyList()
     // Thu nhỏ ra mức cả nước / vùng (dưới mức thấy địa danh) thì ẩn chấm vị trí của tôi: chỉ còn bong bóng tỉnh
     val dotLocation = myLocation?.takeIf { zoom >= 8f }
+    // Chữ trên bản đồ không phình quá 1.3; density giữ nguyên nên phép chiếu px không đổi
+    val baseDensity = LocalDensity.current
+    val markerDensity = remember(baseDensity) {
+        Density(baseDensity.density, baseDensity.fontScale.coerceAtMost(1.3f))
+    }
 
     Layout(
         modifier = Modifier.fillMaxSize(),
         content = {
-            visibleLandmarks.forEach { landmark ->
-                LandmarkBubble(
-                    landmark = landmark,
-                    onClick = { onLandmarkClick(landmark) }
-                )
+            CompositionLocalProvider(LocalDensity provides markerDensity) {
+                visibleLandmarks.forEach { landmark ->
+                    LandmarkBubble(
+                        landmark = landmark,
+                        onClick = { onLandmarkClick(landmark) }
+                    )
+                }
+                bubbles.forEach { bubble ->
+                    MapBubbleItem(
+                        bubble = bubble,
+                        zoom = zoom,
+                        onClick = { onBubbleClick(bubble) }
+                    )
+                }
+                // Phần tử cuối: đặt sau cùng nên vẽ đè lên mọi bong bóng
+                if (dotLocation != null) MyLocationDot()
             }
-            bubbles.forEach { bubble ->
-                MapBubbleItem(
-                    bubble = bubble,
-                    zoom = zoom,
-                    onClick = { onBubbleClick(bubble) }
-                )
-            }
-            // Phần tử cuối: đặt sau cùng nên vẽ đè lên mọi bong bóng
-            if (dotLocation != null) MyLocationDot()
         }
     ) { measurables, constraints ->
         invalidation()

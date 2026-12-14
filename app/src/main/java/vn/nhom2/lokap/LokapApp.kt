@@ -15,6 +15,7 @@ import javax.inject.Inject
 import vn.nhom2.lokap.core.designsystem.theme.ThemeManager
 import vn.nhom2.lokap.core.settings.DevicePreferenceStore
 import vn.nhom2.lokap.core.image.DataSaverImageInterceptor
+import vn.nhom2.lokap.core.notifications.PushNotifications
 import vn.nhom2.lokap.domain.repository.DeviceSettingsRepository
 import vn.vietmap.vietmapsdk.Vietmap
 
@@ -47,6 +48,7 @@ class LokapApp : Application(), Configuration.Provider, SingletonImageLoader.Fac
         super.onCreate()
         ThemeManager.initialize(devicePreferenceStore)
         initFirebase()
+        PushNotifications.createChannels(this)
         // MapView của VietMap cần khởi tạo trước khi tạo view đầu tiên
         if (BuildConfig.VIETMAP_TILE_KEY.isNotBlank()) Vietmap.getInstance(this)
     }
@@ -61,6 +63,7 @@ class LokapApp : Application(), Configuration.Provider, SingletonImageLoader.Fac
                 .setApiKey(BuildConfig.FIREBASE_API_KEY)
                 .setApplicationId(BuildConfig.FIREBASE_APP_ID)
                 .setProjectId(BuildConfig.FIREBASE_PROJECT_ID)
+                .setGcmSenderId(BuildConfig.FIREBASE_SENDER_ID)
                 .build()
             FirebaseApp.initializeApp(this, options)
         }

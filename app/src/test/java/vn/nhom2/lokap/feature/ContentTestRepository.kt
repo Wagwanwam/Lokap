@@ -20,7 +20,7 @@ class ContentTestRepository : MessagingRepository, CommentRepository, Notificati
     override suspend fun send(id: String, body: String, replyTo: Post?): Result<Unit> { sendCount++; lastReplyTo = replyTo; return result() }
     override suspend fun edit(id: String, messageId: String, body: String) = result()
     override suspend fun delete(id: String, messageId: String) = result()
-    override suspend fun markRead(id: String): Result<Unit> { readCount++; return result() }
+    override suspend fun markRead(id: String, through: java.time.Instant): Result<Unit> { readCount++; return result() }
     override fun observeTheme(id: String) = theme
     override suspend fun saveTheme(id: String, theme: ChatThemeConfig): Result<Unit> { this.theme.value=theme; return result() }
     override fun observeComments(postId: String) = flowOf(Result.success(emptyList<PostComment>()))

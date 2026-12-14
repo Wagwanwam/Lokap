@@ -54,6 +54,8 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import vn.nhom2.lokap.core.designsystem.adaptive.ListMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
 import vn.nhom2.lokap.core.designsystem.component.AvatarRing
 import vn.nhom2.lokap.core.designsystem.component.ContentDeleteDialog
 import vn.nhom2.lokap.core.designsystem.component.ContentEditDialog
@@ -63,17 +65,19 @@ import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 /**
  * Popup bình luận phủ 100% màn hình (kiểu Facebook): danh sách ở trên, ô nhập ở dưới bám bàn phím.
  * Chỉ nằm trong cây giao diện khi đang mở; rời đi thì gỡ listener Firestore.
+ * [postAuthorId]: tác giả bài, được xoá bình luận của người khác (rules cho phép); null thì chỉ xoá của mình.
  */
 @Composable
 fun PostCommentsSheet(
     postId: String,
     onDismiss: () -> Unit,
+    postAuthorId: String? = null,
     viewModel: CommentsViewModel = hiltViewModel(key = "post_comments")
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(postId) { viewModel.open(postId) }
     DisposableEffect(viewModel) { onDispose { viewModel.close() } }
-    CommentsDialog(state = state, onAction = viewModel::onAction, onDismiss = onDismiss)
+    CommentsDialog(state = state, onAction = viewModel::onAction, onDismiss = onDismiss, postAuthorId = postAuthorId)
 }
 
 /** 1 dòng trong danh sách: bình luận gốc (depth 0) hoặc trả lời (depth 1, mọi cấp trả lời dồn về 1 cấp như Facebook). */
@@ -97,7 +101,8 @@ private fun collectReplies(list: List<CommentUi>, rootName: String, out: Mutable
 private fun CommentsDialog(
     state: CommentsUiState,
     onAction: (CommentsAction) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    postAuthorId: String? = null
 ) {
     val colors = LokapTheme.colors
     Dialog(
@@ -124,13 +129,15 @@ private fun CommentsDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .systemBarsPadding()
+                        .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                         .imePadding()
+                        // Màn rộng: nội dung không quá 640dp, căn giữa
+                        .centeredMaxWidth(ListMaxWidth)
                 ) {
                     CommentsHeader(count = state.totalCount, onClose = onDismiss)
                     HorizontalDivider(color = colors.outline)
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        CommentsList(state = state, onAction = onAction)
+                        CommentsList(state = state, onAction = onAction, postAuthorId = postAuthorId)
                     }
                     CommentInputBar(state = state, onAction = onAction)
                 }
@@ -178,10 +185,12 @@ private fun CommentsHeader(count: Int, onClose: () -> Unit) {
 }
 
 @Composable
-private fun CommentsList(state: CommentsUiState, onAction: (CommentsAction) -> Unit) {
+private fun CommentsList(state: CommentsUiState, onAction: (CommentsAction) -> Unit, postAuthorId: String? = null) {
     val colors = LokapTheme.colors
     val rows = remember(state.comments) { state.comments.toRows() }
     val listState = rememberLazyListState()
+    // Tác giả bài xoá được mọi bình luận trong bài của mình
+    val isPostAuthor = postAuthorId != null && postAuthorId == state.currentUserId
 
     // Vừa có bình luận gốc mới (thường là của mình): cuộn xuống cuối để thấy ngay
     var lastRootCount by remember { mutableIntStateOf(-1) }
@@ -207,9 +216,11 @@ private fun CommentsList(state: CommentsUiState, onAction: (CommentsAction) -> U
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             items(rows, key = { it.comment.id }) { row ->
+                val isMine = row.comment.authorId == state.currentUserId
                 CommentItem(
                     row = row,
-                    isMine = row.comment.authorId == state.currentUserId,
+                    isMine = isMine,
+                    canDelete = isMine || isPostAuthor,
                     onAction = onAction
                 )
             }
@@ -217,18 +228,21 @@ private fun CommentsList(state: CommentsUiState, onAction: (CommentsAction) -> U
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CommentItem(row: CommentRow, isMine: Boolean, onAction: (CommentsAction) -> Unit) {
+private fun CommentItem(row: CommentRow, isMine: Boolean, canDelete: Boolean, onAction: (CommentsAction) -> Unit) {
     val colors = LokapTheme.colors
     val comment = row.comment
     val haptic = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
     val liked = comment.userVote > 0
+    // Máy hẹp: thụt trả lời ít hơn để chữ còn chỗ
+    val replyIndent = if (LokapTheme.windowClass.isNarrow) 28.dp else 44.dp
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = if (row.depth > 0) 44.dp else 0.dp, top = 6.dp),
+            .padding(start = if (row.depth > 0) replyIndent else 0.dp, top = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         AvatarRing(
@@ -244,13 +258,18 @@ private fun CommentItem(row: CommentRow, isMine: Boolean, onAction: (CommentsAct
                         .background(colors.surfaceHigh)
                         .combinedClickable(
                             onClick = {},
-                            onLongClick = if (isMine) {
+                            // Của mình: Sửa + Xoá; tác giả bài: chỉ Xoá bình luận của người khác
+                            onLongClick = if (canDelete) {
                                 {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     menuOpen = true
                                 }
                             } else null,
-                            onLongClickLabel = if (isMine) "Sửa hoặc xoá bình luận" else null
+                            onLongClickLabel = when {
+                                isMine -> "Sửa hoặc xoá bình luận"
+                                canDelete -> "Xoá bình luận"
+                                else -> null
+                            }
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
@@ -278,14 +297,16 @@ private fun CommentItem(row: CommentRow, isMine: Boolean, onAction: (CommentsAct
                     containerColor = colors.surface,
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Sửa", color = colors.textPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.textPrimary) },
-                        onClick = {
-                            menuOpen = false
-                            onAction(CommentsAction.OnEdit(comment))
-                        }
-                    )
+                    if (isMine) {
+                        DropdownMenuItem(
+                            text = { Text("Sửa", color = colors.textPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.textPrimary) },
+                            onClick = {
+                                menuOpen = false
+                                onAction(CommentsAction.OnEdit(comment))
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Xoá", color = colors.error) },
                         leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = colors.error) },
@@ -297,10 +318,11 @@ private fun CommentItem(row: CommentRow, isMine: Boolean, onAction: (CommentsAct
                 }
             }
 
-            Row(
+            // Chữ lớn: giờ / Thích / Trả lời tự xuống dòng
+            FlowRow(
                 modifier = Modifier.padding(start = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = comment.timeAgo,

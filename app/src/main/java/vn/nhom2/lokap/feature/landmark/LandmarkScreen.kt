@@ -10,12 +10,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.AddAPhoto
@@ -66,6 +66,9 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
+import vn.nhom2.lokap.core.designsystem.adaptive.CardMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.PhotoGridCells
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.Route
@@ -148,7 +151,7 @@ fun LandmarkScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding()
+            .safeDrawingPadding()
     ) {
         val landmark = uiState.landmark
         when {
@@ -160,9 +163,9 @@ fun LandmarkScreen(
                         .fillMaxSize()
                         .padding(spacing.lg)
                 )
-                CircleIconButton(
+                LokapCircleIconButton(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    description = "Quay lại",
+                    contentDescription = "Quay lại",
                     onClick = { onAction(LandmarkAction.OnBackClick) },
                     modifier = Modifier.padding(spacing.md)
                 )
@@ -240,7 +243,8 @@ private fun LandmarkContent(
     val isCreator = landmark.createdBy != null && landmark.createdBy == uiState.meId
 
     LazyVerticalGrid(
-        columns = GridCells.Fixed(3),
+        // Số cột theo bề rộng thật của lưới: 3–6
+        columns = PhotoGridCells,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = spacing.md, end = spacing.md, top = spacing.sm, bottom = 112.dp),
         horizontalArrangement = Arrangement.spacedBy(spacing.xs),
@@ -249,6 +253,7 @@ private fun LandmarkContent(
         item(span = { GridItemSpan(maxLineSpan) }, key = "header") {
             Column(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(spacing.sm)
             ) {
                 Row(
@@ -256,9 +261,9 @@ private fun LandmarkContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    CircleIconButton(
+                    LokapCircleIconButton(
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        description = "Quay lại",
+                        contentDescription = "Quay lại",
                         onClick = { onAction(LandmarkAction.OnBackClick) }
                     )
                     if (!isCreator) {
@@ -273,11 +278,15 @@ private fun LandmarkContent(
                 )
 
                 if (landmark.coverUrl != null && landmark.coverAttribution.isNotBlank()) {
+                    // Canh phải theo mép ảnh bìa (≤ 560dp), không theo mép màn
                     Text(
                         text = "Ảnh: ${landmark.coverAttribution}",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textTertiary,
-                        modifier = Modifier.align(Alignment.End)
+                        textAlign = TextAlign.End,
+                        modifier = Modifier
+                            .widthIn(max = CardMaxWidth)
+                            .fillMaxWidth()
                     )
                 }
 
@@ -285,7 +294,10 @@ private fun LandmarkContent(
                     Text(
                         text = landmark.description,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary
+                        color = colors.textSecondary,
+                        modifier = Modifier
+                            .widthIn(max = CardMaxWidth)
+                            .fillMaxWidth()
                     )
                 }
 
@@ -342,8 +354,10 @@ private fun LandmarkHero(
     val spacing = LokapTheme.spacing
     val isPreview = LocalInspectionMode.current
 
+    // Màn rộng: ảnh bìa tối đa 560×420dp, header căn giữa
     Box(
         modifier = Modifier
+            .widthIn(max = CardMaxWidth)
             .fillMaxWidth()
             .aspectRatio(4f / 3f)
             .clip(LokapTheme.shapes.card)
@@ -431,7 +445,9 @@ private fun LandmarkHero(
                 Text(
                     text = listOf(provinceName, "$photoCount ảnh").filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.labelLarge,
-                    color = Color.White.copy(alpha = 0.9f)
+                    color = Color.White.copy(alpha = 0.9f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -547,31 +563,11 @@ private fun AddPhotoFab(busy: Boolean, onClick: () -> Unit, modifier: Modifier =
 }
 
 @Composable
-private fun CircleIconButton(
-    icon: ImageVector,
-    description: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LokapTheme.colors
-    Box(
-        modifier = modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(colors.surfaceHigh)
-            .clickable(onClick = onClick, role = Role.Button),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(imageVector = icon, contentDescription = description, tint = colors.textPrimary, modifier = Modifier.size(26.dp))
-    }
-}
-
-@Composable
 private fun LandmarkMenu(onReport: () -> Unit) {
     val colors = LokapTheme.colors
     var expanded by remember { mutableStateOf(false) }
     Box {
-        CircleIconButton(icon = Icons.Rounded.MoreVert, description = "Thêm", onClick = { expanded = true })
+        LokapCircleIconButton(icon = Icons.Rounded.MoreVert, contentDescription = "Thêm", onClick = { expanded = true })
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
@@ -608,19 +604,31 @@ private fun AddPhotoSheet(onAction: (LandmarkAction) -> Unit) {
                 .padding(top = spacing.sm, bottom = spacing.xl),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            PhotoSourceOption(Icons.Rounded.PhotoCamera, "Chụp") { onAction(LandmarkAction.OnTakePhotoClick) }
-            PhotoSourceOption(Icons.Rounded.PhotoLibrary, "Thư viện") { onAction(LandmarkAction.OnPickFromGalleryClick) }
+            // Chia đều ba cột: máy hẹp / chữ lớn thì nhãn xuống dòng, không tràn
+            PhotoSourceOption(Icons.Rounded.PhotoCamera, "Chụp", Modifier.weight(1f)) {
+                onAction(LandmarkAction.OnTakePhotoClick)
+            }
+            PhotoSourceOption(Icons.Rounded.PhotoLibrary, "Thư viện", Modifier.weight(1f)) {
+                onAction(LandmarkAction.OnPickFromGalleryClick)
+            }
             // Quả địa cầu = ảnh công khai đã đăng (khác hẳn icon Thư viện)
-            PhotoSourceOption(Icons.Rounded.Public, "Đã đăng") { onAction(LandmarkAction.OnAttachExistingClick) }
+            PhotoSourceOption(Icons.Rounded.Public, "Đã đăng", Modifier.weight(1f)) {
+                onAction(LandmarkAction.OnAttachExistingClick)
+            }
         }
     }
 }
 
 @Composable
-private fun PhotoSourceOption(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun PhotoSourceOption(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     val colors = LokapTheme.colors
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(LokapTheme.shapes.card)
             .clickable(onClick = onClick, role = Role.Button)
             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -640,7 +648,10 @@ private fun PhotoSourceOption(icon: ImageVector, label: String, onClick: () -> U
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.textPrimary
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -675,7 +686,7 @@ private fun AttachPostSheet(posts: List<Post>, busy: Boolean, onAction: (Landmar
                 EmptyState(title = "Chưa có ảnh công khai")
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
+                    columns = PhotoGridCells,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 440.dp),
@@ -726,9 +737,11 @@ private fun ReportLandmarkSheet(onAction: (LandmarkAction) -> Unit) {
         containerColor = colors.surface,
         contentColor = colors.textPrimary
     ) {
+        // Máy thấp / chữ lớn: danh sách lý do cuộn được
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = spacing.lg, vertical = spacing.md),
             verticalArrangement = Arrangement.spacedBy(spacing.md)
         ) {
@@ -737,11 +750,13 @@ private fun ReportLandmarkSheet(onAction: (LandmarkAction) -> Unit) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(shapes.card)
                         .background(colors.surfaceHigh)
                         .border(1.dp, colors.outline, shapes.card)
-                        .clickable { onAction(LandmarkAction.OnSubmitReport(reason)) }
-                        .padding(horizontal = spacing.lg, vertical = spacing.md)
+                        .clickable(role = Role.Button) { onAction(LandmarkAction.OnSubmitReport(reason)) }
+                        .padding(horizontal = spacing.lg, vertical = spacing.md),
+                    contentAlignment = Alignment.CenterStart
                 ) {
                     Text(text = reason, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
                 }
@@ -800,6 +815,7 @@ private val PreviewLandmark = Landmark(
     coverReactionCount = 12
 )
 
+@LokapAdaptivePreviews
 @Preview(name = "Landmark - Chưa có ảnh", showBackground = true)
 @Composable
 private fun LandmarkEmptyPreview() {

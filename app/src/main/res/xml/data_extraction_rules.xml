@@ -1,19 +1,18 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   Sao lưu cho Android 12 trở lên (cloud-backup = Google Drive, device-transfer = chép sang máy mới).
+   Cùng quy tắc với backup_rules.xml: DANH SÁCH CHO PHÉP. Có <include> thì chỉ file được liệt kê
+   mới đi; path không nhận ký tự đại diện nên không thể <exclude> hết file phiên của Firebase.
+
+   Tự bị loại: database (Room lokap.db, cache Firestore) · file/pending_posts (ảnh chờ gửi) ·
+   sharedpref lokap_session, com.google.firebase.auth.api.Store.*, FirebaseHeartBeat*,
+   com.google.android.gms.appid, lokap_push_*, lokap_notification_permission, lokap_push_intent_key.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <include domain="sharedpref" path="lokap_device_settings.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <include domain="sharedpref" path="lokap_device_settings.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

@@ -20,7 +20,9 @@ sealed class AuthStoreException(override val message: String) : Exception(messag
     /** Đã đăng ký nhưng chưa bấm link xác nhận trong email. */
     class EmailNotConfirmed(val email: String) : AuthStoreException("Email chưa được xác nhận. Mở email và bấm link xác nhận.")
     /** Firebase yêu cầu đăng nhập lại trước khi đổi mật khẩu / xoá tài khoản. */
-    class RecentLoginRequired : AuthStoreException("Vì an toàn, hãy đăng xuất rồi đăng nhập lại trước khi làm việc này")
+    class RecentLoginRequired : AuthStoreException("Vì an toàn, hãy xác nhận lại mật khẩu hoặc tài khoản Google rồi thử lại")
+    /** Xác thực lại sai: mật khẩu không đúng, hoặc chọn một tài khoản Google khác tài khoản đang đăng nhập. */
+    class ReauthFailed(message: String) : AuthStoreException(message)
     class WeakPassword : AuthStoreException("Mật khẩu cần ít nhất 8 ký tự, có cả chữ và số")
     class RateLimited : AuthStoreException("Bạn thao tác quá nhanh. Đợi một lát rồi thử lại.")
     class Unsupported(message: String) : AuthStoreException(message)

@@ -9,11 +9,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -52,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.tooling.preview.Preview
@@ -62,6 +64,10 @@ import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import coil3.compose.AsyncImage
+import vn.nhom2.lokap.core.designsystem.adaptive.CardMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LocalTabBarSpace
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.PhotoGridCells
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.ThemeManager
@@ -157,16 +163,13 @@ fun ProfileScreen(
         modifier = modifier
             .fillMaxSize()
             .background(LokapTheme.colors.background)
-            .systemBarsPadding(),
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
         containerColor = LokapTheme.colors.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
+            // Chừa chỗ thanh tab (0 khi có rail); thanh hệ thống + tai thỏ đã được đệm ở trên
             if (uiState.isMe) {
-                Spacer(
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .height(64.dp)
-                )
+                Spacer(modifier = Modifier.height(LocalTabBarSpace.current))
             }
         },
         topBar = {
@@ -229,25 +232,44 @@ fun ProfileScreen(
 
                 else -> {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
+                        columns = PhotoGridCells,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = LokapTheme.spacing.xxl),
                         horizontalArrangement = Arrangement.spacedBy(1.5.dp),
                         verticalArrangement = Arrangement.spacedBy(1.5.dp)
                     ) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            ProfileHeaderSection(
-                                uiState = uiState,
-                                onAction = onAction
-                            )
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                ProfileHeaderSection(
+                                    uiState = uiState,
+                                    onAction = onAction,
+                                    modifier = Modifier
+                                        .widthIn(max = CardMaxWidth)
+                                        .fillMaxWidth()
+                                )
+                            }
                         }
 
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            ProfileTabSelector(
-                                selectedTab = uiState.selectedTab,
-                                onSelectTab = { onAction(ProfileAction.SelectTab(it)) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            // Nền + viền trải hết bề ngang như lưới ảnh; chỉ các tab gói trong CardMaxWidth
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(LokapTheme.colors.surface)
+                                    .border(width = 0.5.dp, color = LokapTheme.colors.outline),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                ProfileTabSelector(
+                                    selectedTab = uiState.selectedTab,
+                                    onSelectTab = { onAction(ProfileAction.SelectTab(it)) },
+                                    modifier = Modifier
+                                        .widthIn(max = CardMaxWidth)
+                                        .fillMaxWidth()
+                                )
+                            }
                         }
 
                         when (uiState.selectedTab) {
@@ -494,14 +516,15 @@ private fun SettingsCircleButton(contentDescription: String, onClick: () -> Unit
 @Composable
 private fun ProfileHeaderSection(
     uiState: ProfileUiState,
-    onAction: (ProfileAction) -> Unit
+    onAction: (ProfileAction) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val user = uiState.user ?: return
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = spacing.md, vertical = spacing.sm),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -524,8 +547,7 @@ private fun ProfileHeaderSection(
                     avatarUrl = user.avatarUrl,
                     displayName = user.displayName,
                     size = 76.dp,
-                    hasNewPost = uiState.visiblePosts.isNotEmpty(),
-                    isOnline = true
+                    hasNewPost = uiState.visiblePosts.isNotEmpty()
                 )
 
                 Column(
@@ -589,7 +611,9 @@ private fun ProfileHeaderSection(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
-                            color = colors.textPrimary
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -609,7 +633,8 @@ private fun ProfileHeaderSection(
                     ) {
                         ProfileStatItem(
                             value = uiState.postCount.toString(),
-                            label = "Bài viết"
+                            label = "Bài viết",
+                            modifier = Modifier.weight(1f)
                         )
                         Box(
                             modifier = Modifier
@@ -620,6 +645,7 @@ private fun ProfileHeaderSection(
                         ProfileStatItem(
                             value = uiState.friendCount.toString(),
                             label = "Bạn bè",
+                            modifier = Modifier.weight(1f),
                             onClick = if (uiState.isMe) {
                                 { onAction(ProfileAction.OpenFriends) }
                             } else {
@@ -634,7 +660,8 @@ private fun ProfileHeaderSection(
                         )
                         ProfileStatItem(
                             value = uiState.visitedProvincesCount.toString(),
-                            label = "Dấu chân"
+                            label = "Dấu chân",
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -649,12 +676,14 @@ private fun ProfileHeaderSection(
                             color = colors.primary,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(CircleShape)
                                 .clickable { onAction(ProfileAction.OpenEditProfileSheet) }
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
@@ -671,7 +700,9 @@ private fun ProfileHeaderSection(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp
                                     ),
-                                    color = colors.onPrimary
+                                    color = colors.onPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -680,8 +711,7 @@ private fun ProfileHeaderSection(
                             shape = CircleShape,
                             color = colors.primarySoft,
                             modifier = Modifier
-                                .width(52.dp)
-                                .height(46.dp)
+                                .sizeIn(minWidth = 52.dp, minHeight = 48.dp)
                                 .clip(CircleShape)
                                 .clickable { onAction(ProfileAction.OpenAddFriend) }
                         ) {
@@ -730,7 +760,9 @@ private fun ProfileStatItem(
                 fontSize = 17.5.sp,
                 fontWeight = FontWeight.ExtraBold
             ),
-            color = colors.textPrimary
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             text = label,
@@ -738,7 +770,9 @@ private fun ProfileStatItem(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             ),
-            color = colors.textSecondary
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -890,13 +924,7 @@ private fun ProfileTabSelector(
 ) {
     val colors = LokapTheme.colors
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(colors.surface)
-            .border(
-                width = 0.5.dp,
-                color = colors.outline
-            ),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1049,7 +1077,7 @@ private fun ProfileFootprintsSection(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(300.dp)
+                .footprintMapHeight(maxHeight = 420.dp)
                 .clip(LokapTheme.shapes.cameraFrame)
                 .border(
                     width = 1.dp,
@@ -1138,6 +1166,8 @@ private fun EditProfileBottomSheetContent(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(
                 horizontal = LokapTheme.spacing.lg,
                 vertical = LokapTheme.spacing.md
@@ -1248,6 +1278,19 @@ private fun EditProfileBottomSheetContent(
     }
 }
 
+/**
+ * Bản đồ Dấu chân: rộng hết hàng, cao 3/4 bề rộng (4:3) nhưng không quá [maxHeight].
+ * aspectRatio rồi heightIn không chặn được chiều cao (ràng buộc đã cố định), nên tự đo.
+ */
+private fun Modifier.footprintMapHeight(maxHeight: Dp): Modifier = layout { measurable, constraints ->
+    val width = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
+    val height = (width * 3 / 4)
+        .coerceAtMost(maxHeight.roundToPx())
+        .coerceIn(constraints.minHeight, constraints.maxHeight)
+    val placeable = measurable.measure(Constraints.fixed(width, height))
+    layout(width, height) { placeable.place(0, 0) }
+}
+
 @Composable
 private fun ProfileLoadingContent(modifier: Modifier = Modifier) {
     Column(
@@ -1300,6 +1343,64 @@ private fun ProfileLoadingContent(modifier: Modifier = Modifier) {
 
 
 
+
+/** Dữ liệu mẫu cho preview: 1 người dùng + 6 ảnh (ảnh trống, chỉ xem bố cục). */
+private fun previewProfileUiState(): ProfileUiState {
+    val user = User(
+        id = "preview_user",
+        username = "lan.nguyen",
+        displayName = "Nguyễn Thị Lan",
+        avatarUrl = null,
+        bio = "Đi đâu cũng chụp một tấm"
+    )
+    val location = PostLocation(
+        level = LocationLevel.PROVINCE,
+        provinceCode = "01",
+        provinceName = "Hà Nội",
+        wardCode = null,
+        wardName = null,
+        placeName = null,
+        landmarkId = null,
+        lat = null,
+        lng = null
+    )
+    val takenAt = java.time.Instant.parse("2026-11-01T08:00:00Z")
+    val posts = List(6) { index ->
+        Post(
+            id = "preview_post_$index",
+            author = user,
+            imageUrl = "",
+            caption = null,
+            audience = Audience.FRIENDS,
+            location = location,
+            takenAt = takenAt,
+            publicVisibleAt = null,
+            reactions = listOf(Reaction(emoji = "❤️", count = index * 3)),
+            myReaction = null,
+            sendState = PostSendState.SENT
+        )
+    }
+    return ProfileUiState(
+        isLoading = false,
+        isMe = true,
+        user = user,
+        postCount = posts.size,
+        friendCount = 12,
+        visitedProvincesCount = 5,
+        visiblePosts = posts
+    )
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun ProfileAdaptivePreview() {
+    LokapTheme {
+        ProfileScreen(
+            uiState = previewProfileUiState(),
+            onAction = {}
+        )
+    }
+}
 
 @Preview(name = "Profile - Đang tải", showBackground = true)
 @Composable

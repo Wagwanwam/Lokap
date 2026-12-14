@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
@@ -29,6 +30,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import vn.nhom2.lokap.core.designsystem.adaptive.LocalTabBarSpace
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.feature.addfriend.addFriendScreen
@@ -53,6 +55,14 @@ import vn.nhom2.lokap.feature.region.regionAlbumScreen
 import vn.nhom2.lokap.feature.search.searchScreen
 import vn.nhom2.lokap.feature.settings.settingsScreen
 import vn.nhom2.lokap.feature.auth.verify.verifyEmailScreen
+import vn.nhom2.lokap.core.notifications.PushNotificationPayload
+import vn.nhom2.lokap.domain.model.NotificationType
+import vn.nhom2.lokap.feature.auth.LoginRoute
+import vn.nhom2.lokap.feature.auth.RegisterRoute
+import vn.nhom2.lokap.feature.auth.ForgotPasswordRoute
+import vn.nhom2.lokap.feature.auth.setup.SetupProfileRoute
+import vn.nhom2.lokap.feature.auth.verify.VerifyEmailRoute
+import vn.nhom2.lokap.feature.onboarding.OnboardingRoute
 private const val NAV_ANIM_DURATION = 320
 private const val NAV_TAB_TRANSITION_MS = 200
 
@@ -75,11 +85,37 @@ private fun NavBackStackEntry?.isTopLevelDestination(): Boolean {
 @Composable
 fun AppNavHost(
     modifier: Modifier = Modifier,
-    navController: NavHostController = rememberNavController()
+    navController: NavHostController = rememberNavController(),
+    pendingPush: PushNotificationPayload? = null,
+    signedInUserId: String? = null,
+    onPushHandled: (PushNotificationPayload) -> Unit = {}
 ) {
     val startDestination = rememberStartDestination()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
+
+    LaunchedEffect(pendingPush, signedInUserId, currentDestination) {
+        val push = pendingPush ?: return@LaunchedEffect
+        val uid = signedInUserId ?: return@LaunchedEffect
+        if (push.recipientId != uid) {
+            onPushHandled(push)
+            return@LaunchedEffect
+        }
+        val destination = currentDestination ?: return@LaunchedEffect
+        // Wait for the existing login/profile flow to finish its own navigation first.
+        if (destination.hasRoute<LoginRoute>() || destination.hasRoute<RegisterRoute>() ||
+            destination.hasRoute<ForgotPasswordRoute>() || destination.hasRoute<VerifyEmailRoute>() ||
+            destination.hasRoute<SetupProfileRoute>() || destination.hasRoute<OnboardingRoute>()) {
+            return@LaunchedEffect
+        }
+        val target: Route = when (push.type) {
+            NotificationType.NEW_MESSAGE -> push.conversationId?.let { Route.Chat(it) } ?: Route.Inbox
+            NotificationType.FRIEND_REQUEST, NotificationType.FRIEND_ACCEPTED -> Route.Friends
+            else -> push.postId?.let { Route.PostDetail(it) } ?: Route.Notifications
+        }
+        navController.navigate(target) { launchSingleTop = true }
+        onPushHandled(push)
+    }
 
     val currentTab = when {
         currentDestination?.hasRoute<Route.Feed>() == true -> MainTab.FEED
@@ -98,162 +134,216 @@ fun AppNavHost(
         lastSelectedTab = currentTab
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(LokapTheme.colors.background)
-    ) {
-        // Đang khôi phục phiên đăng nhập (AuthSession.Loading): giữ nền đen, chưa dựng NavHost.
-        // Điểm bắt đầu được chốt một lần (rememberStartDestination) nên graph không bị dựng lại.
-        val start = startDestination ?: return@Box
+    // Medium/Expanded hoặc điện thoại ngang: rail bên trái thay thanh dưới
+    val wc = LokapTheme.windowClass
+    val railHidden = currentDestination?.let { dest ->
+        dest.hasRoute<OnboardingRoute>() || dest.hasRoute<LoginRoute>() || dest.hasRoute<RegisterRoute>() ||
+            dest.hasRoute<ForgotPasswordRoute>() || dest.hasRoute<VerifyEmailRoute>() ||
+            dest.hasRoute<SetupProfileRoute>() || dest.hasRoute<Route.Composer>() ||
+            dest.hasRoute<Route.DirectCamera>() || dest.hasRoute<Route.DirectComposer>() ||
+            dest.hasRoute<Route.LandmarkCamera>() || dest.hasRoute<Route.ScanFriendCode>()
+    } ?: false
+    val showRail = wc.useRail && startDestination != null && currentDestination != null && !railHidden
+    val showBar = !wc.useRail && currentTab != null
 
-        NavHost(
-            navController = navController,
-            startDestination = start,
-            modifier = Modifier
-                .fillMaxSize()
-                .background(LokapTheme.colors.background),
-            enterTransition = {
-                if (initialState.isTopLevelDestination() && targetState.isTopLevelDestination()) {
-                    fadeIn(animationSpec = tween(NAV_TAB_TRANSITION_MS))
-                } else {
-                    slideIntoContainer(
-                        towards = AnimatedContentTransitionScope.SlideDirection.Left,
-                        animationSpec = tween(NAV_ANIM_DURATION)
-                    )
-                }
-            },
-            exitTransition = {
-                if (initialState.isTopLevelDestination() && targetState.isTopLevelDestination()) {
-                    fadeOut(animationSpec = tween(NAV_TAB_TRANSITION_MS))
-                } else {
-                    slideOutOfContainer(
-                        towards = AnimatedContentTransitionScope.SlideDirection.Left,
-                        animationSpec = tween(NAV_ANIM_DURATION)
-                    )
-                }
-            },
-            popEnterTransition = {
-                if (initialState.isTopLevelDestination() && targetState.isTopLevelDestination()) {
-                    fadeIn(animationSpec = tween(NAV_TAB_TRANSITION_MS))
-                } else {
-                    slideIntoContainer(
-                        towards = AnimatedContentTransitionScope.SlideDirection.Right,
-                        animationSpec = tween(NAV_ANIM_DURATION)
-                    )
-                }
-            },
-            popExitTransition = {
-                if (initialState.isTopLevelDestination() && targetState.isTopLevelDestination()) {
-                    fadeOut(animationSpec = tween(NAV_TAB_TRANSITION_MS))
-                } else {
-                    slideOutOfContainer(
-                        towards = AnimatedContentTransitionScope.SlideDirection.Right,
-                        animationSpec = tween(NAV_ANIM_DURATION)
-                    )
-                }
-            },
-            // Vuốt back từ mép màn hình (predictive back, bật sẵn từ targetSdk 36). Mặc định của Navigation 2.10
-            // là scaleOut(0.7f) + fadeIn: màn cũ co thành khung nhỏ trôi trên màn trước rồi mới thu lại.
-            // Nhóm chọn đổi màn ngay (15/11): lúc vuốt màn hiện tại đứng yên, thả tay là sang màn trước.
-            // Nút mũi tên back trên màn và back 3 phím không đi qua đây, vẫn dùng popEnter/popExit ở trên.
-            predictivePopEnterTransition = { EnterTransition.None },
-            predictivePopExitTransition = { ExitTransition.None }
-        ) {
-            composable<Route.Camera> {
-                CameraRoute(
-                    onNavigateToComposer = { path -> navController.navigateSingleTop(Route.Composer(path)) },
-                    onNavigateToFeed = { navController.navigateToTab(Route.Feed) },
-                    onNavigateToMap = { navController.navigateToTab(Route.Map) },
-                    onNavigateToFriends = { navController.navigateSingleTop(Route.Friends) },
-                    onNavigateToInbox = { navController.navigateToTab(Route.Inbox) },
-                    onNavigateToProfile = { userId ->
-                        // null = tab Hồ sơ của tôi; có userId = mở hồ sơ bạn bè (màn con, giữ trong stack)
-                        if (userId == null) navController.navigateToTab(Route.Profile())
-                        else navController.navigateSingleTop(Route.Profile(userId))
-                    }
-                )
-            }
-
-            // Camera mở từ màn Địa danh: chụp xong sang Composer đã chọn sẵn địa danh
-            // (Huỷ ở Composer quay lại camera để chụp lại; gửi xong về thẳng màn Địa danh)
-            composable<Route.LandmarkCamera> { entry ->
-                val landmarkId = entry.toRoute<Route.LandmarkCamera>().landmarkId
-                CameraRoute(
-                    onNavigateToComposer = { path -> navController.navigateSingleTop(Route.Composer(path, landmarkId)) },
-                    onNavigateToFeed = { navController.popBackStackSafely() },
-                    onNavigateToMap = { navController.popBackStackSafely() },
-                    onNavigateToFriends = { navController.navigateSingleTop(Route.Friends) },
-                    onNavigateToInbox = { navController.navigateSingleTop(Route.Inbox) },
-                    onNavigateToProfile = { userId -> navController.navigateSingleTop(Route.Profile(userId)) }
-                )
-            }
-
-            onboardingScreen(navController)
-
-            loginScreen(navController)
-
-            registerScreen(navController)
-
-            verifyEmailScreen(navController)
-
-            forgotPasswordScreen(navController)
-
-            setupProfileScreen(navController)
-
-            feedScreen(navController)
-
-            composerScreen(navController)
-
-            mapScreen(navController)
-
-            regionAlbumScreen(navController)
-
-            landmarkScreen(navController)
-
-            postDetailScreen(navController)
-
-            profileScreen(navController)
-
-            friendsScreen(navController)
-
-            addFriendScreen(navController)
-
-            notificationsScreen(navController)
-
-            inboxScreen(navController)
-
-            chatScreen(navController)
-
-            settingsScreen(navController)
-
-            searchScreen(navController)
+    val onTabSelected: (MainTab) -> Unit = { selectedTab ->
+        when (selectedTab) {
+            MainTab.FEED -> navController.navigateToTab(Route.Feed)
+            MainTab.MAP -> navController.navigateToTab(Route.Map)
+            MainTab.CAMERA -> navController.navigateToTab(Route.Camera)
+            MainTab.INBOX -> navController.navigateToTab(Route.Inbox)
+            MainTab.PROFILE -> navController.navigateToTab(Route.Profile())
         }
+    }
 
-        AnimatedVisibility(
-            visible = currentTab != null,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(
-                initialOffsetY = { it },
-                animationSpec = tween(NAV_ANIM_DURATION)
-            ) + fadeIn(animationSpec = tween(NAV_ANIM_DURATION)),
-            exit = slideOutVertically(
-                targetOffsetY = { it },
-                animationSpec = tween(NAV_ANIM_DURATION)
-            ) + fadeOut(animationSpec = tween(NAV_ANIM_DURATION))
+    CompositionLocalProvider(LocalTabBarSpace provides if (wc.useRail) 0.dp else LokapBottomNavBarHeight) {
+        Row(
+            modifier = modifier
+                .fillMaxSize()
+                .background(LokapTheme.colors.background)
         ) {
-            LokapBottomNavBar(
-                currentTab = lastSelectedTab,
-                onTabSelected = { selectedTab ->
-                    when (selectedTab) {
-                        MainTab.FEED -> navController.navigateToTab(Route.Feed)
-                        MainTab.MAP -> navController.navigateToTab(Route.Map)
-                        MainTab.CAMERA -> navController.navigateToTab(Route.Camera)
-                        MainTab.INBOX -> navController.navigateToTab(Route.Inbox)
-                        MainTab.PROFILE -> navController.navigateToTab(Route.Profile())
+            // Rail chỉ fade (không co giãn bề ngang): NavHost đổi bề rộng đúng một lần,
+            // camera và bản đồ không đo lại từng khung hình
+            AnimatedVisibility(
+                visible = showRail,
+                enter = fadeIn(animationSpec = tween(NAV_TAB_TRANSITION_MS)),
+                exit = fadeOut(animationSpec = tween(NAV_TAB_TRANSITION_MS))
+            ) {
+                LokapNavRail(currentTab = lastSelectedTab, onTabSelected = onTabSelected)
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .then(
+                        // Rail đã chừa mép trái (tai thỏ, thanh hệ thống) nên màn bên phải không chừa lại
+                        if (showRail) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                        else Modifier
+                    )
+            ) {
+                // Đang khôi phục phiên đăng nhập (AuthSession.Loading): giữ nền đen, chưa dựng NavHost.
+                // Điểm bắt đầu được chốt một lần (rememberStartDestination) nên graph không bị dựng lại.
+                val start = startDestination ?: return@Box
+
+                NavHost(
+                    navController = navController,
+                    startDestination = start,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(LokapTheme.colors.background),
+                    enterTransition = {
+                        if (initialState.isTopLevelDestination() && targetState.isTopLevelDestination()) {
+                            fadeIn(animationSpec = tween(NAV_TAB_TRANSITION_MS))
+                        } else {
+                            slideIntoContainer(
+                                towards = AnimatedContentTransitionScope.SlideDirection.Left,
+                                animationSpec = tween(NAV_ANIM_DURATION)
+                            )
+                        }
+                    },
+                    exitTransition = {
+                        if (initialState.isTopLevelDestination() && targetState.isTopLevelDestination()) {
+                            fadeOut(animationSpec = tween(NAV_TAB_TRANSITION_MS))
+                        } else {
+                            slideOutOfContainer(
+                                towards = AnimatedContentTransitionScope.SlideDirection.Left,
+                                animationSpec = tween(NAV_ANIM_DURATION)
+                            )
+                        }
+                    },
+                    popEnterTransition = {
+                        if (initialState.isTopLevelDestination() && targetState.isTopLevelDestination()) {
+                            fadeIn(animationSpec = tween(NAV_TAB_TRANSITION_MS))
+                        } else {
+                            slideIntoContainer(
+                                towards = AnimatedContentTransitionScope.SlideDirection.Right,
+                                animationSpec = tween(NAV_ANIM_DURATION)
+                            )
+                        }
+                    },
+                    popExitTransition = {
+                        if (initialState.isTopLevelDestination() && targetState.isTopLevelDestination()) {
+                            fadeOut(animationSpec = tween(NAV_TAB_TRANSITION_MS))
+                        } else {
+                            slideOutOfContainer(
+                                towards = AnimatedContentTransitionScope.SlideDirection.Right,
+                                animationSpec = tween(NAV_ANIM_DURATION)
+                            )
+                        }
+                    },
+                    // Vuốt back từ mép màn hình (predictive back, bật sẵn từ targetSdk 36). Mặc định của Navigation 2.10
+                    // là scaleOut(0.7f) + fadeIn: màn cũ co thành khung nhỏ trôi trên màn trước rồi mới thu lại.
+                    // Nhóm chọn đổi màn ngay (15/11): lúc vuốt màn hiện tại đứng yên, thả tay là sang màn trước.
+                    // Nút mũi tên back trên màn và back 3 phím không đi qua đây, vẫn dùng popEnter/popExit ở trên.
+                    predictivePopEnterTransition = { EnterTransition.None },
+                    predictivePopExitTransition = { ExitTransition.None }
+                ) {
+                    composable<Route.Camera> {
+                        CameraRoute(
+                            onNavigateToComposer = { path -> navController.navigateSingleTop(Route.Composer(path)) },
+                            onNavigateToFeed = { navController.navigateToTab(Route.Feed) },
+                            onNavigateToMap = { navController.navigateToTab(Route.Map) },
+                            onNavigateToFriends = { navController.navigateSingleTop(Route.Friends) },
+                            onNavigateToInbox = { navController.navigateToTab(Route.Inbox) },
+                            onNavigateToProfile = { userId ->
+                                // null = tab Hồ sơ của tôi; có userId = mở hồ sơ bạn bè (màn con, giữ trong stack)
+                                if (userId == null) navController.navigateToTab(Route.Profile())
+                                else navController.navigateSingleTop(Route.Profile(userId))
+                            }
+                        )
                     }
+
+                    composable<Route.DirectCamera> { entry ->
+                        val recipient = entry.toRoute<Route.DirectCamera>()
+                        CameraRoute(
+                            onNavigateToComposer = { path ->
+                                navController.navigateSingleTop(
+                                    Route.DirectComposer(path, recipient.recipientId, recipient.recipientName)
+                                )
+                            },
+                            onNavigateToFeed = { navController.popBackStackSafely() },
+                            onNavigateToMap = { navController.popBackStackSafely() },
+                            onNavigateToFriends = { navController.popBackStackSafely() },
+                            onNavigateToInbox = { navController.popBackStackSafely() },
+                            onNavigateToProfile = { navController.popBackStackSafely() }
+                        )
+                    }
+
+                    // Camera mở từ màn Địa danh: chụp xong sang Composer đã chọn sẵn địa danh
+                    // (Huỷ ở Composer quay lại camera để chụp lại; gửi xong về thẳng màn Địa danh)
+                    composable<Route.LandmarkCamera> { entry ->
+                        val landmarkId = entry.toRoute<Route.LandmarkCamera>().landmarkId
+                        CameraRoute(
+                            onNavigateToComposer = { path -> navController.navigateSingleTop(Route.Composer(path, landmarkId)) },
+                            onNavigateToFeed = { navController.popBackStackSafely() },
+                            onNavigateToMap = { navController.popBackStackSafely() },
+                            onNavigateToFriends = { navController.navigateSingleTop(Route.Friends) },
+                            onNavigateToInbox = { navController.navigateSingleTop(Route.Inbox) },
+                            onNavigateToProfile = { userId -> navController.navigateSingleTop(Route.Profile(userId)) }
+                        )
+                    }
+
+                    onboardingScreen(navController)
+
+                    loginScreen(navController)
+
+                    registerScreen(navController)
+
+                    verifyEmailScreen(navController)
+
+                    forgotPasswordScreen(navController)
+
+                    setupProfileScreen(navController)
+
+                    feedScreen(navController)
+
+                    composerScreen(navController)
+
+                    mapScreen(navController)
+
+                    regionAlbumScreen(navController)
+
+                    landmarkScreen(navController)
+
+                    postDetailScreen(navController)
+
+                    profileScreen(navController)
+
+                    friendsScreen(navController)
+
+                    addFriendScreen(navController)
+
+                    notificationsScreen(navController)
+
+                    inboxScreen(navController)
+
+                    chatScreen(navController)
+
+                    settingsScreen(navController)
+
+                    searchScreen(navController)
                 }
-            )
+
+                // Gọi đủ tên gói: trong Box nằm trong Row, tên ngắn sẽ khớp RowScope.AnimatedVisibility (lỗi DSL scope)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showBar,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    enter = slideInVertically(
+                        initialOffsetY = { it },
+                        animationSpec = tween(NAV_ANIM_DURATION)
+                    ) + fadeIn(animationSpec = tween(NAV_ANIM_DURATION)),
+                    exit = slideOutVertically(
+                        targetOffsetY = { it },
+                        animationSpec = tween(NAV_ANIM_DURATION)
+                    ) + fadeOut(animationSpec = tween(NAV_ANIM_DURATION))
+                ) {
+                    LokapBottomNavBar(
+                        currentTab = lastSelectedTab,
+                        onTabSelected = onTabSelected
+                    )
+                }
+            }
         }
     }
 }

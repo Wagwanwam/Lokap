@@ -2,7 +2,9 @@ package vn.nhom2.lokap.feature.feed
 
 import androidx.compose.runtime.Immutable
 import java.time.Instant
+import vn.nhom2.lokap.data.location.ProvinceCatalog
 import vn.nhom2.lokap.domain.model.*
+
 enum class FeedTab(val labelVi: String) {
     EXPLORE("Khám phá"),
     FRIENDS("Bạn bè")
@@ -131,4 +133,12 @@ sealed interface FeedEffect {
     data class NavigateToRegionAlbum(val level: String, val code: String) : FeedEffect
     data class NavigateToProfile(val userId: String) : FeedEffect
     data class ShowMessage(val message: String) : FeedEffect
+}
+
+/** Chọn tỉnh theo địa chỉ, không khớp nội dung chú thích hoặc địa danh trùng tên. */
+internal fun PostLocation.matchesProvince(selected: String): Boolean {
+    fun String.normalized() = trim().lowercase().removePrefix("thành phố ").removePrefix("tỉnh ")
+        .removePrefix("tp. ").removePrefix("tp ").let { if (it == "thừa thiên huế") "huế" else it }
+    val name = provinceCode?.let(ProvinceCatalog::findByCode)?.name ?: provinceName
+    return !name.isNullOrBlank() && name.normalized() == selected.normalized()
 }

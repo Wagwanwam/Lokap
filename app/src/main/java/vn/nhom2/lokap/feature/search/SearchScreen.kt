@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.HowToReg
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Schedule
@@ -60,6 +61,8 @@ import kotlinx.coroutines.launch
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.Route
@@ -157,7 +160,9 @@ fun SearchScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding()
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+            .imePadding()
+            .centeredMaxWidth(720.dp)
     ) {
 
         Row(
@@ -244,21 +249,28 @@ fun SearchScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = spacing.md, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(start = spacing.md, end = spacing.xs),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Gợi ý tìm kiếm",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textTertiary
+                    color = colors.textTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                Text(
-                    text = "Xoá",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.primary,
-                    modifier = Modifier.clickable { onAction(SearchAction.ClearRecentSearches) }
-                )
+                IconButton(
+                    onClick = { onAction(SearchAction.ClearRecentSearches) },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Xoá gợi ý",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
             }
 
             Row(
@@ -324,13 +336,15 @@ fun SearchScreen(
                         Icon(
                             imageVector = Icons.Rounded.People,
                             contentDescription = null,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                         Text(
                             text = "Mọi người (${uiState.userResults.size})",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (uiState.selectedTab == SearchTab.PEOPLE) FontWeight.Bold else FontWeight.Medium
-                            )
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -347,13 +361,15 @@ fun SearchScreen(
                         Icon(
                             imageVector = Icons.Rounded.Place,
                             contentDescription = null,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                         Text(
                             text = "Địa danh (${uiState.placeResults.size})",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (uiState.selectedTab == SearchTab.PLACES) FontWeight.Bold else FontWeight.Medium
-                            )
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -605,5 +621,24 @@ private fun SearchPlaceItem(
                 modifier = Modifier.size(22.dp)
             )
         }
+    }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun SearchScreenAdaptivePreview() {
+    LokapTheme {
+        SearchScreen(
+            uiState = SearchUiState(
+                recentSearches = listOf("Hội An", "minhkhoi", "Cầu Rồng"),
+                userResults = listOf(
+                    User(id = "u1", username = "nguyen_van_an_khang", displayName = "Nguyễn Văn An Khang Thịnh", avatarUrl = null),
+                    User(id = "u2", username = "minhkhoi", displayName = "Minh Khôi", avatarUrl = null),
+                    User(id = "u3", username = "thuha", displayName = "Thu Hà", avatarUrl = null)
+                ),
+                friendStatuses = mapOf("u2" to FriendStatus.REQUEST_SENT, "u3" to FriendStatus.FRIENDS)
+            ),
+            onAction = {}
+        )
     }
 }

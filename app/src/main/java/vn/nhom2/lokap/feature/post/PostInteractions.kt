@@ -32,9 +32,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.domain.model.Reaction
 
@@ -207,7 +209,7 @@ fun ReactionPickerMenu(
                 val count = counts[emoji] ?: 0
                 Column(
                     modifier = Modifier
-                        .size(52.dp)
+                        .sizeIn(minWidth = 52.dp, minHeight = 52.dp)
                         .clip(CircleShape)
                         .background(if (isSelected) colors.primary.copy(alpha = 0.18f) else Color.Transparent)
                         .clickable(
@@ -238,6 +240,7 @@ fun ReactionPickerMenu(
 /**
  * Thanh dưới ảnh của bạn bè (kiểu Locket): gõ tin nhắn → gửi vào Chat kèm ảnh này.
  * Chưa gõ gì thì hiện 3 emoji thả nhanh + nút mở đủ 5 emoji; đang gõ thì thay bằng nút Gửi.
+ * Chữ lớn hoặc máy hẹp: bỏ 3 emoji nhanh, chỉ giữ nút mở đủ 5 emoji để ô nhập còn đọc được.
  */
 @Composable
 fun PhotoMessageBar(
@@ -256,6 +259,7 @@ fun PhotoMessageBar(
     val spacing = LokapTheme.spacing
     val focusManager = LocalFocusManager.current
     var pickerOpen by remember { mutableStateOf(false) }
+    val quick = showQuickReactions && !isLargeFont() && !LokapTheme.windowClass.isNarrow
     val canSend = text.isNotBlank() && !isSending
     val submit = {
         if (canSend) {
@@ -285,7 +289,8 @@ fun PhotoMessageBar(
                     text = "Gửi tin nhắn…",
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.textSecondary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             BasicTextField(
@@ -304,30 +309,32 @@ fun PhotoMessageBar(
         }
 
         if (text.isBlank() && !isSending && showQuickReactions) {
-            QUICK_REACTIONS.forEach { emoji ->
-                val isSelected = emoji == myReaction
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(if (isSelected) colors.primary.copy(alpha = 0.18f) else Color.Transparent)
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = if (isSelected) "Bỏ cảm xúc" else "Thả cảm xúc"
-                        ) { onReact(emoji) }
-                        .semantics {
-                            selected = isSelected
-                            contentDescription = emoji
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(text = emoji, fontSize = 26.sp)
+            if (quick) {
+                QUICK_REACTIONS.forEach { emoji ->
+                    val isSelected = emoji == myReaction
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) colors.primary.copy(alpha = 0.18f) else Color.Transparent)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = if (isSelected) "Bỏ cảm xúc" else "Thả cảm xúc"
+                            ) { onReact(emoji) }
+                            .semantics {
+                                selected = isSelected
+                                contentDescription = emoji
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = emoji, fontSize = 26.sp)
+                    }
                 }
             }
             Box {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClickLabel = "Thêm cảm xúc") { pickerOpen = true },
                     contentAlignment = Alignment.Center
@@ -353,7 +360,7 @@ fun PhotoMessageBar(
         } else {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(CircleShape)
                     .background(if (canSend) colors.primary else colors.surface)
                     .clickable(enabled = canSend, role = Role.Button, onClickLabel = "Gửi", onClick = submit),

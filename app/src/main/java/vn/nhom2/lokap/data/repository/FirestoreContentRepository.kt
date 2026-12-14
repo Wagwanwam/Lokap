@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.data.repository
 
+import com.google.android.gms.tasks.Task
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.*
 import java.time.Instant
@@ -11,6 +12,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
+import vn.nhom2.lokap.core.notifications.PushTrigger
 import vn.nhom2.lokap.data.remote.*
 import vn.nhom2.lokap.domain.model.*
 import vn.nhom2.lokap.domain.repository.*
@@ -20,7 +23,9 @@ import vn.nhom2.lokap.feature.chat.ChatThemeConfig
 @OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class FirestoreContentRepository @Inject constructor(
-    private val dbLazy: dagger.Lazy<FirebaseFirestore>, private val auth: AuthRepository
+    private val dbLazy: dagger.Lazy<FirebaseFirestore>, private val auth: AuthRepository,
+    private val push: PushTrigger,
+    private val graph: FirestoreGraph
 ) : MessagingRepository, CommentRepository, NotificationRepository {
     private val db get() = dbLazy.get()
     private fun me() = auth.currentUser.value?.id ?: error("Bạn cần đăng nhập lại")
@@ -31,20 +36,29 @@ class FirestoreContentRepository @Inject constructor(
     private fun notices(uid: String) = db.collection("users").document(uid).collection("notifications")
     private suspend fun user(id: String) = db.collection("users").document(id).get().await().toUser()
         ?: User(id = id, username = "", displayName = "Tài khoản đã xoá", avatarUrl = null, bio = "")
+    /** Chỉ tải hồ sơ của id chưa có trong bộ nhớ đệm của flow (mỗi lượt vote/đọc không đọc lại mọi tác giả). */
+    private suspend fun MutableMap<String, User>.loadMissing(ids: Collection<String>) {
+        ids.distinct().filterNot { it in this }.forEach { put(it, user(it)) }
+    }
 
     override fun observeInbox(): Flow<Result<List<Conversation>>> = sessions().flatMapLatest { uid ->
         if (uid == null) flowOf(Result.success(emptyList())) else conversations().whereArrayContains("members", uid).watch()
             // Chỉ dựng lại chatFlow khi tập cuộc trò chuyện đổi; readAt, tin mới đã có listener riêng trong từng chatFlow
             .map { docs -> docs.map { it.id }.toSet() }.distinctUntilChanged()
             .flatMapLatest { ids ->
+                // Các dòng hộp thư chạy song song: dùng map an toàn luồng
+                val profiles = java.util.concurrent.ConcurrentHashMap<String, User>()
                 if (ids.isEmpty()) flowOf(emptyList()) else combine(ids.map { conversationId ->
-                    chatFlow(conversationId, uid).map { it.conversation }
+                    inboxFlow(conversationId, uid, profiles)
                 }) { chats -> chats.filterNotNull().sortedByDescending { it.lastMessageAt } }
             }.flowOn(Dispatchers.Default).asResults()
     }
     override fun observeChat(id: String): Flow<Result<ChatData>> = sessions().flatMapLatest { uid ->
         if (uid == null) flowOf(Result.success(ChatData(null, emptyList()))) else chatFlow(id, uid).flowOn(Dispatchers.Default).asResults()
     }
+    // Tránh mất độ chính xác giữa hai tin cách nhau dưới một mili giây.
+    private fun Timestamp.asInstant() = Instant.ofEpochSecond(seconds, nanoseconds.toLong())
+
     private fun chatFlow(id: String, uid: String): Flow<ChatData> = combine(
         // Tin nhắn đọc hasPendingWrites (Đang gửi / Đã gửi) nên cần cả thay đổi chỉ có metadata
         conversations().document(id).watch(), messages(id).orderBy("createdAt").watch(MetadataChanges.INCLUDE)
@@ -53,12 +67,12 @@ class FirestoreContentRepository @Inject constructor(
         val members = (conv.get("members") as? List<*>)?.filterIsInstance<String>().orEmpty()
         val otherId = members.firstOrNull { it != uid } ?: return@combine ChatData(null, emptyList())
         val readAt = conv.get("readAt") as? Map<*, *> ?: emptyMap<Any, Any>()
-        val myRead = (readAt[uid] as? Timestamp)?.toDate()?.toInstant() ?: Instant.EPOCH
-        val theirRead = (readAt[otherId] as? Timestamp)?.toDate()?.toInstant() ?: Instant.EPOCH
+        val myRead = (readAt[uid] as? Timestamp)?.asInstant() ?: Instant.EPOCH
+        val theirRead = (readAt[otherId] as? Timestamp)?.asInstant() ?: Instant.EPOCH
         val friend = user(otherId)
         val me = auth.currentUser.value?.takeIf { it.id == uid }
         val list = docs.map { d ->
-            val created = d.getTimestamp("createdAt")?.toDate()?.toInstant() ?: Instant.now()
+            val created = d.getTimestamp("createdAt")?.asInstant() ?: Instant.now()
             val replyTo = (d.get("replyTo") as? Map<*, *>)?.let { r ->
                 // Ảnh được trả lời luôn là của 1 trong 2 người (rules ép): lấy tên/ảnh đại diện mới nhất của người đó
                 photoReply(r, if (r["authorId"] == otherId) friend else me)
@@ -69,14 +83,76 @@ class FirestoreContentRepository @Inject constructor(
         }
         ChatData(Conversation(id, friend, list.lastOrNull()?.body.orEmpty(),
             list.lastOrNull()?.createdAt ?: conv.getTimestamp("createdAt")?.toDate()?.toInstant() ?: Instant.EPOCH,
-            list.count { it.senderId != uid && it.createdAt.isAfter(myRead) }), list)
+            list.count { it.senderId != uid && it.createdAt.isAfter(myRead) },
+            lastIncomingAt = list.lastOrNull { it.senderId != uid }?.createdAt), list)
     }
+    /**
+     * Một dòng của hộp thư: chỉ nghe tin cuối + các tin sau mốc đã đọc (tối đa [UNREAD_CAP]), không tải cả lịch sử
+     * của mọi cuộc trò chuyện mỗi lần mở app (gói Spark chỉ có 50k lượt đọc/ngày).
+     */
+    private fun inboxFlow(id: String, uid: String, profiles: MutableMap<String, User>): Flow<Conversation?> =
+        conversations().document(id).watch().flatMapLatest { conv ->
+            val members = (conv.get("members") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            val otherId = members.firstOrNull { it != uid }
+            if (!conv.exists() || otherId == null) return@flatMapLatest flowOf(null)
+            val myRead = (conv.get("readAt") as? Map<*, *>)?.get(uid) as? Timestamp ?: Timestamp(0, 0)
+            combine(
+                messages(id).orderBy("createdAt").limitToLast(1).watch(),
+                messages(id).whereGreaterThan("createdAt", myRead).orderBy("createdAt").limit(UNREAD_CAP).watch()
+            ) { last, after ->
+                profiles.loadMissing(listOf(otherId))
+                val lastDoc = last.lastOrNull()
+                val incoming = after.filter { it.getString("senderId") != uid }
+                fun DocumentSnapshot.at() = getTimestamp("createdAt")?.asInstant()
+                Conversation(
+                    id, profiles.getValue(otherId), lastDoc?.getString("body").orEmpty(),
+                    lastDoc?.at() ?: conv.getTimestamp("createdAt")?.asInstant() ?: Instant.EPOCH,
+                    incoming.size,
+                    lastIncomingAt = incoming.lastOrNull()?.at()
+                        ?: lastDoc?.takeIf { it.getString("senderId") != uid }?.at()
+                )
+            }
+        }
+
+    // Hội thoại vẫn tồn tại sau khi huỷ kết bạn. Mã hội thoại và mã quan hệ là cùng một cặp.
+    // Gửi/xoá tin không đọc quan hệ từ máy chủ (mất mạng vẫn xếp hàng được): rules kiểm tra bạn bè và chặn lúc commit.
+    private fun friendship(id: String) = db.collection(Fs.FRIENDSHIPS).document(id)
+
+    /** Người còn lại của hội thoại, suy từ mã cặp (uidNhỏ_uidLớn) nên không cần mạng. */
+    private fun peerOf(id: String, uid: String): String {
+        val other = when {
+            id.startsWith(uid + "_") -> id.removePrefix(uid + "_")
+            id.endsWith("_" + uid) -> id.removeSuffix("_" + uid)
+            else -> null
+        }
+        if (other.isNullOrBlank() || other == uid || Fs.pairId(uid, other) != id) throw AppException("Không thể nhắn tin cho người này")
+        return other
+    }
+
+    /**
+     * Chờ máy chủ xác nhận tối đa [WRITE_ACK_TIMEOUT_MS]. Mất mạng thì lệnh ghi vẫn nằm trong hàng đợi của Firestore
+     * (tin hiện "Đang gửi", tự gửi khi có mạng) nên không giữ nút gửi chờ mãi.
+     */
+    private suspend fun Task<Void>.awaitOrQueued() {
+        withTimeoutOrNull(WRITE_ACK_TIMEOUT_MS) { this@awaitOrQueued.await() }
+    }
+
+    private fun DocumentSnapshot.requireMessagingPeer(uid: String): String {
+        val members = (get(Fs.PAIR_USERS) as? List<*>)?.filterIsInstance<String>().orEmpty()
+        val other = members.singleOrNull { it != uid }
+        if (getString(Fs.STATUS) != Fs.ACCEPTED || other == null || uid !in members ||
+            Fs.pairId(uid, other) != id
+        ) throw AppException("Không thể nhắn tin cho người này")
+        return other
+    }
+
     override suspend fun openConversation(userId: String): Result<String> = call {
         val uid = me()
         require(userId != uid) { "Hãy chọn một người bạn để nhắn tin" }
         val id = Fs.pairId(uid, userId)
         val ref = conversations().document(id)
         db.runTransaction { tx ->
+            tx.get(friendship(id)).requireMessagingPeer(uid)
             if (!tx.get(ref).exists()) tx.set(ref, mapOf("members" to listOf(uid, userId).sorted(),
                 "createdAt" to FieldValue.serverTimestamp(), "readAt" to emptyMap<String, Any>()))
         }.await()
@@ -84,17 +160,25 @@ class FirestoreContentRepository @Inject constructor(
     }
     override suspend fun send(id: String, body: String, replyTo: Post?): Result<Unit> = call {
         val uid = me(); val text = validText(body)
-        val conv = conversations().document(id).get(Source.SERVER).await()
-        val other = (conv.get("members") as List<*>).filterIsInstance<String>().single { it != uid }
+        val other = peerOf(id, uid)
         val reply = replyTo?.let { photoReplyData(it.id) }
         val ref = messages(id).document()
         val data = mutableMapOf<String, Any?>("senderId" to uid, "body" to text,
             "createdAt" to FieldValue.serverTimestamp(), "updatedAt" to FieldValue.serverTimestamp())
         if (reply != null) data["replyTo"] = reply
-        db.batch().apply {
+        val commit = db.batch().apply {
             set(ref, data)
             set(notices(other).document("message_" + ref.id), notificationData("NEW_MESSAGE", uid, conversationId = id, sourceId = ref.id))
-        }.commit().await()
+        }.commit()
+        // Push chỉ gọi khi máy chủ đã nhận tin, kể cả khi tin xếp hàng lúc mất mạng rồi mới gửi được
+        commit.addOnSuccessListener { push.notify(uid, other, "message_" + ref.id) }
+        try {
+            commit.awaitOrQueued()
+        } catch (e: FirebaseFirestoreException) {
+            // Rules từ chối: không còn là bạn hoặc một bên đã chặn
+            if (e.isPermissionDenied) throw AppException("Không thể nhắn tin cho người này", cause = e)
+            throw e
+        }
     }
     /**
      * Ảnh kèm tin nhắn: chép đúng các trường của bài trên server (rules so authorId, imageUrl với bài gốc),
@@ -121,13 +205,35 @@ class FirestoreContentRepository @Inject constructor(
             reactions = emptyList(), myReaction = null, sendState = PostSendState.SENT)
     }
     override suspend fun edit(id: String, messageId: String, body: String): Result<Unit> = call {
-        messages(id).document(messageId).update(mapOf("body" to validText(body), "updatedAt" to FieldValue.serverTimestamp())).await(); Unit
+        val uid = me()
+        val text = validText(body)
+        db.runTransaction { tx ->
+            tx.get(friendship(id)).requireMessagingPeer(uid)
+            tx.update(messages(id).document(messageId), mapOf("body" to text, "updatedAt" to FieldValue.serverTimestamp()))
+            Unit
+        }.await()
     }
     override suspend fun delete(id: String, messageId: String): Result<Unit> = call {
-        messages(id).document(messageId).delete().await(); Unit
+        val other = peerOf(id, me())
+        // Xoá luôn thông báo "tin nhắn mới" của người nhận trong cùng batch (rules cho phép cả khi thông báo đã bị xoá)
+        db.batch().apply {
+            delete(messages(id).document(messageId))
+            delete(notices(other).document("message_$messageId"))
+        }.commit().awaitOrQueued()
     }
-    override suspend fun markRead(id: String): Result<Unit> = call {
-        conversations().document(id).update(FieldPath.of("readAt", me()), FieldValue.serverTimestamp()).await(); Unit
+    override suspend fun markRead(id: String, through: Instant): Result<Unit> = call {
+        val uid = me()
+        val ref = conversations().document(id)
+        val cursor = Timestamp(through.epochSecond, through.nano)
+        try {
+            ref.update(FieldPath.of("readAt", uid), cursor).await()
+        } catch (e: FirebaseFirestoreException) {
+            // Một máy khác có thể đã xác nhận tin mới hơn trong lúc máy này mất mạng.
+            if (!e.isPermissionDenied) throw e
+            val latest = ref.get(Source.SERVER).await().get("readAt") as? Map<*, *>
+            if ((latest?.get(uid) as? Timestamp)?.let { it >= cursor } != true) throw e
+        }
+        Unit
     }
     private fun preference(uid: String, id: String) = db.collection("users").document(uid).collection("chatPreferences").document(id)
     override fun observeTheme(id: String): Flow<ChatThemeConfig> = sessions().flatMapLatest { uid ->
@@ -136,11 +242,21 @@ class FirestoreContentRepository @Inject constructor(
         }.catch { emit(ChatThemeConfig()) }
     }
     override suspend fun saveTheme(id: String, theme: ChatThemeConfig): Result<Unit> = call {
-        preference(me(), id).set(mapOf("presetId" to theme.presetId, "customWallpaperUri" to theme.customWallpaperUri, "wallpaperAlignment" to theme.wallpaperAlignment)).await(); Unit
+        // Mất mạng: nền mới áp dụng ngay từ cache, ghi lên máy chủ khi có mạng (không giữ isSaving)
+        preference(me(), id).set(mapOf("presetId" to theme.presetId, "customWallpaperUri" to theme.customWallpaperUri, "wallpaperAlignment" to theme.wallpaperAlignment)).awaitOrQueued()
     }
+    // Ẩn cả bình luận và thông báo liên quan khi một bên chặn, không xóa lịch sử của tài khoản.
+    private fun Query.visibleBy(uid: String, field: String): Flow<List<DocumentSnapshot>> =
+        combine(watch(), graph.live.map { it?.takeIf { state -> state.uid == uid }?.excluded }
+            .distinctUntilChanged()) { docs, hidden ->
+            if (hidden == null) emptyList() else docs.filterNot { it.getString(field) in hidden }
+        }
+
     override fun observeComments(postId: String): Flow<Result<List<PostComment>>> = sessions().flatMapLatest { uid ->
-        if (uid == null) flowOf(Result.success(emptyList())) else comments(postId).orderBy("createdAt").watch().map { docs ->
-            val authors = docs.mapNotNull { it.getString("authorId") }.distinct().associateWith { user(it) }
+        // Hồ sơ tác giả giữ trong phạm vi flow: snapshot mới (vote, sửa) chỉ tải tác giả chưa có
+        val authors = mutableMapOf<String, User>()
+        if (uid == null) flowOf(Result.success(emptyList())) else comments(postId).orderBy("createdAt").visibleBy(uid, "authorId").map { docs ->
+            authors.loadMissing(docs.mapNotNull { it.getString("authorId") })
             docs.map { d ->
                 val votes = d.get("votes") as? Map<*, *> ?: emptyMap<Any, Any>()
                 PostComment(d.id, authors.getValue(d.getString("authorId")!!), d.getString("content").orEmpty(), d.getString("parentId"),
@@ -151,7 +267,7 @@ class FirestoreContentRepository @Inject constructor(
     }
     // Cùng truy vấn với observeComments (trả lời nằm chung collection) nhưng chỉ đếm: không dựng PostComment, không tải tác giả
     override fun observeCommentCount(postId: String): Flow<Int> = sessions().flatMapLatest { uid ->
-        if (uid == null) flowOf(0) else comments(postId).orderBy("createdAt").watchCount().catch { emit(0) }
+        if (uid == null) flowOf(0) else comments(postId).orderBy("createdAt").visibleBy(uid, "authorId").map { it.size }.catch { emit(0) }
     }.distinctUntilChanged()
     override suspend fun add(postId: String, content: String, parentId: String?): Result<Unit> = call {
         val uid = me(); val text = validText(content)
@@ -163,6 +279,7 @@ class FirestoreContentRepository @Inject constructor(
                 "createdAt" to FieldValue.serverTimestamp(), "updatedAt" to FieldValue.serverTimestamp(), "votes" to emptyMap<String, Int>()))
             if (owner != uid) set(notices(owner).document("comment_" + ref.id), notificationData("COMMENT", uid, postId = postId, sourceId = ref.id))
         }.commit().await()
+        if (owner != uid) push.notify(uid, owner, "comment_" + ref.id)
     }
     override suspend fun editComment(postId: String, id: String, content: String): Result<Unit> = call {
         comments(postId).document(id).update(mapOf("content" to validText(content), "updatedAt" to FieldValue.serverTimestamp())).await(); Unit
@@ -177,10 +294,16 @@ class FirestoreContentRepository @Inject constructor(
         }.await(); Unit
     }
     override fun observeNotifications(): Flow<Result<List<AppNotification>>> = sessions().flatMapLatest { uid ->
-        if (uid == null) flowOf(Result.success(emptyList())) else notices(uid).orderBy("createdAt", Query.Direction.DESCENDING).watch().map { docs ->
-            val actors = docs.mapNotNull { it.getString("actorId") }.distinct().associateWith { user(it) }
+        // Như bình luận: hồ sơ người gửi giữ trong phạm vi flow, chỉ tải id mới
+        val actors = mutableMapOf<String, User>()
+        if (uid == null) flowOf(Result.success(emptyList())) else notices(uid).orderBy("createdAt", Query.Direction.DESCENDING).limit(100)
+            .visibleBy(uid, "actorId").map { docs ->
+            actors.loadMissing(docs.mapNotNull { it.getString("actorId") })
             docs.mapNotNull { d ->
-                val type = runCatching { NotificationType.valueOf(d.getString("type").orEmpty()) }.getOrNull() ?: return@mapNotNull null
+                val rawType = d.getString("type").orEmpty()
+                // Địa danh bị ẩn hiện giống bài bị ẩn (cảnh báo, không có người gửi), chỉ khác chữ
+                val type = (if (rawType == LANDMARK_HIDDEN) NotificationType.POST_HIDDEN
+                    else runCatching { NotificationType.valueOf(rawType) }.getOrNull()) ?: return@mapNotNull null
                 val actor = actors[d.getString("actorId")]
                 val text = when (type) {
                     NotificationType.NEW_MESSAGE -> "đã gửi bạn một tin nhắn"
@@ -189,7 +312,8 @@ class FirestoreContentRepository @Inject constructor(
                     NotificationType.FRIEND_ACCEPTED -> "đã chấp nhận lời mời kết bạn"
                     NotificationType.REACTION -> "đã bày tỏ cảm xúc về bài viết của bạn"
                     NotificationType.NEW_POST -> "đã chia sẻ một khoảnh khắc mới"
-                    NotificationType.POST_HIDDEN -> "Bài viết đã bị ẩn"
+                    NotificationType.POST_HIDDEN -> if (rawType == LANDMARK_HIDDEN) "Địa danh bạn tạo đã bị ẩn vì bị nhiều người báo cáo"
+                        else "Bài viết của bạn đã bị ẩn vì bị nhiều người báo cáo"
                 }
                 AppNotification(d.id, type, actor, d.getString("postId"), listOfNotNull(actor?.displayName, text).joinToString(" "),
                     d.getTimestamp("createdAt")?.toDate()?.toInstant() ?: Instant.now(), d.getBoolean("isRead") ?: false, d.getString("conversationId"))
@@ -198,7 +322,7 @@ class FirestoreContentRepository @Inject constructor(
     }
     // Huy hiệu chuông chỉ cần số chưa đọc: tối đa 100 (BadgeDot hiện "99+"), không dựng AppNotification
     override fun observeUnreadCount(): Flow<Int> = sessions().flatMapLatest { uid ->
-        if (uid == null) flowOf(0) else notices(uid).whereEqualTo("isRead", false).limit(100).watchCount().catch { emit(0) }
+        if (uid == null) flowOf(0) else notices(uid).whereEqualTo("isRead", false).limit(100).visibleBy(uid, "actorId").map { it.size }.catch { emit(0) }
     }.distinctUntilChanged()
     override suspend fun markNotificationRead(id: String, read: Boolean): Result<Unit> = call { notices(me()).document(id).update("isRead", read).await(); Unit }
     override suspend fun markAllRead(): Result<Unit> = call {
@@ -210,6 +334,13 @@ class FirestoreContentRepository @Inject constructor(
     private fun validText(value: String): String = value.trim().also { require(it.isNotEmpty() && it.length <= 1000) { "Nội dung phải có từ 1 đến 1000 ký tự" } }
     private suspend fun <T> call(block: suspend () -> T): Result<T> = try { Result.success(block()) }
         catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e.toAppException()) }
+
+    private companion object {
+        /** Có mạng thì máy chủ trả lời (kể cả rules từ chối) trong khoảng này; quá hạn coi như đang xếp hàng. */
+        const val WRITE_ACK_TIMEOUT_MS = 4_000L
+        /** Hộp thư đếm tối đa chừng này tin chưa đọc mỗi cuộc trò chuyện (đủ để hiện "99+"). */
+        const val UNREAD_CAP = 100L
+    }
 }
 
 internal fun notificationData(type: String, actorId: String, postId: String? = null, conversationId: String? = null, sourceId: String): Map<String, Any?> =
@@ -229,11 +360,6 @@ internal fun DocumentReference.watch(meta: MetadataChanges = MetadataChanges.EXC
     }
     awaitClose { listener.remove() }
 }.conflate()
-/** Chỉ đếm số document khớp truy vấn: không dựng object, không đọc thêm. */
-private fun Query.watchCount(): Flow<Int> = callbackFlow {
-    val listener = addSnapshotListener(MetadataChanges.EXCLUDE) { snap, error ->
-        if (error != null) close(error) else if (snap != null) trySend(snap.size())
-    }
-    awaitClose { listener.remove() }
-}.conflate()
+private const val LANDMARK_HIDDEN = "LANDMARK_HIDDEN"
+
 private fun <T> Flow<T>.asResults(): Flow<Result<T>> = map { Result.success(it) }.catch { emit(Result.failure(it.toAppException())) }

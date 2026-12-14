@@ -1,11 +1,15 @@
 package vn.nhom2.lokap
 
+import android.Manifest
+import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -13,17 +17,46 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
+import kotlinx.coroutines.launch
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.ThemeManager
 import vn.nhom2.lokap.core.designsystem.theme.ThemeMode
 import vn.nhom2.lokap.core.navigation.AppNavHost
+import vn.nhom2.lokap.core.notifications.PushNotificationIntents
+import vn.nhom2.lokap.core.notifications.PushNotificationPayload
+import vn.nhom2.lokap.core.notifications.registration.PushRegistrationManager
+import vn.nhom2.lokap.core.permissions.NotificationPermission
+import vn.nhom2.lokap.domain.repository.AuthRepository
+import vn.nhom2.lokap.domain.repository.AuthSession
+import vn.nhom2.lokap.domain.repository.NotificationRepository
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    @Inject lateinit var auth: AuthRepository
+    @Inject lateinit var pushRegistration: PushRegistrationManager
+    @Inject lateinit var notifications: NotificationRepository
+
+    private var pendingPush by mutableStateOf<PushNotificationPayload?>(null)
+    private var handledPushKey: String? = null
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { pushRegistration.refreshRegistration() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handledPushKey = savedInstanceState?.getString("handled_push_key")
+        pendingPush = PushNotificationIntents.read(this, intent)?.takeUnless {
+            handledPushKey == "${it.recipientId}/${it.notificationId}"
+        }
         setContent {
+            val session by auth.session.collectAsStateWithLifecycle()
+            val signedInUserId = (session as? AuthSession.SignedIn)?.user?.id
+            LaunchedEffect(signedInUserId) {
+                if (signedInUserId != null) requestNotificationPermissionOnce()
+            }
             val themeMode by ThemeManager.themeMode.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
             val isDark = when (themeMode) {
@@ -58,7 +91,53 @@ class MainActivity : ComponentActivity() {
                         .fillMaxSize()
                         .background(LokapTheme.colors.background)
                 ) {
-                    AppNavHost()
+                    AppNavHost(
+                        pendingPush = pendingPush,
+                        signedInUserId = signedInUserId,
+                        onPushHandled = ::onPushHandled
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handledPushKey = null
+        pendingPush = PushNotificationIntents.read(this, intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("handled_push_key", handledPushKey)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Reconcile permission changes made in Android Settings, including disabled app notifications.
+        pushRegistration.refreshRegistration()
+    }
+
+    private fun requestNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            NotificationPermission.isGranted(this) || NotificationPermission.wasRequested(this)) return
+        NotificationPermission.markRequested(this)
+        // A previous denial (e.g. onboarding in an older version) is changed through Settings.
+        if (!shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun onPushHandled(payload: PushNotificationPayload) {
+        if (pendingPush != payload) return
+        handledPushKey = "${payload.recipientId}/${payload.notificationId}"
+        pendingPush = null
+        PushNotificationIntents.clear(intent)
+        if (auth.currentUser.value?.id == payload.recipientId) {
+            lifecycleScope.launch {
+                if (auth.currentUser.value?.id == payload.recipientId) {
+                    notifications.markNotificationRead(payload.notificationId)
                 }
             }
         }

@@ -1,5 +1,7 @@
 package vn.nhom2.lokap.feature.settings
 
+import vn.nhom2.lokap.feature.auth.GoogleSignInResult
+import vn.nhom2.lokap.domain.repository.ReauthMethod
 import androidx.compose.runtime.Immutable
 import vn.nhom2.lokap.core.designsystem.theme.ThemeMode
 import vn.nhom2.lokap.domain.model.*
@@ -32,6 +34,11 @@ data class SettingsUiState(
     val showLogoutDialog: Boolean = false,
     val showDeleteAccountDialog: Boolean = false,
     val deleteConfirmTextInput: String = "",
+    /** Xoá tài khoản phải xác thực lại ngay trước đó: mật khẩu, hoặc chọn lại tài khoản Google. */
+    val deleteReauthMethod: ReauthMethod = ReauthMethod.PASSWORD,
+    val deletePasswordInput: String = "",
+    val isDeletingAccount: Boolean = false,
+    val deleteAccountError: String? = null,
     val appVersionLabel: String = "",
     val recoveryPhone: String? = null,
     val linkedEmails: List<String> = emptyList(),
@@ -47,8 +54,9 @@ data class SettingsUiState(
     val showPrivacyPolicy: Boolean = false
 ) {
     val isDeleteConfirmEnabled: Boolean
-        get() = java.text.Normalizer.normalize(deleteConfirmTextInput.trim(), java.text.Normalizer.Form.NFC) in
-            setOf("XOÁ", "XÓA")
+        get() = !isDeletingAccount &&
+            java.text.Normalizer.normalize(deleteConfirmTextInput.trim(), java.text.Normalizer.Form.NFC) in setOf("XOÁ", "XÓA") &&
+            (deleteReauthMethod == ReauthMethod.GOOGLE || deletePasswordInput.isNotBlank())
 }
 
 sealed interface SettingsAction {
@@ -112,7 +120,10 @@ sealed interface SettingsAction {
     data object OpenDeleteAccountDialog : SettingsAction
     data object DismissDeleteAccountDialog : SettingsAction
     data class ChangeDeleteConfirmText(val text: String) : SettingsAction
+    data class ChangeDeletePassword(val text: String) : SettingsAction
     data object ConfirmDeleteAccount : SettingsAction
+    /** Kết quả hộp chọn tài khoản Google khi xác thực lại để xoá tài khoản. */
+    data class DeleteGoogleReauthFinished(val result: GoogleSignInResult) : SettingsAction
 }
 
 sealed interface SettingsEffect {
@@ -121,4 +132,6 @@ sealed interface SettingsEffect {
     data object RequestNotificationPermissionOrOpenSettings : SettingsEffect
     data object OpenAppSettings : SettingsEffect
     data class ShowMessage(val message: String) : SettingsEffect
+    /** Mở hộp chọn tài khoản Google (cần Activity nên làm ở màn hình) để xác thực lại trước khi xoá. */
+    data object LaunchGoogleReauth : SettingsEffect
 }

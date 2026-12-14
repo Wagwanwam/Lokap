@@ -40,34 +40,61 @@ class ChatViewModel @Inject constructor(savedStateHandle: SavedStateHandle,
         observer?.cancel()
         observer = viewModelScope.launch {
             combine(messages.observeChat(conversationId), social.graph) { result, graph -> result to graph }.collect { (result, graph) ->
-                result.fold(onSuccess = { chat ->
-                    latestChat = chat
-                    val conv = chat.conversation
-                    val uid = auth.currentUser.value?.id.orEmpty()
-                    _uiState.update { it.copy(isLoading = false,
-                        errorMessage = if (conv == null) "Không tìm thấy cuộc trò chuyện" else null,
-                        friend = conv?.friend, isFriendStatusValid = conv != null && graph.statusOf(conv.friend.id) == FriendStatus.FRIENDS,
-                        timelineItems = buildReverseTimeline(chat.messages, uid, Instant.now()), now = Instant.now()) }
-                    markVisibleConversationRead()
-                }, onFailure = { error -> _uiState.update { it.copy(isLoading = false, errorMessage = error.message) } })
+                latestChat = result.getOrNull()
+                val conv = latestChat?.conversation
+                val friend = conv?.friend
+                val canMessage = friend != null && graph.canMessageUser(friend.id)
+                val now = Instant.now()
+                val uid = auth.currentUser.value?.id.orEmpty()
+                val chatMessages = latestChat?.messages.orEmpty()
+                val history = if (canMessage) chatMessages else chatMessages.map { it.withoutPhoto() }
+                _uiState.update { state ->
+                    state.copy(
+                        isLoading = false,
+                        errorMessage = result.exceptionOrNull()?.message
+                            ?: if (conv == null) "Không tìm thấy cuộc trò chuyện" else null,
+                        friend = friend,
+                        isFriendStatusValid = canMessage,
+                        editingMessage = state.editingMessage.takeIf { canMessage },
+                        editText = if (canMessage) state.editText else "",
+                        timelineItems = buildReverseTimeline(history, uid, now),
+                        now = now
+                    )
+                }
+                markVisibleConversationRead()
             }
         }
     }
+
+    // Giữ nội dung văn bản của lịch sử, không mở lại ảnh đã bị thu hồi qua bản chụp trong tin nhắn.
+    private fun Message.withoutPhoto(): Message {
+        if (replyToPost == null && attachedPost == null) return this
+        val text = body?.takeUnless { it.isBlank() || it == attachedPost?.caption }
+        return copy(body = text ?: "Ảnh không còn khả dụng", replyToPost = null, attachedPost = null)
+    }
+
+    // Kiểm tra lại tại lúc bấm để xử lý cả sự kiện đến trước khi giao diện kịp cập nhật.
+    private fun canMessageNow(): Boolean {
+        val state = _uiState.value
+        val friendId = state.friend?.id ?: return false
+        return state.isFriendStatusValid && social.graph.value.canMessageUser(friendId)
+    }
+
     /** A retained ViewModel must not acknowledge messages while another screen or app is visible. */
     private fun markVisibleConversationRead() {
         if (!isVisible || isMarkingRead) return
         val chat = latestChat ?: return
         if ((chat.conversation?.unreadCount ?: 0) == 0) return
         val uid = auth.currentUser.value?.id ?: return
-        val incoming = chat.messages.lastOrNull { it.senderId != uid }?.id ?: return
-        if (incoming == acknowledgedIncoming) return
+        val incoming = chat.messages.lastOrNull { it.senderId != uid } ?: return
+        if (incoming.id == acknowledgedIncoming) return
         isMarkingRead = true
         viewModelScope.launch {
             var succeeded = false
             try {
-                messages.markRead(conversationId).fold(
-                    onSuccess = { acknowledgedIncoming = incoming; succeeded = true },
-                    onFailure = { error -> _uiState.update { it.copy(errorMessage = error.message) } }
+                messages.markRead(conversationId, incoming.createdAt).fold(
+                    onSuccess = { acknowledgedIncoming = incoming.id; succeeded = true },
+                    onFailure = { error -> _uiState.update { it.copy(actionError = error.message) } }
                 )
             } finally {
                 isMarkingRead = false
@@ -76,14 +103,15 @@ class ChatViewModel @Inject constructor(savedStateHandle: SavedStateHandle,
             if (succeeded) markVisibleConversationRead()
         }
     }
+    // Lỗi thao tác ghi vào actionError (thông báo ngắn); errorMessage chỉ dành cho lỗi tải cuộc trò chuyện.
     private fun perform(block: suspend () -> Result<Unit>) {
         // Set before scheduling work so rapid events cannot enqueue two mutations.
         if (_uiState.value.isSaving) return
-        _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+        _uiState.update { it.copy(isSaving = true, actionError = null) }
         viewModelScope.launch {
             try {
                 val result = block()
-                _uiState.update { it.copy(errorMessage = result.exceptionOrNull()?.message) }
+                _uiState.update { it.copy(actionError = result.exceptionOrNull()?.message) }
             } finally { _uiState.update { it.copy(isSaving = false) } }
         }
     }
@@ -94,16 +122,19 @@ class ChatViewModel @Inject constructor(savedStateHandle: SavedStateHandle,
                 if (isVisible) markVisibleConversationRead()
             }
             is ChatAction.InputChanged -> _uiState.update { it.copy(inputText = action.text.take(1000)) }
-            ChatAction.SendMessage -> if (_uiState.value.canSend) {
+            ChatAction.SendMessage -> if (_uiState.value.canSend && canMessageNow()) {
                 val text = _uiState.value.inputText
                 perform { messages.send(conversationId, text).onSuccess {
                     _uiState.update { if (it.inputText == text) it.copy(inputText = "") else it }
                 } }
             }
-            is ChatAction.EditMessage -> _uiState.update { it.copy(editingMessage = action.message, editText = action.message.body.orEmpty()) }
+            is ChatAction.EditMessage -> if (canMessageNow()) {
+                _uiState.update { it.copy(editingMessage = action.message, editText = action.message.body.orEmpty()) }
+            }
             is ChatAction.EditTextChanged -> _uiState.update { it.copy(editText = action.text.take(1000)) }
             ChatAction.DismissEdit -> if (!_uiState.value.isSaving) _uiState.update { it.copy(editingMessage = null) }
             ChatAction.SaveEdit -> _uiState.value.editingMessage?.let { msg ->
+                if (!canMessageNow()) return
                 val text = _uiState.value.editText
                 perform { messages.edit(conversationId, msg.id, text).onSuccess { _uiState.update { it.copy(editingMessage = null) } } }
             }
@@ -114,9 +145,18 @@ class ChatViewModel @Inject constructor(savedStateHandle: SavedStateHandle,
             }
             is ChatAction.RetryMessage -> observe()
             ChatAction.RetryLoad -> { observe(); viewModelScope.launch { social.refresh() } }
+            ChatAction.DismissActionError -> _uiState.update { it.copy(actionError = null) }
             ChatAction.NavigateBack -> _effects.trySend(ChatEffect.NavigateBack)
-            ChatAction.OpenCameraForDirectShot -> _effects.trySend(ChatEffect.NavigateToCamera)
-            is ChatAction.OpenPostDetail -> _effects.trySend(ChatEffect.NavigateToPostDetail(action.postId))
+            ChatAction.OpenCameraForDirectShot -> {
+                val state = _uiState.value
+                val friend = state.friend ?: return
+                if (canMessageNow() && friend.id.isNotBlank()) {
+                    _effects.trySend(ChatEffect.NavigateToCamera(friend.id, friend.displayName.ifBlank { friend.username }))
+                }
+            }
+            is ChatAction.OpenPostDetail -> if (canMessageNow()) {
+                _effects.trySend(ChatEffect.NavigateToPostDetail(action.postId))
+            }
             ChatAction.OpenFriendProfile -> _uiState.value.friend?.let { _effects.trySend(ChatEffect.NavigateToProfile(it.id)) }
             ChatAction.OpenThemeSheet -> _uiState.update { it.copy(isThemeSheetVisible = true) }
             ChatAction.DismissThemeSheet -> _uiState.update { it.copy(isThemeSheetVisible = false) }

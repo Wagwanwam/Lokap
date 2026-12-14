@@ -21,7 +21,7 @@ class MessagingLogicTest {
  private fun vm() = ChatViewModel(SavedStateHandle(mapOf("conversationId" to conv.id)),content,FakeAuthRepository(),FakeSocialRepository())
  @Test fun `send failure retains draft and never invents a response`() = runTest(dispatcher) {
   content.failure=AppException("offline");val vm=vm();vm.onAction(ChatAction.InputChanged("hello"));vm.onAction(ChatAction.SendMessage)
-  assertEquals(1,content.sendCount);assertEquals("hello",vm.uiState.value.inputText);assertEquals("offline",vm.uiState.value.errorMessage)
+  assertEquals(1,content.sendCount);assertEquals("hello",vm.uiState.value.inputText);assertEquals("offline",vm.uiState.value.actionError);assertNull(vm.uiState.value.errorMessage)
   advanceTimeBy(10_000);assertTrue(vm.uiState.value.timelineItems.isEmpty());assertFalse(vm.uiState.value.isFriendTyping)
  }
  @Test fun `successful send clears draft but content only appears from listener`() = runTest(dispatcher) {
@@ -32,7 +32,7 @@ class MessagingLogicTest {
  }
  @Test fun `failed edit leaves edit dialog open`() {
   val vm=vm();content.failure=AppException("denied");val msg=Message("m",conv.id,SampleData.currentUser.id,"old",null,null,Instant.now(),PostSendState.SENT,false)
-  vm.onAction(ChatAction.EditMessage(msg));vm.onAction(ChatAction.EditTextChanged("new"));vm.onAction(ChatAction.SaveEdit);assertEquals(msg,vm.uiState.value.editingMessage);assertEquals("denied",vm.uiState.value.errorMessage)
+  vm.onAction(ChatAction.EditMessage(msg));vm.onAction(ChatAction.EditTextChanged("new"));vm.onAction(ChatAction.SaveEdit);assertEquals(msg,vm.uiState.value.editingMessage);assertEquals("denied",vm.uiState.value.actionError)
  }
  @Test fun `notification failure does not navigate or mark read`() = runTest(dispatcher) {
   val n=AppNotification("n",NotificationType.NEW_MESSAGE,conv.friend,null,"message",Instant.now(),false,conv.id);content.notices.value=Result.success(listOf(n));content.failure=AppException("offline")

@@ -14,7 +14,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,16 +41,18 @@ fun RegionCard(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(220.dp)
+            .heightIn(min = 220.dp)
             .clip(shapes.card)
             .background(regionGradient(code, colors.isDark))
             .border(1.dp, colors.outline, shapes.card)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(spacing.lg)
     ) {
-        // Thẻ hẹp (Hộ chiếu vùng miền ở Hồ sơ, rộng ~210dp): thu nhỏ chồng ảnh và tên,
+        // Thẻ hẹp (Hộ chiếu vùng miền ở Hồ sơ, rộng ~210dp) hoặc chữ lớn: thu nhỏ chồng ảnh và tên,
         // nếu không chồng ảnh đè lên "ĐÃ ĐẾN" và tên khu vực.
-        val compact = maxWidth < 280.dp
+        val compact = maxWidth < 280.dp || LocalDensity.current.fontScale >= 1.5f
+        // Chiều cao tối thiểu phần nội dung (đã trừ padding), để tên vẫn nằm sát đáy thẻ
+        val contentMinHeight = minHeight
 
         val polaroidAngles = listOf(-6f, 6f, 0f)
         val polaroidOffsets = listOf(
@@ -109,53 +113,80 @@ fun RegionCard(
             }
         }
 
+        // Pill ở trên, tên ở dưới trong cùng một cột: chữ lớn thì thẻ cao thêm, tên không đè pill.
         Column(
-            modifier = Modifier.align(Alignment.TopStart),
-            verticalArrangement = Arrangement.spacedBy(spacing.sm)
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = contentMinHeight),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
+            Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
 
-            Box(
-                modifier = Modifier
-                    .clip(shapes.pill)
-                    .background(colors.surface.copy(alpha = 0.9f))
-                    .border(0.5.dp, colors.outline, shapes.pill)
-                    .padding(horizontal = spacing.md, vertical = spacing.xs)
-            ) {
-                Text(
-                    text = "$postCount khoảnh khắc",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.textPrimary
-                )
-            }
-
-            if (visited) {
                 Box(
                     modifier = Modifier
-                        .graphicsLayer { rotationZ = -4f }
                         .clip(shapes.pill)
-                        .background(colors.accentLime)
-                        .border(1.dp, colors.outline, shapes.pill)
+                        .background(colors.surface.copy(alpha = 0.9f))
+                        .border(0.5.dp, colors.outline, shapes.pill)
                         .padding(horizontal = spacing.md, vertical = spacing.xs)
                 ) {
                     Text(
-                        text = "ĐÃ ĐẾN",
+                        text = "$postCount khoảnh khắc",
                         style = MaterialTheme.typography.labelLarge,
-                        color = androidx.compose.ui.graphics.Color(0xFF064E3B)
+                        color = colors.textPrimary
                     )
                 }
-            }
-        }
 
-        Text(
-            text = regionName,
-            style = if (compact) {
-                MaterialTheme.typography.displayMedium.copy(fontSize = 24.sp, lineHeight = 30.sp)
-            } else {
-                MaterialTheme.typography.displayMedium
-            },
-            fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
-            color = colors.textPrimary,
-            modifier = Modifier.align(Alignment.BottomStart)
+                if (visited) {
+                    Box(
+                        modifier = Modifier
+                            .graphicsLayer { rotationZ = -4f }
+                            .clip(shapes.pill)
+                            .background(colors.accentLime)
+                            .border(1.dp, colors.outline, shapes.pill)
+                            .padding(horizontal = spacing.md, vertical = spacing.xs)
+                    ) {
+                        Text(
+                            text = "ĐÃ ĐẾN",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = androidx.compose.ui.graphics.Color(0xFF064E3B)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = regionName,
+                style = if (compact) {
+                    MaterialTheme.typography.displayMedium.copy(fontSize = 24.sp, lineHeight = 30.sp)
+                } else {
+                    MaterialTheme.typography.displayMedium
+                },
+                fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+                color = colors.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacing.sm, end = if (compact) 0.dp else 150.dp)
+            )
+        }
+    }
+}
+
+@Preview(
+    name = "RegionCard - 288dp chữ 2.0",
+    widthDp = 288,
+    fontScale = 2f,
+    showBackground = true,
+    backgroundColor = 0xFF121214
+)
+@Composable
+private fun RegionCardLargeFontPreview() {
+    LokapTheme {
+        RegionCard(
+            code = "tp-ho-chi-minh",
+            regionName = "Thành phố Hồ Chí Minh",
+            photoUrls = emptyList(),
+            postCount = 12,
+            visited = true
         )
     }
 }

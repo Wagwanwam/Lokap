@@ -8,8 +8,13 @@ sealed interface AuthSession {
     /** Đang khôi phục phiên đã lưu (chưa biết đã đăng nhập hay chưa). */
     data object Loading : AuthSession
     data object SignedOut : AuthSession
-    /** Đã có tài khoản nhưng chưa tạo hồ sơ (username, tên hiển thị). */
+    /** Đã có tài khoản nhưng chưa tạo hồ sơ (username, tên hiển thị) — server đã xác nhận. */
     data class NeedsProfile(val userId: String, val email: String?) : AuthSession
+    /**
+     * Đã đăng nhập nhưng chưa tải được hồ sơ (mất mạng, máy chưa lưu hồ sơ): chưa biết có hồ sơ hay chưa,
+     * nên KHÔNG cho tạo hồ sơ mới; màn Thiết lập hồ sơ hiện nút Thử lại ([AuthRepository.retryProfile]).
+     */
+    data class ProfileUnavailable(val userId: String, val email: String?) : AuthSession
     data class SignedIn(val user: User) : AuthSession
 }
 
@@ -66,6 +71,12 @@ interface AuthRepository {
 
     suspend fun completeProfile(draft: ProfileDraft): Result<User>
 
+    /**
+     * Tải lại hồ sơ khi đang ở [AuthSession.ProfileUnavailable]. Thành công thì phiên thành SignedIn hoặc
+     * NeedsProfile; vẫn mất mạng thì trả lỗi mạng. Mặc định không làm gì (repo giả trong test).
+     */
+    suspend fun retryProfile(): Result<Unit> = Result.success(Unit)
+
     /** Sửa hồ sơ (màn Hồ sơ / Cài đặt). Username trùng → AuthStoreException.UsernameAlreadyTaken. */
     suspend fun updateProfile(displayName: String, username: String, bio: String): Result<User>
 
@@ -78,4 +89,21 @@ interface AuthRepository {
 
     /** Xoá tài khoản và toàn bộ dữ liệu trên Firestore (không hoàn tác). */
     suspend fun deleteAccount(): Result<Unit>
+
+    /** Tài khoản đang đăng nhập xác thực lại bằng gì trước việc nhạy cảm (xoá tài khoản). */
+    fun reauthMethod(): ReauthMethod = ReauthMethod.PASSWORD
+
+    /**
+     * Nhập lại mật khẩu ngay trước khi xoá tài khoản: Firebase (và relay) chỉ cho xoá khi vừa đăng nhập.
+     * Mặc định từ chối: chỉ bản Firebase thật mới xác thực được.
+     */
+    suspend fun reauthenticate(password: String): Result<Unit> =
+        Result.failure(AuthStoreException.Unsupported("Chưa hỗ trợ xác thực lại"))
+
+    /** Như [reauthenticate] cho tài khoản Google: [idToken] lấy từ hộp chọn tài khoản của hệ thống. */
+    suspend fun reauthenticateWithGoogle(idToken: String): Result<Unit> =
+        Result.failure(AuthStoreException.Unsupported("Chưa hỗ trợ xác thực lại"))
 }
+
+/** Cách xác thực lại: tài khoản có mật khẩu thì hỏi mật khẩu, chỉ có Google thì mở hộp chọn tài khoản Google. */
+enum class ReauthMethod { PASSWORD, GOOGLE }

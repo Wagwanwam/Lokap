@@ -57,6 +57,7 @@ class FeedViewModel @Inject constructor(
     private val _effects = Channel<FeedEffect>(Channel.BUFFERED)
     val effects: Flow<FeedEffect> = _effects.receiveAsFlow()
 
+    private var exactProvince = false
     private var cachedPublicPosts: List<Post> = emptyList()
     /**
      * Id bài public: chỉ bài public có bình luận (Khám phá + bài public của bạn bè ở tab Bạn bè, kể cả đang hẹn giờ).
@@ -81,7 +82,8 @@ class FeedViewModel @Inject constructor(
             // Tab Bạn bè = bài bạn bè + ảnh công khai mình / bạn bè đã đăng lại
             combine(posts.friendFeed, posts.friendReposts, ::mergeFriendTimeline).collect { list ->
                 // Có bài trong máy (Room) thì hiện ngay, không đợi server
-                _uiState.update { it.copy(friendPosts = list, isLoading = it.isLoading && list.isEmpty() && it.allPublicPosts.isEmpty()) }
+                _uiState.update { it.copy(friendPosts = list, isLoading = it.isLoading && list.isEmpty() && it.allPublicPosts.isEmpty())
+                    .dropUnavailableActions() }
                 updateFriendFilterOptions()
                 friendPublicPostIds.value = list.filter { it.audience == Audience.PUBLIC }.map { it.id }.toSet()
             }
@@ -96,7 +98,11 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             social.graph.collect { graph ->
                 graphFriends = graph.usersWith(FriendStatus.FRIENDS)
-                _uiState.update { it.copy(friendStatuses = graph.statuses) }
+                _uiState.update { current ->
+                    current.copy(friendStatuses = graph.statuses,
+                        searchResults = current.searchResults.filterNot { it.id in graph.excludedUserIds }
+                    ).dropUnavailableActions()
+                }
                 updateFriendFilterOptions()
                 // Gợi ý suy ra từ graph (bản Firestore): danh sách bạn về muộn thì nạp lại
                 if (_uiState.value.searchQuery.isBlank()) searchUsers("")
@@ -141,6 +147,16 @@ class FeedViewModel @Inject constructor(
         }
     }
 
+    /** Không giữ bình luận đang mở hay bản nháp gửi riêng của ảnh vừa mất quyền xem. */
+    private fun FeedUiState.dropUnavailableActions(): FeedUiState {
+        if (activeCommentPostId == null && messageDrafts.isEmpty()) return this
+        val posts = (friendPosts + allPublicPosts).associateBy { it.id }
+        return copy(
+            activeCommentPostId = activeCommentPostId?.takeIf { it in posts },
+            messageDrafts = messageDrafts.filterKeys { id -> posts[id]?.let(::canMessage) == true }
+        )
+    }
+
     private fun applyProvinceFilter(publicPosts: List<Post>, provinceName: String) {
         val q = provinceName.trim()
         val isAll = q.isEmpty() || q.equals(NATIONWIDE_VIETNAM, ignoreCase = true) ||
@@ -148,17 +164,13 @@ class FeedViewModel @Inject constructor(
 
         val filtered = if (isAll) {
             publicPosts
+        } else if (exactProvince) {
+            publicPosts.filter { it.location.matchesProvince(q) }
         } else {
-            val lowerQ = q.lowercase()
             publicPosts.filter { post ->
-                val pName = post.location.provinceName.orEmpty().lowercase()
-                val place = post.location.placeName.orEmpty().lowercase()
-                val ward = post.location.wardName.orEmpty().lowercase()
-                val caption = post.caption.orEmpty().lowercase()
-                pName.contains(lowerQ) || lowerQ.contains(pName) ||
-                    place.contains(lowerQ) || lowerQ.contains(place) ||
-                    ward.contains(lowerQ) || lowerQ.contains(ward) ||
-                    caption.contains(lowerQ)
+                val loc = post.location
+                listOf(loc.provinceName, loc.placeName, loc.wardName, post.caption)
+                    .any { it?.contains(q, ignoreCase = true) == true }
             }
         }
 
@@ -173,7 +185,7 @@ class FeedViewModel @Inject constructor(
                 landmarkPosts = landmarks,
                 currentProvinceName = if (isAll) NATIONWIDE_VIETNAM else q,
                 locationSearchQuery = if (isAll) "" else q
-            )
+            ).dropUnavailableActions()
         }
     }
 
@@ -308,15 +320,18 @@ class FeedViewModel @Inject constructor(
             is FeedAction.OnToggleFriendRequest -> toggleFriendRequest(action.userId)
 
             is FeedAction.OnSelectProvince -> {
+                exactProvince = true
                 applyProvinceFilter(cachedPublicPosts.ifEmpty { _uiState.value.allPublicPosts }, action.provinceName)
                 _uiState.update { it.copy(isProvincePickerOpen = false, provinceFilterSearch = "") }
             }
 
             is FeedAction.OnLocationSearchQueryChange -> {
+                exactProvince = false
                 applyProvinceFilter(cachedPublicPosts.ifEmpty { _uiState.value.allPublicPosts }, action.query)
             }
 
             FeedAction.OnClearLocationSearch -> {
+                exactProvince = false
                 applyProvinceFilter(cachedPublicPosts.ifEmpty { _uiState.value.allPublicPosts }, NATIONWIDE_VIETNAM)
             }
 
@@ -358,7 +373,10 @@ class FeedViewModel @Inject constructor(
         searchJob = viewModelScope.launch {
             if (query.isNotBlank()) delay(300)
             val result = if (query.isBlank()) social.suggestions() else social.search(query)
-            result.onSuccess { users -> _uiState.update { it.copy(searchResults = users) } }
+            result.onSuccess { users ->
+                val hidden = social.graph.value.excludedUserIds
+                _uiState.update { it.copy(searchResults = users.filterNot { user -> user.id in hidden }) }
+            }
         }
     }
 

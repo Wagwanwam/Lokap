@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +48,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import vn.nhom2.lokap.core.designsystem.adaptive.FormMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.navigateSingleTop
@@ -95,6 +99,7 @@ fun RegisterRoute(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RegisterScreen(
     uiState: RegisterUiState,
@@ -103,6 +108,7 @@ fun RegisterScreen(
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
+    val wc = LokapTheme.windowClass
 
     var emailHadFocus by remember { mutableStateOf(false) }
     var passwordHadFocus by remember { mutableStateOf(false) }
@@ -112,322 +118,330 @@ fun RegisterScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding()
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = spacing.lg, vertical = spacing.md)
+            .padding(horizontal = spacing.lg, vertical = spacing.md),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        // Biểu mẫu rộng tối đa 480dp, căn giữa trên màn rộng
+        Column(
+            modifier = Modifier
+                .widthIn(max = FormMaxWidth)
+                .fillMaxWidth()
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable { onAction(RegisterAction.BackToLoginClicked) },
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surfaceHigh,
-                    modifier = Modifier.size(40.dp)
+                // Vùng chạm 48dp, nền tròn vẫn 40dp
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable { onAction(RegisterAction.BackToLoginClicked) },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Quay lại",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-
-            LokapLogo(size = 28.dp, showText = true)
-
-            Spacer(modifier = Modifier.size(48.dp))
-        }
-
-        Spacer(modifier = Modifier.height(spacing.md))
-
-        if (uiState.isOffline) {
-            OfflineBanner(modifier = Modifier.fillMaxWidth())
-            Spacer(modifier = Modifier.height(spacing.sm))
-        }
-
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = colors.primarySoft,
-            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f))
-        ) {
-            Text(
-                text = "Bước 1/2: Tài khoản & Bảo mật",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.onPrimarySoft,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(spacing.xs))
-
-        Text(
-            text = "Tạo tài khoản Lokap",
-            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-            color = colors.textPrimary
-        )
-
-
-
-        Spacer(modifier = Modifier.height(spacing.lg))
-
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.2f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(spacing.md),
-                verticalArrangement = Arrangement.spacedBy(spacing.md)
-            ) {
-
-                Column {
-                    OutlinedTextField(
-                        value = uiState.email,
-                        onValueChange = { onAction(RegisterAction.EmailChanged(it)) },
-                        label = { Text("Email đăng ký") },
-                        placeholder = { Text("ví dụ: ban@lokap.vn") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Email,
-                                contentDescription = null,
-                                tint = if (uiState.emailError != null) colors.error else colors.textSecondary
-                            )
-                        },
-                        // Kiểm tra email trùng ngay khi gõ (debounce trong RegisterViewModel)
-                        trailingIcon = {
-                            EmailAvailabilityTrailingIcon(availability = uiState.emailAvailability)
-                        },
-                        isError = uiState.emailError != null || uiState.emailAvailability == EmailAvailability.TAKEN,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Email,
-                            imeAction = ImeAction.Next
-                        ),
-                        colors = lokapTextFieldColors(),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { state ->
-                                if (state.isFocused) {
-                                    emailHadFocus = true
-                                } else if (emailHadFocus) {
-                                    onAction(RegisterAction.EmailFocusLost)
-                                }
-                            }
-                    )
-                    if (uiState.emailError != null) {
-                        Text(
-                            text = uiState.emailError,
-                            color = colors.error,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(start = 12.dp, top = 4.dp)
-                        )
-                    }
-                }
-
-                Column {
-                    OutlinedTextField(
-                        value = uiState.password,
-                        onValueChange = { onAction(RegisterAction.PasswordChanged(it)) },
-                        label = { Text("Mật khẩu") },
-                        placeholder = { Text("Tối thiểu 8 ký tự, có chữ và số") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = null,
-                                tint = if (uiState.passwordError != null) colors.error else colors.textSecondary
-                            )
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { onAction(RegisterAction.TogglePasswordVisibility) }) {
-                                Icon(
-                                    imageVector = if (uiState.isPasswordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (uiState.isPasswordVisible) "Ẩn mật khẩu" else "Hiện mật khẩu",
-                                    tint = colors.textSecondary
-                                )
-                            }
-                        },
-                        visualTransformation = if (uiState.isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        isError = uiState.passwordError != null,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Next
-                        ),
-                        colors = lokapTextFieldColors(),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { state ->
-                                if (state.isFocused) {
-                                    passwordHadFocus = true
-                                } else if (passwordHadFocus) {
-                                    onAction(RegisterAction.PasswordFocusLost)
-                                }
-                            }
-                    )
-                    if (uiState.passwordError != null) {
-                        Text(
-                            text = uiState.passwordError,
-                            color = colors.error,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(start = 12.dp, top = 4.dp)
-                        )
-                    }
-
-                    if (uiState.password.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        PasswordStrengthBar(strength = uiState.passwordStrength)
-                    }
-                }
-
-                Column {
-                    OutlinedTextField(
-                        value = uiState.confirmPassword,
-                        onValueChange = { onAction(RegisterAction.ConfirmPasswordChanged(it)) },
-                        label = { Text("Xác nhận mật khẩu") },
-                        placeholder = { Text("Nhập lại mật khẩu ở trên") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = null,
-                                tint = if (uiState.confirmPasswordError != null) colors.error else colors.textSecondary
-                            )
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { onAction(RegisterAction.ToggleConfirmPasswordVisibility) }) {
-                                Icon(
-                                    imageVector = if (uiState.isConfirmPasswordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (uiState.isConfirmPasswordVisible) "Ẩn mật khẩu" else "Hiện mật khẩu",
-                                    tint = colors.textSecondary
-                                )
-                            }
-                        },
-                        visualTransformation = if (uiState.isConfirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        isError = uiState.confirmPasswordError != null,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { onAction(RegisterAction.SubmitClicked) }),
-                        colors = lokapTextFieldColors(),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { state ->
-                                if (state.isFocused) {
-                                    confirmPasswordHadFocus = true
-                                } else if (confirmPasswordHadFocus) {
-                                    onAction(RegisterAction.ConfirmPasswordFocusLost)
-                                }
-                            }
-                    )
-                    if (uiState.confirmPasswordError != null) {
-                        Text(
-                            text = uiState.confirmPasswordError,
-                            color = colors.error,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(start = 12.dp, top = 4.dp)
-                        )
-                    }
-                }
-
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onAction(RegisterAction.AcceptedTermsChanged(!uiState.acceptedTerms)) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceHigh,
+                        modifier = Modifier.size(40.dp)
                     ) {
-                        Checkbox(
-                            checked = uiState.acceptedTerms,
-                            onCheckedChange = { onAction(RegisterAction.AcceptedTermsChanged(it)) },
-                            colors = CheckboxDefaults.colors(
-                                checkedColor = colors.primary,
-                                checkmarkColor = colors.buttonText
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Quay lại",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(22.dp)
                             )
-                        )
-                        Text(
-                            text = "Đồng ý Điều khoản & Chính sách",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textPrimary,
-                            modifier = Modifier.padding(start = 6.dp)
-                        )
+                        }
                     }
-                    if (uiState.termsError != null) {
-                        Text(
-                            text = uiState.termsError,
-                            color = colors.error,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(start = 12.dp, top = 2.dp)
+                }
+
+                // Máy hẹp, chữ lớn: chỉ hiện logo
+                LokapLogo(size = 28.dp, showText = !(wc.isNarrow || isLargeFont()))
+
+                Spacer(modifier = Modifier.size(48.dp))
+            }
+
+            Spacer(modifier = Modifier.height(spacing.md))
+
+            if (uiState.isOffline) {
+                OfflineBanner(modifier = Modifier.fillMaxWidth())
+                Spacer(modifier = Modifier.height(spacing.sm))
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.primarySoft,
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f))
+            ) {
+                Text(
+                    text = "Bước 1/2: Tài khoản & Bảo mật",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.onPrimarySoft,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(spacing.xs))
+
+            Text(
+                text = "Tạo tài khoản Lokap",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                color = colors.textPrimary
+            )
+
+
+
+            Spacer(modifier = Modifier.height(spacing.lg))
+
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.2f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(spacing.md)
+                ) {
+
+                    Column {
+                        OutlinedTextField(
+                            value = uiState.email,
+                            onValueChange = { onAction(RegisterAction.EmailChanged(it)) },
+                            label = { Text("Email đăng ký") },
+                            placeholder = { Text("ví dụ: ban@lokap.vn") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Email,
+                                    contentDescription = null,
+                                    tint = if (uiState.emailError != null) colors.error else colors.textSecondary
+                                )
+                            },
+                            // Kiểm tra email trùng ngay khi gõ (debounce trong RegisterViewModel)
+                            trailingIcon = {
+                                EmailAvailabilityTrailingIcon(availability = uiState.emailAvailability)
+                            },
+                            isError = uiState.emailError != null || uiState.emailAvailability == EmailAvailability.TAKEN,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Next
+                            ),
+                            colors = lokapTextFieldColors(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) {
+                                        emailHadFocus = true
+                                    } else if (emailHadFocus) {
+                                        onAction(RegisterAction.EmailFocusLost)
+                                    }
+                                }
                         )
+                        if (uiState.emailError != null) {
+                            Text(
+                                text = uiState.emailError,
+                                color = colors.error,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(start = 12.dp, top = 4.dp)
+                            )
+                        }
+                    }
+
+                    Column {
+                        OutlinedTextField(
+                            value = uiState.password,
+                            onValueChange = { onAction(RegisterAction.PasswordChanged(it)) },
+                            label = { Text("Mật khẩu") },
+                            placeholder = { Text("Tối thiểu 8 ký tự, có chữ và số") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = if (uiState.passwordError != null) colors.error else colors.textSecondary
+                                )
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { onAction(RegisterAction.TogglePasswordVisibility) }) {
+                                    Icon(
+                                        imageVector = if (uiState.isPasswordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = if (uiState.isPasswordVisible) "Ẩn mật khẩu" else "Hiện mật khẩu",
+                                        tint = colors.textSecondary
+                                    )
+                                }
+                            },
+                            visualTransformation = if (uiState.isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            isError = uiState.passwordError != null,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Next
+                            ),
+                            colors = lokapTextFieldColors(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) {
+                                        passwordHadFocus = true
+                                    } else if (passwordHadFocus) {
+                                        onAction(RegisterAction.PasswordFocusLost)
+                                    }
+                                }
+                        )
+                        if (uiState.passwordError != null) {
+                            Text(
+                                text = uiState.passwordError,
+                                color = colors.error,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(start = 12.dp, top = 4.dp)
+                            )
+                        }
+
+                        if (uiState.password.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            PasswordStrengthBar(strength = uiState.passwordStrength)
+                        }
+                    }
+
+                    Column {
+                        OutlinedTextField(
+                            value = uiState.confirmPassword,
+                            onValueChange = { onAction(RegisterAction.ConfirmPasswordChanged(it)) },
+                            label = { Text("Xác nhận mật khẩu") },
+                            placeholder = { Text("Nhập lại mật khẩu ở trên") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = if (uiState.confirmPasswordError != null) colors.error else colors.textSecondary
+                                )
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { onAction(RegisterAction.ToggleConfirmPasswordVisibility) }) {
+                                    Icon(
+                                        imageVector = if (uiState.isConfirmPasswordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = if (uiState.isConfirmPasswordVisible) "Ẩn mật khẩu" else "Hiện mật khẩu",
+                                        tint = colors.textSecondary
+                                    )
+                                }
+                            },
+                            visualTransformation = if (uiState.isConfirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            isError = uiState.confirmPasswordError != null,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { onAction(RegisterAction.SubmitClicked) }),
+                            colors = lokapTextFieldColors(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) {
+                                        confirmPasswordHadFocus = true
+                                    } else if (confirmPasswordHadFocus) {
+                                        onAction(RegisterAction.ConfirmPasswordFocusLost)
+                                    }
+                                }
+                        )
+                        if (uiState.confirmPasswordError != null) {
+                            Text(
+                                text = uiState.confirmPasswordError,
+                                color = colors.error,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(start = 12.dp, top = 4.dp)
+                            )
+                        }
+                    }
+
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onAction(RegisterAction.AcceptedTermsChanged(!uiState.acceptedTerms)) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = uiState.acceptedTerms,
+                                onCheckedChange = { onAction(RegisterAction.AcceptedTermsChanged(it)) },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = colors.primary,
+                                    checkmarkColor = colors.buttonText
+                                )
+                            )
+                            Text(
+                                text = "Đồng ý Điều khoản & Chính sách",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                        }
+                        if (uiState.termsError != null) {
+                            Text(
+                                text = uiState.termsError,
+                                color = colors.error,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(start = 12.dp, top = 2.dp)
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        if (uiState.serverError != null) {
-            Spacer(modifier = Modifier.height(spacing.sm))
-            ErrorState(
-                message = uiState.serverError,
-                onRetry = { onAction(RegisterAction.RetryClicked) },
+            if (uiState.serverError != null) {
+                Spacer(modifier = Modifier.height(spacing.sm))
+                ErrorState(
+                    message = uiState.serverError,
+                    onRetry = { onAction(RegisterAction.RetryClicked) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(spacing.lg))
+
+            PinkButton(
+                text = "Tiếp tục thiết lập hồ sơ",
+                leadingIcon = Icons.AutoMirrored.Filled.ArrowForward,
+                onClick = { onAction(RegisterAction.SubmitClicked) },
+                loading = uiState.isLoading,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            Spacer(modifier = Modifier.height(spacing.md))
+
+            // Chữ lớn, máy hẹp: link tự xuống dòng; TextButton cho vùng chạm 48dp
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.Center,
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Đã có tài khoản?",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                TextButton(onClick = { onAction(RegisterAction.BackToLoginClicked) }) {
+                    Text(
+                        text = "Đăng nhập ngay",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.primaryText
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(spacing.xl))
         }
-
-        Spacer(modifier = Modifier.height(spacing.lg))
-
-        PinkButton(
-            text = "Tiếp tục thiết lập hồ sơ",
-            leadingIcon = Icons.AutoMirrored.Filled.ArrowForward,
-            onClick = { onAction(RegisterAction.SubmitClicked) },
-            loading = uiState.isLoading,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-        )
-
-        Spacer(modifier = Modifier.height(spacing.md))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Đã có tài khoản? ",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary
-            )
-            Text(
-                text = "Đăng nhập ngay",
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.primaryText,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onAction(RegisterAction.BackToLoginClicked) }
-                    .padding(horizontal = 4.dp, vertical = 8.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(spacing.xl))
     }
 }
 
@@ -502,5 +516,16 @@ private fun EmailAvailabilityTrailingIcon(availability: EmailAvailability) {
                 modifier = Modifier.size(30.dp)
             )
         }
+    }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun RegisterScreenAdaptivePreview() {
+    LokapTheme {
+        RegisterScreen(
+            uiState = RegisterUiState(email = "ban@lokap.vn"),
+            onAction = {}
+        )
     }
 }

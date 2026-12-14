@@ -95,8 +95,10 @@ fun MapBubbleItem(
             BadgeDot(count = bubble.postCount)
         }
 
+        // Nhãn dài thì cắt "…", không quá 140dp
         Box(
             modifier = Modifier
+                .widthIn(max = 140.dp)
                 .clip(LokapTheme.shapes.pill)
                 .background(colors.surface)
                 .border(1.dp, if (bubble.hasFriendPosts) colors.primary else colors.outline, LokapTheme.shapes.pill)
@@ -206,8 +208,10 @@ fun LandmarkBubble(
             }
         }
 
+        // Nhãn dài thì cắt "…", không quá 140dp
         Box(
             modifier = Modifier
+                .widthIn(max = 140.dp)
                 .clip(LokapTheme.shapes.pill)
                 .background(colors.surface)
                 .border(1.dp, colors.primary, LokapTheme.shapes.pill)

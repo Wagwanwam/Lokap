@@ -1,13 +1,19 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   Sao lưu Google Drive cho Android 11 trở xuống (Android 12+ đọc data_extraction_rules.xml).
+   Dùng DANH SÁCH CHO PHÉP: có <include> thì hệ thống chỉ sao lưu đúng các file được liệt kê,
+   mọi thứ khác tự bị loại. Không dùng <exclude> từng file vì path không nhận ký tự đại diện,
+   mà tên file phiên của Firebase thay đổi theo app id (com.google.firebase.auth.api.Store.<khoá>.xml).
+
+   Tự bị loại (không lên Drive, không chép sang máy mới):
+   - database: Room lokap.db (bài, tin nhắn đã tải) và cache Firestore.
+   - file: pending_posts (ảnh chờ gửi), PersistedInstallation của Firebase.
+   - sharedpref: lokap_session (hồ sơ phiên), phiên Firebase Auth (com.google.firebase.auth.api.Store.*),
+     FirebaseHeartBeat*, token FCM (com.google.android.gms.appid), lokap_push_*,
+     lokap_notification_permission, lokap_push_intent_key (khoá mở thông báo).
+   Đăng nhập trên máy mới phải đăng nhập lại: phiên không được sao chép giữa hai máy.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Chỉ tuỳ chọn của thiết bị (giao diện, tiết kiệm dữ liệu…), không có token hay ảnh. -->
+    <include domain="sharedpref" path="lokap_device_settings.xml" />
 </full-backup-content>

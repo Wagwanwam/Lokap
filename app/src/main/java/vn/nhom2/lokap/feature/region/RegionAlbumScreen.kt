@@ -2,15 +2,15 @@ package vn.nhom2.lokap.feature.region
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -42,7 +42,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,12 +49,19 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import vn.nhom2.lokap.core.designsystem.adaptive.CardMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.PhotoGridCells
+import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.popBackStackSafely
 import vn.nhom2.lokap.domain.model.*
+/** Số bài public của vùng xin server mỗi lần (truy vấn theo provinceCode / wardCode). */
+private const val REGION_SERVER_PAGE = 60L
+
 /** Khớp bộ lọc của bản đồ: mặc định "Tất cả" để album đếm đúng các bài đã thấy trên bản đồ. */
 enum class RegionAudienceFilter(val label: String) {
     ALL("Tất cả"),
@@ -129,6 +135,10 @@ class RegionAlbumViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var friendIds: Set<String> = emptySet()
 
+    /** Số bài public của vùng xin server; "Xem thêm" hết bài trên máy thì xin thêm một trang. */
+    private var serverLimit = REGION_SERVER_PAGE
+    private var serverHasMore = false
+
     init {
         // Mở màn: dùng cache có hạn (thường vừa tải ở Bản đồ / Feed / Hồ sơ)
         loadRegionPosts(force = false)
@@ -143,8 +153,14 @@ class RegionAlbumViewModel @Inject constructor(
                     _uiState.update { it.copy(isLoading = false, errorMessage = error.message) }
                 }
             }
-            combine(posts.observeMapPosts(), social.graph) { visible, graph ->
-                visible to graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys
+            // Feed Khám phá chỉ có 50 bài mới nhất cả nước → tải riêng bài public của vùng này
+            launch { fetchRegionPage() }
+            combine(
+                posts.observeMapPosts(),
+                posts.observeRegionPosts(routeArgs.level, routeArgs.code),
+                social.graph
+            ) { visible, region, graph ->
+                (visible + region).distinctBy { it.id } to graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys
             }.collectLatest { (base, friends) ->
                 friendIds = friends
 
@@ -183,7 +199,11 @@ class RegionAlbumViewModel @Inject constructor(
                 if (_uiState.value.isLoadingMore || !_uiState.value.canLoadMore) return
                 viewModelScope.launch {
                     _uiState.update { it.copy(isLoadingMore = true) }
-                    delay(350)
+                    // Hết bài trên máy thì xin server trang tiếp theo trước khi mở rộng lưới
+                    if (currentPage * pageSize >= _uiState.value.totalPostCount && serverHasMore) {
+                        serverLimit += REGION_SERVER_PAGE
+                        fetchRegionPage()
+                    }
                     currentPage += 1
                     applyFilterAndPagination(resetPage = false)
                 }
@@ -205,6 +225,18 @@ class RegionAlbumViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private suspend fun fetchRegionPage() {
+        posts.refreshRegionPosts(routeArgs.level, routeArgs.code, serverLimit)
+            .onSuccess { more -> serverHasMore = more }
+            .onFailure { error ->
+                serverHasMore = false
+                if (_uiState.value.displayedPosts.isEmpty()) {
+                    _uiState.update { it.copy(isLoading = false, errorMessage = error.message) }
+                }
+            }
+        applyFilterAndPagination(resetPage = false)
     }
 
     private fun applyFilterAndPagination(resetPage: Boolean) {
@@ -232,7 +264,7 @@ class RegionAlbumViewModel @Inject constructor(
                 isLoadingMore = false,
                 displayedPosts = sliced,
                 totalPostCount = filtered.size,
-                canLoadMore = filtered.size > sliced.size,
+                canLoadMore = filtered.size > sliced.size || serverHasMore,
                 visited = filtered.isNotEmpty()
             )
         }
@@ -291,7 +323,7 @@ fun RegionAlbumScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding()
+            .safeDrawingPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
 
@@ -300,26 +332,19 @@ fun RegionAlbumScreen(
                     .fillMaxWidth()
                     .padding(horizontal = spacing.md, vertical = spacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm)
             ) {
+                // weight: tên dài / chữ lớn thì xuống dòng, không đẩy nút Chia sẻ ra ngoài
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(spacing.sm)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(shapes.pill)
-                            .background(colors.surfaceHigh)
-                            .clickable { onAction(RegionAlbumAction.OnBackClick) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Quay lại",
-                            tint = colors.textPrimary
-                        )
-                    }
+                    LokapCircleIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Quay lại",
+                        onClick = { onAction(RegionAlbumAction.OnBackClick) }
+                    )
                     Column {
                         Text(
                             text = uiState.regionName,
@@ -338,20 +363,12 @@ fun RegionAlbumScreen(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(shapes.pill)
-                        .background(colors.surfaceHigh)
-                        .clickable { onAction(RegionAlbumAction.OnShareClick) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = "Chia sẻ thẻ khu vực",
-                        tint = colors.primary
-                    )
-                }
+                LokapCircleIconButton(
+                    icon = Icons.Default.Share,
+                    contentDescription = "Chia sẻ",
+                    onClick = { onAction(RegionAlbumAction.OnShareClick) },
+                    contentColor = colors.primary
+                )
             }
 
             when {
@@ -375,7 +392,8 @@ fun RegionAlbumScreen(
 
                 else -> {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
+                        // Số cột theo bề rộng thật: 3 ở điện thoại và khung 400dp cạnh Bản đồ, tới 6 ở tablet
+                        columns = PhotoGridCells,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = spacing.md,
@@ -394,33 +412,42 @@ fun RegionAlbumScreen(
                                 photoUrls = uiState.displayedPosts.map { it.imageUrl }.take(4),
                                 postCount = uiState.totalPostCount,
                                 visited = uiState.visited,
+                                // Màn rộng: thẻ tối đa 560dp, căn giữa
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .centeredMaxWidth(CardMaxWidth)
                                     .padding(bottom = spacing.sm)
                             )
                         }
 
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            Row(
+                            // Máy hẹp / chữ lớn: hàng lọc cuộn ngang. Đủ chỗ thì Row rộng ít nhất bằng khung,
+                            // Spacer weight đẩy chữ đếm sát mép phải như cũ (Row cuộn chia weight theo minWidth)
+                            BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = spacing.sm),
-                                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(bottom = spacing.sm)
                             ) {
-                                RegionAudienceFilter.entries.forEach { filter ->
-                                    GlassChip(
-                                        label = filter.label,
-                                        selected = uiState.filter == filter,
-                                        onClick = { onAction(RegionAlbumAction.OnFilterSelected(filter)) }
+                                Row(
+                                    modifier = Modifier
+                                        .horizontalScroll(rememberScrollState())
+                                        .widthIn(min = maxWidth),
+                                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RegionAudienceFilter.entries.forEach { filter ->
+                                        GlassChip(
+                                            label = filter.label,
+                                            selected = uiState.filter == filter,
+                                            onClick = { onAction(RegionAlbumAction.OnFilterSelected(filter)) }
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    Text(
+                                        text = "${uiState.totalPostCount} khoảnh khắc",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textSecondary
                                     )
                                 }
-                                Spacer(modifier = Modifier.weight(1f))
-                                Text(
-                                    text = "${uiState.totalPostCount} khoảnh khắc",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.textSecondary
-                                )
                             }
                         }
 
@@ -529,6 +556,7 @@ private fun RegionAlbumLoadingContent(modifier: Modifier = Modifier) {
 
 
 
+@LokapAdaptivePreviews
 @Preview(name = "RegionAlbum - Trống", showBackground = true)
 @Composable
 private fun RegionAlbumEmptyPreview() {

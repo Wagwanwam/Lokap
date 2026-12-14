@@ -23,16 +23,21 @@ class CoilAppCacheRepository @Inject constructor(
     @ApplicationContext private val context: Context
 ) : AppCacheRepository {
     override suspend fun clearCache(): Result<Unit> = try {
-        val imageLoader = withContext(Dispatchers.Main.immediate) {
-            SingletonImageLoader.get(context)
-        }
-        clearImageCaches(imageLoader.memoryCache, imageLoader.diskCache)
+        clearSingletonImageCaches(context)
         Result.success(Unit)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
         Result.failure(error)
     }
+}
+
+/** Dọn cache ảnh (bộ nhớ + đĩa) của ImageLoader dùng chung; LocalCache.clear() cũng gọi khi đăng xuất. */
+internal suspend fun clearSingletonImageCaches(context: Context) {
+    val imageLoader = withContext(Dispatchers.Main.immediate) {
+        SingletonImageLoader.get(context)
+    }
+    clearImageCaches(imageLoader.memoryCache, imageLoader.diskCache)
 }
 
 /** Giữ cache mở để các yêu cầu ảnh đang chạy vẫn hoạt động; ảnh có thể được cache lại khi tải. */

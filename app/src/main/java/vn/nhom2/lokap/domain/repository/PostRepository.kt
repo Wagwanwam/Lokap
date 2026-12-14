@@ -84,6 +84,15 @@ interface PostRepository {
     /** Tải tối đa 100 bài public đã tới giờ của địa danh (cùng dữ liệu cho mọi người → cùng ảnh bìa). */
     suspend fun refreshLandmarkPosts(landmarkId: String): Result<Unit>
 
+    /** Ảnh công khai của một tỉnh ([level] = PROVINCE) hoặc phường/xã (WARD) đã tải về máy. */
+    fun observeRegionPosts(level: String, code: String): Flow<List<Post>>
+
+    /**
+     * Tải tối đa [limit] bài public đã tới giờ của vùng, không phụ thuộc feed Khám phá (feed chỉ có 50 bài
+     * mới nhất cả nước). Trả true khi server có thể còn bài cũ hơn (đủ [limit] bài).
+     */
+    suspend fun refreshRegionPosts(level: String, code: String, limit: Long): Result<Boolean>
+
     /**
      * Gắn bài public đã gửi của mình vào [landmark] (vị trí đổi sang điểm công khai của địa danh),
      * hoặc gỡ ra khi [landmark] = null.

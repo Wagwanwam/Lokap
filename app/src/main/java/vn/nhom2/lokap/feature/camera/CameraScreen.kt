@@ -10,8 +10,11 @@ import android.content.pm.PackageManager
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Size
 import android.view.Surface
@@ -43,6 +46,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
@@ -60,16 +65,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
@@ -81,6 +90,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
+import vn.nhom2.lokap.core.designsystem.adaptive.CardMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.FormMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LocalTabBarSpace
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.regionGradient
@@ -216,143 +230,329 @@ fun CameraScreen(
     captureTriggerTick: Int = 0
 ) {
     val colors = LokapTheme.colors
-    val spacing = LokapTheme.spacing
-    val shapes = LokapTheme.shapes
+    val wc = LokapTheme.windowClass
+    val density = LocalDensity.current
+    // Máy hẹp hoặc màn thấp: nút chụp 80dp cho vừa chỗ
+    val shutterSize = if (wc.widthDp <= 340f || wc.isShort) 80.dp else 96.dp
+    // Điện thoại ngang: nút chụp ở cột phải nên vòng bộ lọc mở sang trái
+    val arc = if (wc.isShort) FilterArc.Left else FilterArc.Up
+    val safeTopPx = WindowInsets.safeDrawing.getTop(density)
     var accumulatedDragY by remember { mutableFloatStateOf(0f) }
 
     // Tâm nút chụp trong toạ độ của Box gốc: vòng bộ lọc vẽ quanh điểm này
     var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var shutterCenter by remember { mutableStateOf(Offset.Zero) }
+    val onShutterPositioned: (LayoutCoordinates) -> Unit = { coords ->
+        val root = rootCoords
+        if (root != null && root.isAttached && coords.isAttached) {
+            shutterCenter = root.localPositionOf(
+                coords,
+                Offset(coords.size.width / 2f, coords.size.height / 2f)
+            )
+        }
+    }
+
+    // Vuốt lên sang Feed. Ngưỡng 30dp: 90px cũ ở 480dpi = 30dp, giữ đúng cảm giác vuốt cũ
+    val swipeUpToFeed = Modifier.pointerInput(Unit) {
+        val thresholdPx = 30.dp.toPx()
+        detectVerticalDragGestures(
+            onDragStart = { accumulatedDragY = 0f },
+            onVerticalDrag = { change, dragAmount ->
+                change.consume()
+                accumulatedDragY += dragAmount
+            },
+            onDragEnd = {
+                if (accumulatedDragY < -thresholdPx) {
+                    onAction(CameraAction.OnSwipeUpToFeed)
+                }
+                accumulatedDragY = 0f
+            }
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
             .onGloballyPositioned { rootCoords = it }
+            .onSizeChanged { rootSize = it }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .systemBarsPadding()
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures(
-                        onDragStart = { accumulatedDragY = 0f },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            accumulatedDragY += dragAmount
-                        },
-                        onDragEnd = {
-                            if (accumulatedDragY < -90f) {
-                                onAction(CameraAction.OnSwipeUpToFeed)
-                            }
-                            accumulatedDragY = 0f
-                        }
-                    )
-                },
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-
-            CameraTopBar(
+        if (wc.isShort) {
+            CameraLandscapeContent(
                 state = state,
                 onAction = onAction,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacing.lg, vertical = spacing.sm)
+                captureTriggerTick = captureTriggerTick,
+                shutterSize = shutterSize,
+                onShutterPositioned = onShutterPositioned,
+                modifier = swipeUpToFeed
             )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacing.lg)
-                    .aspectRatio(1f)
-                    .clip(shapes.cameraFrame)
-                    .background(colors.surface)
-                    .border(1.5.dp, colors.outline, shapes.cameraFrame),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    state.permission != CameraPermissionState.GRANTED -> {
-                        PermissionPromptContent(
-                            permissionState = state.permission,
-                            onRequestPermission = { onAction(CameraAction.OnRequestPermissionClick) },
-                            onOpenSettings = { onAction(CameraAction.OnOpenSettingsClick) }
-                        )
-                    }
-
-                    state.cameraError != null -> {
-                        ErrorState(
-                            message = state.cameraError,
-                            onRetry = { onAction(CameraAction.OnRetryCamera) },
-                            modifier = Modifier.padding(spacing.lg)
-                        )
-                    }
-
-                    else -> {
-                        CameraPreviewViewport(
-                            state = state,
-                            previewFilter = state.previewFilter,
-                            captureTriggerTick = captureTriggerTick,
-                            onDoubleTapFlip = { onAction(CameraAction.OnToggleLens) },
-                            onZoomChange = { onAction(CameraAction.OnZoomChange(it)) },
-                            onPhotoSaved = { onAction(CameraAction.OnPhotoSaved(it)) },
-                            onCameraError = { onAction(CameraAction.OnCameraError(it)) }
-                        )
-                    }
-                }
-
-                if (state.isCapturing) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.background.copy(alpha = 0.55f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(spacing.sm)
-                        ) {
-                            CircularProgressIndicator(color = colors.primary)
-                            Text(
-                                text = "Đang xử lý ảnh…",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.textPrimary
-                            )
-                        }
-                    }
-                }
-            }
-
-            CameraControlsBar(
+        } else {
+            CameraPortraitContent(
                 state = state,
                 onAction = onAction,
-                onShutterPositioned = { coords ->
-                    val root = rootCoords
-                    if (root != null && root.isAttached && coords.isAttached) {
-                        shutterCenter = root.localPositionOf(
-                            coords,
-                            Offset(coords.size.width / 2f, coords.size.height / 2f)
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacing.lg)
-            )
-
-            Spacer(
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .height(64.dp)
+                captureTriggerTick = captureTriggerTick,
+                shutterSize = shutterSize,
+                onShutterPositioned = onShutterPositioned,
+                modifier = swipeUpToFeed
             )
         }
 
+        val (ringItemDp, ringRadiusDp) = with(density) {
+            filterRingDp(
+                arc = arc,
+                width = rootSize.width.toDp().value,
+                height = rootSize.height.toDp().value,
+                centerX = shutterCenter.x.toDp().value,
+                centerY = shutterCenter.y.toDp().value,
+                safeTop = safeTopPx.toDp().value,
+                shutter = shutterSize.value
+            )
+        }
         FilterRingOverlay(
             open = state.isFilterPickerOpen,
             selected = state.selectedFilter,
             hovered = state.hoveredFilter,
-            center = shutterCenter
+            center = shutterCenter,
+            radius = ringRadiusDp.dp,
+            itemSize = ringItemDp.dp,
+            arc = arc
         )
+    }
+}
+
+/**
+ * Cỡ nút và bán kính vòng bộ lọc (dp, theo thứ tự) để vòng và nhãn không ra khỏi màn.
+ * [width], [height]: cỡ Box gốc; [centerX], [centerY]: tâm nút chụp; [safeTop]: thanh trạng thái (dp).
+ */
+private fun filterRingDp(
+    arc: FilterArc,
+    width: Float,
+    height: Float,
+    centerX: Float,
+    centerY: Float,
+    safeTop: Float,
+    shutter: Float
+): Pair<Float, Float> {
+    val item = FilterRing.itemSizeFor(minOf(width, height))
+    val radius = when (arc) {
+        // Hai đầu cung vừa bề ngang; phía trên còn chỗ cho nhãn (54dp) và khoảng cách 14dp
+        FilterArc.Up -> minOf(
+            FilterRing.radiusFor(2f * minOf(centerX, width - centerX), item),
+            centerY - 54f - 14f - item / 2f
+        )
+        // Nút đầu (thẳng trên) và nút cuối (thẳng dưới) cách mép 8dp
+        FilterArc.Left -> minOf(
+            FilterRing.Radius.value,
+            centerY - safeTop - item / 2f - 8f,
+            height - centerY - item / 2f - 8f
+        )
+    }
+    // Chưa đo xong (cỡ 0): vẫn giữ các nút nằm ngoài nút chụp
+    return item to radius.coerceAtLeast(shutter / 2f + item / 2f)
+}
+
+/** Màn dọc: thanh trên, khung vuông theo chỗ còn lại, hàng nút, chỗ cho thanh tab. */
+@Composable
+private fun CameraPortraitContent(
+    state: CameraUiState,
+    onAction: (CameraAction) -> Unit,
+    captureTriggerTick: Int,
+    shutterSize: Dp,
+    onShutterPositioned: (LayoutCoordinates) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val spacing = LokapTheme.spacing
+
+    // SpaceBetween như cũ: chỗ dư chia đều giữa thanh trên, khung, hàng nút và chỗ thanh tab
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .systemBarsPadding(),
+        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        CameraTopBar(
+            state = state,
+            onAction = onAction,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = spacing.lg, vertical = spacing.sm)
+        )
+
+        // Khung = min(bề rộng − 32dp, chiều cao còn lại), không quá 560dp
+        CameraFrame(
+            state = state,
+            onAction = onAction,
+            captureTriggerTick = captureTriggerTick,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(horizontal = spacing.lg)
+                .widthIn(max = CardMaxWidth)
+                .aspectRatio(1f, matchHeightConstraintsFirst = true)
+        )
+
+        CameraControlsBar(
+            state = state,
+            onAction = onAction,
+            shutterSize = shutterSize,
+            onShutterPositioned = onShutterPositioned,
+            modifier = Modifier
+                .widthIn(max = FormMaxWidth)
+                .fillMaxWidth()
+                .padding(horizontal = spacing.lg)
+        )
+
+        // Chừa chỗ cho thanh tab dưới (0 khi có rail); thanh hệ thống đã nằm trong systemBarsPadding
+        Spacer(modifier = Modifier.height(LocalTabBarSpace.current))
+    }
+}
+
+/** Điện thoại ngang: avatar + logo bên trái, khung ở giữa, cột nút bên phải. */
+@Composable
+private fun CameraLandscapeContent(
+    state: CameraUiState,
+    onAction: (CameraAction) -> Unit,
+    captureTriggerTick: Int,
+    shutterSize: Dp,
+    onShutterPositioned: (LayoutCoordinates) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val spacing = LokapTheme.spacing
+
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .safeDrawingPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .width(72.dp)
+                .fillMaxHeight()
+                .padding(vertical = spacing.sm),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(spacing.md)
+        ) {
+            AvatarRing(
+                avatarUrl = state.me.avatarUrl,
+                displayName = state.me.displayName,
+                size = 52.dp,
+                hasNewPost = true,
+                onClick = { onAction(CameraAction.OnProfileClick) }
+            )
+            LokapLogo(size = 34.dp, showText = false)
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(spacing.sm),
+            contentAlignment = Alignment.Center
+        ) {
+            CameraFrame(
+                state = state,
+                onAction = onAction,
+                captureTriggerTick = captureTriggerTick,
+                modifier = Modifier
+                    .widthIn(max = CardMaxWidth)
+                    .aspectRatio(1f)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .width(120.dp)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.SpaceEvenly,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            FlashButton(state = state, onAction = onAction)
+            CameraShutter(
+                state = state,
+                onAction = onAction,
+                size = shutterSize,
+                arc = FilterArc.Left,
+                onPositioned = onShutterPositioned
+            )
+            FlipLensButton(state = state, onAction = onAction)
+        }
+    }
+}
+
+/** Khung vuông: xin quyền, báo lỗi hoặc ô xem trước camera, kèm lớp "Đang xử lý ảnh…". */
+@Composable
+private fun CameraFrame(
+    state: CameraUiState,
+    onAction: (CameraAction) -> Unit,
+    captureTriggerTick: Int,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    val spacing = LokapTheme.spacing
+    val shapes = LokapTheme.shapes
+
+    Box(
+        modifier = modifier
+            .clip(shapes.cameraFrame)
+            .background(colors.surface)
+            .border(1.5.dp, colors.outline, shapes.cameraFrame),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            state.permission != CameraPermissionState.GRANTED -> {
+                PermissionPromptContent(
+                    permissionState = state.permission,
+                    onRequestPermission = { onAction(CameraAction.OnRequestPermissionClick) },
+                    onOpenSettings = { onAction(CameraAction.OnOpenSettingsClick) }
+                )
+            }
+
+            state.cameraError != null -> {
+                // Chữ lớn, khung nhỏ: thẻ lỗi cuộn trong khung; vừa khung thì tắt cuộn để vuốt lên vẫn sang Feed
+                val scroll = rememberScrollState()
+                ErrorState(
+                    message = state.cameraError,
+                    onRetry = { onAction(CameraAction.OnRetryCamera) },
+                    modifier = Modifier
+                        .verticalScroll(scroll, enabled = scroll.maxValue > 0)
+                        .padding(spacing.lg)
+                )
+            }
+
+            else -> {
+                CameraPreviewViewport(
+                    state = state,
+                    previewFilter = state.previewFilter,
+                    captureTriggerTick = captureTriggerTick,
+                    onDoubleTapFlip = { onAction(CameraAction.OnToggleLens) },
+                    onZoomChange = { onAction(CameraAction.OnZoomChange(it)) },
+                    onPhotoSaved = { onAction(CameraAction.OnPhotoSaved(it)) },
+                    onCameraError = { onAction(CameraAction.OnCameraError(it)) }
+                )
+            }
+        }
+
+        if (state.isCapturing) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.background.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(spacing.sm)
+                ) {
+                    CircularProgressIndicator(color = colors.primary)
+                    Text(
+                        text = "Đang xử lý ảnh…",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textPrimary
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -364,7 +564,7 @@ private fun CameraTopBar(
 ) {
     // Bản đồ và Hộp thư đã có ở thanh điều hướng dưới: phía trên chỉ giữ avatar + logo ở giữa
     Box(
-        modifier = modifier.height(52.dp),
+        modifier = modifier.heightIn(min = 52.dp),
         contentAlignment = Alignment.Center
     ) {
         AvatarRing(
@@ -376,120 +576,172 @@ private fun CameraTopBar(
             onClick = { onAction(CameraAction.OnProfileClick) }
         )
 
+        // Chữ lớn: bỏ chữ "Lokap" để logo không đè avatar
         LokapLogo(
             modifier = Modifier.align(Alignment.Center),
             size = 34.dp,
-            showText = true
+            showText = !isLargeFont()
         )
     }
 }
 
+/** Hàng nút ở màn dọc: flash, nút chụp (vòng bộ lọc mở lên trên), lật máy ảnh. */
 @Composable
 private fun CameraControlsBar(
     state: CameraUiState,
     onAction: (CameraAction) -> Unit,
+    shutterSize: Dp,
     onShutterPositioned: (LayoutCoordinates) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = LokapTheme.colors
-    val pill = LokapTheme.shapes.pill
-    val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-    val activationPx = with(density) { FilterRing.ActivationRadius.toPx() }
-    val controlsEnabled = state.permission == CameraPermissionState.GRANTED &&
-        !state.isCapturing &&
-        state.cameraError == null
-    // Camera chỉ được dựng sau animation chuyển màn: bấm chụp trước đó thì bỏ qua (không đổi giao diện nút),
-    // tránh kẹt "Đang xử lý ảnh…" nếu rời màn trước khi camera kịp dựng
-    val cameraReady = rememberEntrySettled()
-
-    // Đang chọn bộ lọc: ẩn flash / lật camera để vòng bộ lọc có chỗ
-    val sideAlpha by animateFloatAsState(
-        targetValue = if (state.isFilterPickerOpen) 0f else 1f,
-        animationSpec = tween(160),
-        label = "side_controls_alpha"
-    )
-    var lastHover by remember { mutableStateOf<PhotoColorFilter?>(null) }
-
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly
     ) {
-
-        Box(
-            modifier = Modifier
-                .alpha(sideAlpha)
-                .size(68.dp)
-                .clip(pill)
-                .background(colors.surfaceHigh)
-                .border(
-                    width = 1.dp,
-                    color = if (state.flashMode != FlashMode.OFF) colors.primary else colors.outline,
-                    shape = pill
-                )
-                .clickable(enabled = controlsEnabled && !state.isFilterPickerOpen) {
-                    onAction(CameraAction.OnCycleFlash)
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = when (state.flashMode) {
-                    FlashMode.OFF -> Icons.Filled.FlashOff
-                    FlashMode.ON -> Icons.Filled.FlashOn
-                    FlashMode.AUTO -> Icons.Filled.FlashAuto
-                },
-                contentDescription = "Flash",
-                tint = if (state.flashMode != FlashMode.OFF) colors.primary else colors.textSecondary,
-                modifier = Modifier.size(34.dp)
-            )
-        }
-
-        ShutterButton(
-            onClick = { if (cameraReady) onAction(CameraAction.OnShutterClick) },
-            enabled = controlsEnabled,
-            size = 96.dp,
-            centerIcon = (state.hoveredFilter ?: state.selectedFilter)
-                .takeIf { it != PhotoColorFilter.ORIGINAL }
-                ?.icon,
-            longPressLabel = "Đổi bộ lọc màu",
-            onLongPressStart = {
-                lastHover = null
-                onAction(CameraAction.OnFilterPickerOpen)
-            },
-            onLongPressDrag = { offset ->
-                val index = FilterRing.indexAt(offset.x, offset.y, activationPx)
-                val hover = index?.let { FilterRing.filters[it] }
-                if (hover != lastHover) {
-                    lastHover = hover
-                    if (hover != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onAction(CameraAction.OnFilterHover(hover))
-                }
-            },
-            onLongPressEnd = { onAction(CameraAction.OnFilterPickerRelease) },
-            onAccessibilityLongClick = { onAction(CameraAction.OnCycleFilter) },
-            modifier = Modifier.onGloballyPositioned(onShutterPositioned)
+        FlashButton(state = state, onAction = onAction)
+        CameraShutter(
+            state = state,
+            onAction = onAction,
+            size = shutterSize,
+            arc = FilterArc.Up,
+            onPositioned = onShutterPositioned
         )
+        FlipLensButton(state = state, onAction = onAction)
+    }
+}
 
-        Box(
-            modifier = Modifier
-                .alpha(sideAlpha)
-                .size(68.dp)
-                .clip(pill)
-                .background(colors.surfaceHigh)
-                .border(1.dp, colors.outline, pill)
-                .clickable(enabled = controlsEnabled && !state.isFilterPickerOpen) {
-                    onAction(CameraAction.OnToggleLens)
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Refresh,
-                contentDescription = "Lật máy ảnh",
-                tint = colors.textPrimary,
-                modifier = Modifier.size(34.dp)
-            )
-        }
+/** Nút flash, lật máy ảnh và nút chụp chỉ bấm được khi camera đã sẵn sàng. */
+private val CameraUiState.controlsEnabled: Boolean
+    get() = permission == CameraPermissionState.GRANTED && !isCapturing && cameraError == null
+
+/**
+ * Nút chụp. Chạm để chụp; nhấn giữ rồi lướt theo cung [arc] để chọn bộ lọc.
+ * [onPositioned] báo vị trí nút để vẽ vòng bộ lọc quanh tâm nút.
+ */
+@Composable
+private fun CameraShutter(
+    state: CameraUiState,
+    onAction: (CameraAction) -> Unit,
+    size: Dp,
+    arc: FilterArc,
+    onPositioned: (LayoutCoordinates) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    // Ngón tay ra khỏi mép nút 8dp mới bắt đầu chọn (nút 96dp: 56dp như cũ)
+    val activationPx = with(LocalDensity.current) { (size / 2 + 8.dp).toPx() }
+    // Camera chỉ được dựng sau animation chuyển màn: bấm chụp trước đó thì bỏ qua (không đổi giao diện nút),
+    // tránh kẹt "Đang xử lý ảnh…" nếu rời màn trước khi camera kịp dựng
+    val cameraReady = rememberEntrySettled()
+    var lastHover by remember { mutableStateOf<PhotoColorFilter?>(null) }
+
+    ShutterButton(
+        onClick = { if (cameraReady) onAction(CameraAction.OnShutterClick) },
+        enabled = state.controlsEnabled,
+        size = size,
+        centerIcon = (state.hoveredFilter ?: state.selectedFilter)
+            .takeIf { it != PhotoColorFilter.ORIGINAL }
+            ?.icon,
+        longPressLabel = "Đổi bộ lọc màu",
+        onLongPressStart = {
+            lastHover = null
+            onAction(CameraAction.OnFilterPickerOpen)
+        },
+        onLongPressDrag = { offset ->
+            val index = FilterRing.indexAt(offset.x, offset.y, activationPx, arc = arc)
+            val hover = index?.let { FilterRing.filters[it] }
+            if (hover != lastHover) {
+                lastHover = hover
+                if (hover != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onAction(CameraAction.OnFilterHover(hover))
+            }
+        },
+        onLongPressEnd = { onAction(CameraAction.OnFilterPickerRelease) },
+        onAccessibilityLongClick = { onAction(CameraAction.OnCycleFilter) },
+        modifier = modifier.onGloballyPositioned(onPositioned)
+    )
+}
+
+@Composable
+private fun FlashButton(
+    state: CameraUiState,
+    onAction: (CameraAction) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    val isOn = state.flashMode != FlashMode.OFF
+    CameraSideButton(
+        icon = when (state.flashMode) {
+            FlashMode.OFF -> Icons.Filled.FlashOff
+            FlashMode.ON -> Icons.Filled.FlashOn
+            FlashMode.AUTO -> Icons.Filled.FlashAuto
+        },
+        contentDescription = "Đèn flash",
+        tint = if (isOn) colors.primary else colors.textSecondary,
+        borderColor = if (isOn) colors.primary else colors.outline,
+        hidden = state.isFilterPickerOpen,
+        enabled = state.controlsEnabled,
+        onClick = { onAction(CameraAction.OnCycleFlash) },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun FlipLensButton(
+    state: CameraUiState,
+    onAction: (CameraAction) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    CameraSideButton(
+        icon = Icons.Rounded.Refresh,
+        contentDescription = "Lật máy ảnh",
+        tint = colors.textPrimary,
+        borderColor = colors.outline,
+        hidden = state.isFilterPickerOpen,
+        enabled = state.controlsEnabled,
+        onClick = { onAction(CameraAction.OnToggleLens) },
+        modifier = modifier
+    )
+}
+
+/** Nút tròn 68dp cạnh nút chụp; [hidden] khi vòng bộ lọc mở để vòng có chỗ. */
+@Composable
+private fun CameraSideButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    borderColor: Color,
+    hidden: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    val pill = LokapTheme.shapes.pill
+    val sideAlpha by animateFloatAsState(
+        targetValue = if (hidden) 0f else 1f,
+        animationSpec = tween(160),
+        label = "side_controls_alpha"
+    )
+
+    Box(
+        modifier = modifier
+            .alpha(sideAlpha)
+            .size(68.dp)
+            .clip(pill)
+            .background(colors.surfaceHigh)
+            .border(width = 1.dp, color = borderColor, shape = pill)
+            .clickable(enabled = enabled && !hidden, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(34.dp)
+        )
     }
 }
 
@@ -501,10 +753,13 @@ private fun PermissionPromptContent(
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
+    // Chữ lớn, khung nhỏ: cuộn trong khung; vừa khung thì tắt cuộn để vuốt lên vẫn sang Feed
+    val scroll = rememberScrollState()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(scroll, enabled = scroll.maxValue > 0)
             .padding(spacing.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -665,6 +920,23 @@ private fun CameraPreviewViewport(
         }
     }
 
+    // Xoay ngang → ngang ngược không dựng lại Activity: theo dõi màn hình để ảnh chụp không lộn 180°
+    DisposableEffect(imageCaptureRef, previewView) {
+        val capture = imageCaptureRef
+        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                val display = previewView.display ?: return
+                if (display.displayId == displayId) capture?.targetRotation = display.rotation
+            }
+        }
+        previewView.display?.let { capture?.targetRotation = it.rotation }
+        if (capture != null) displayManager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose { displayManager?.unregisterDisplayListener(listener) }
+    }
+
     LaunchedEffect(state.flashMode, imageCaptureRef) {
         imageCaptureRef?.flashMode = when (state.flashMode) {
             FlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
@@ -803,6 +1075,13 @@ private fun CameraScreenNormalPreview() {
     }
 }
 
+/** Màn dọc 320dp, chữ lớn, điện thoại ngang, tablet. */
+@LokapAdaptivePreviews
+@Composable
+private fun CameraScreenNormalAdaptivePreview() {
+    CameraScreenNormalPreview()
+}
+
 @Preview(name = "2. Camera - Chưa cấp quyền", showBackground = true, backgroundColor = 0xFF0B0B0D)
 @Composable
 private fun CameraScreenPermissionDeniedPreview() {
@@ -857,4 +1136,11 @@ private fun CameraScreenFilterPickerPreview() {
             onAction = {}
         )
     }
+}
+
+/** Vòng bộ lọc ở các cỡ màn khó: cung trên (dọc) và cung trái (điện thoại ngang). */
+@LokapAdaptivePreviews
+@Composable
+private fun CameraScreenFilterPickerAdaptivePreview() {
+    CameraScreenFilterPickerPreview()
 }

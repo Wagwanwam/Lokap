@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.MoreVert
@@ -26,7 +27,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Warning
@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +53,8 @@ import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import vn.nhom2.lokap.core.common.formatTimeAgo
+import vn.nhom2.lokap.core.designsystem.adaptive.ListMaxWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.Route
@@ -142,7 +145,9 @@ fun NotificationsScreen(
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
-    var currentFilter by remember { mutableStateOf(NotificationFilter.ALL) }
+    // Lưu tên bộ lọc: giữ khi xoay màn / đổi cỡ cửa sổ
+    var currentFilterName by rememberSaveable { mutableStateOf(NotificationFilter.ALL.name) }
+    val currentFilter = NotificationFilter.valueOf(currentFilterName)
 
     val filteredUnread = remember(uiState.unreadNotifications, currentFilter) {
         when (currentFilter) {
@@ -169,7 +174,8 @@ fun NotificationsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .systemBarsPadding()
+            .safeDrawingPadding()
+            .centeredMaxWidth(ListMaxWidth)
     ) {
         NotificationsTopBar(
             hasUnread = uiState.hasUnread,
@@ -195,7 +201,7 @@ fun NotificationsScreen(
                     ),
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable { currentFilter = filter }
+                        .clickable { currentFilterName = filter.name }
                 ) {
                     Text(
                         text = filter.label,
@@ -341,6 +347,7 @@ private fun NotificationsTopBar(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.sm)
         ) {
@@ -369,36 +376,23 @@ private fun NotificationsTopBar(
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 24.5.sp
                 ),
-                color = colors.textPrimary
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
         if (hasUnread) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.primary.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(onClick = onMarkAllReadClick)
+            IconButton(
+                onClick = onMarkAllReadClick,
+                modifier = Modifier.size(48.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Done,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Đọc tất cả",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.primary
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.DoneAll,
+                    contentDescription = "Đọc tất cả",
+                    tint = colors.primary,
+                    modifier = Modifier.size(26.dp)
+                )
             }
         }
     }
@@ -436,6 +430,8 @@ private fun NotificationRowItem(
     val isUnread = !notification.isRead
     val isFriendRequest = notification.type == NotificationType.FRIEND_REQUEST
     val isPendingRequest = isFriendRequest && friendRequestDecision == null
+    // Máy hẹp (< 360dp): ✕ ✓ xuống dưới khối chữ để chữ đủ chỗ
+    val stackDecision = isPendingRequest && LokapTheme.windowClass.isNarrow
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -546,29 +542,26 @@ private fun NotificationRowItem(
                         )
                     }
                 }
+
+                if (stackDecision) {
+                    RequestDecisionPair(
+                        enabled = !isRequestBusy,
+                        onDecline = onDeclineFriend,
+                        onAccept = onAcceptFriend,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(6.dp))
 
             if (isPendingRequest) {
-                Row(
-                    modifier = Modifier.padding(end = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RequestDecisionButton(
-                        icon = Icons.Rounded.Close,
-                        description = "Từ chối lời mời kết bạn",
-                        highlighted = false,
+                if (!stackDecision) {
+                    RequestDecisionPair(
                         enabled = !isRequestBusy,
-                        onClick = onDeclineFriend
-                    )
-                    RequestDecisionButton(
-                        icon = Icons.Rounded.Check,
-                        description = "Chấp nhận lời mời kết bạn",
-                        highlighted = true,
-                        enabled = !isRequestBusy,
-                        onClick = onAcceptFriend
+                        onDecline = onDeclineFriend,
+                        onAccept = onAcceptFriend,
+                        modifier = Modifier.padding(end = 8.dp)
                     )
                 }
             } else {
@@ -583,7 +576,37 @@ private fun NotificationRowItem(
     }
 }
 
-/** Nút tròn ✕ / ✓ cho lời mời kết bạn: 44dp, vùng chạm 48dp nhờ khoảng cách quanh nút. */
+/** Cặp nút ✕ từ chối · ✓ chấp nhận lời mời kết bạn. */
+@Composable
+private fun RequestDecisionPair(
+    enabled: Boolean,
+    onDecline: () -> Unit,
+    onAccept: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RequestDecisionButton(
+            icon = Icons.Rounded.Close,
+            description = "Từ chối lời mời kết bạn",
+            highlighted = false,
+            enabled = enabled,
+            onClick = onDecline
+        )
+        RequestDecisionButton(
+            icon = Icons.Rounded.Check,
+            description = "Chấp nhận lời mời kết bạn",
+            highlighted = true,
+            enabled = enabled,
+            onClick = onAccept
+        )
+    }
+}
+
+/** Nút tròn ✕ / ✓ cho lời mời kết bạn: 48dp. */
 @Composable
 private fun RequestDecisionButton(
     icon: ImageVector,
@@ -595,7 +618,7 @@ private fun RequestDecisionButton(
     val colors = LokapTheme.colors
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .background(if (highlighted && enabled) colors.primary else colors.surface)
             .border(1.5.dp, if (highlighted && enabled) colors.primary else colors.outline, CircleShape)

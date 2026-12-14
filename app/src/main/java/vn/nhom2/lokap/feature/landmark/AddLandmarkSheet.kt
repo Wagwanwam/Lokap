@@ -6,9 +6,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
@@ -118,14 +120,22 @@ private fun AddLandmarkContent(
                 text = "Thêm địa danh",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                color = colors.textPrimary
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
         if (selected == null) {
             SearchStep(state = state, onAction = onAction)
         } else {
-            DetailsStep(state = state, place = selected, onAction = onAction)
+            // weight(fill = false): phần Chi tiết chỉ chiếm chỗ còn lại, dòng báo lỗi bên dưới vẫn hiện
+            DetailsStep(
+                state = state,
+                place = selected,
+                onAction = onAction,
+                modifier = Modifier.weight(1f, fill = false)
+            )
         }
 
         if (message != null) {
@@ -151,7 +161,7 @@ private fun SearchStep(state: AddLandmarkUiState, onAction: (AddLandmarkAction) 
                 state.isSearching || state.isResolving ->
                     CircularProgressIndicator(color = colors.primary, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
                 state.query.isNotEmpty() -> IconButton(onClick = { onAction(AddLandmarkAction.OnQueryChange("")) }) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Xoá", tint = colors.textSecondary, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.Close, contentDescription = "Xoá", tint = colors.textSecondary, modifier = Modifier.size(24.dp))
                 }
             }
         },
@@ -212,66 +222,79 @@ private fun PlaceRow(place: Place, enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DetailsStep(state: AddLandmarkUiState, place: Place, onAction: (AddLandmarkAction) -> Unit) {
+private fun DetailsStep(
+    state: AddLandmarkUiState,
+    place: Place,
+    onAction: (AddLandmarkAction) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
 
-    Row(
-        modifier = Modifier
+    // Máy thấp + bàn phím mở: cuộn được tới nút "Thêm"
+    Column(
+        modifier = modifier
             .fillMaxWidth()
-            .clip(LokapTheme.shapes.card)
-            .background(colors.surfaceHigh)
-            .border(1.dp, colors.outline, LokapTheme.shapes.card)
-            .padding(spacing.md),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacing.md)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(spacing.md)
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(colors.accentYellow.copy(alpha = 0.18f)),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .clip(LokapTheme.shapes.card)
+                .background(colors.surfaceHigh)
+                .border(1.dp, colors.outline, LokapTheme.shapes.card)
+                .padding(spacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.md)
         ) {
-            Icon(Icons.Rounded.Star, contentDescription = null, tint = colors.accentYellow, modifier = Modifier.size(26.dp))
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(colors.accentYellow.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Star, contentDescription = null, tint = colors.accentYellow, modifier = Modifier.size(26.dp))
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = place.address.ifBlank { place.name },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                state.region?.let { GlassChip(label = it.provinceName, leadingIcon = Icons.Rounded.LocationOn, selected = true) }
+            }
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = place.address.ifBlank { place.name },
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            state.region?.let { GlassChip(label = it.provinceName, leadingIcon = Icons.Rounded.LocationOn, selected = true) }
-        }
+
+        LandmarkTextField(
+            value = state.name,
+            onValueChange = { onAction(AddLandmarkAction.OnNameChange(it)) },
+            placeholder = "Tên địa danh",
+            imeAction = ImeAction.Next,
+            isError = state.name.isNotEmpty() && state.name.trim().length < 2
+        )
+
+        LandmarkTextField(
+            value = state.description,
+            onValueChange = { onAction(AddLandmarkAction.OnDescriptionChange(it)) },
+            placeholder = "Mô tả ngắn (không bắt buộc)",
+            imeAction = ImeAction.Done,
+            singleLine = false,
+            supporting = "${state.description.length}/${LandmarkRepository.DESCRIPTION_MAX_LENGTH}"
+        )
+
+        PinkButton(
+            text = "Thêm",
+            onClick = { onAction(AddLandmarkAction.OnSave) },
+            enabled = state.canSave,
+            loading = state.isSaving,
+            leadingIcon = Icons.Rounded.Star,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
-
-    LandmarkTextField(
-        value = state.name,
-        onValueChange = { onAction(AddLandmarkAction.OnNameChange(it)) },
-        placeholder = "Tên địa danh",
-        imeAction = ImeAction.Next,
-        isError = state.name.isNotEmpty() && state.name.trim().length < 2
-    )
-
-    LandmarkTextField(
-        value = state.description,
-        onValueChange = { onAction(AddLandmarkAction.OnDescriptionChange(it)) },
-        placeholder = "Mô tả ngắn (không bắt buộc)",
-        imeAction = ImeAction.Done,
-        singleLine = false,
-        supporting = "${state.description.length}/${LandmarkRepository.DESCRIPTION_MAX_LENGTH}"
-    )
-
-    PinkButton(
-        text = "Thêm",
-        onClick = { onAction(AddLandmarkAction.OnSave) },
-        enabled = state.canSave,
-        loading = state.isSaving,
-        leadingIcon = Icons.Rounded.Star,
-        modifier = Modifier.fillMaxWidth()
-    )
 }
 
 @Composable

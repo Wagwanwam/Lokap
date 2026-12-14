@@ -1,6 +1,8 @@
 package vn.nhom2.lokap.feature.map
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -10,21 +12,32 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.rounded.AddLocationAlt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -34,6 +47,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.ViewModel
@@ -44,14 +58,21 @@ import vn.nhom2.lokap.domain.repository.LandmarkRepository
 import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.domain.repository.SocialRepository
 import vn.nhom2.lokap.feature.landmark.AddLandmarkSheet
+import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.observeMapPosts
 import vn.nhom2.lokap.domain.repository.LocationRepository
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraphBuilder
+import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
 import kotlin.math.abs
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -63,12 +84,18 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import vn.nhom2.lokap.core.designsystem.adaptive.DetailPaneWidth
+import vn.nhom2.lokap.core.designsystem.adaptive.LocalTabBarSpace
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
+import vn.nhom2.lokap.core.navigation.PaneHandoffEffect
 import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.navigateToTab
+import vn.nhom2.lokap.core.navigation.openInPane
 import vn.nhom2.lokap.domain.model.*
+import vn.nhom2.lokap.feature.region.RegionAlbumRoute
 enum class MapAudienceFilter(val label: String) {
     ALL("Tất cả"),
     FRIENDS("Bạn bè"),
@@ -122,6 +149,8 @@ sealed interface MapAction {
     data object OnDismissSheet : MapAction
     data class OnOpenRegionAlbumClick(val level: String, val code: String) : MapAction
     data object OnRetry : MapAction
+    /** Quay lại màn Bản đồ (đổi tab, mở lại app): làm mới có hạn 30 giây để thấy ảnh mới / ảnh hẹn giờ vừa hiện. */
+    data object OnScreenResumed : MapAction
     data object OnAddLandmarkClick : MapAction
     data object OnDismissAddLandmark : MapAction
     /** Đã thêm địa danh (hoặc địa điểm đã là địa danh): đóng bảng và mở màn Địa danh. */
@@ -140,7 +169,8 @@ class MapViewModel @Inject constructor(
     private val location: LocationRepository,
     private val posts: PostRepository,
     private val social: SocialRepository,
-    private val landmarks: LandmarkRepository
+    private val landmarks: LandmarkRepository,
+    private val auth: AuthRepository
 ) : ViewModel() {
 
 
@@ -261,6 +291,8 @@ class MapViewModel @Inject constructor(
                     _effect.send(MapEffect.NavigateToRegionAlbum(action.level, action.code))
                 }
             }
+
+            MapAction.OnScreenResumed -> refreshPosts(force = false)
 
             is MapAction.OnRetry -> {
                 _uiState.update { it.copy(isLoading = true, errorMessage = null) }
@@ -415,8 +447,10 @@ class MapViewModel @Inject constructor(
     private fun matchesAudienceFilter(post: Post, filter: MapAudienceFilter, friendId: String?): Boolean {
         return when (filter) {
             MapAudienceFilter.ALL -> true
-            MapAudienceFilter.FRIENDS -> post.author.id in friendIds &&
-                (friendId == null || post.author.id == friendId)
+            // Vòng bạn bè gồm cả ảnh của chính mình (khớp bộ lọc của Album vùng)
+            MapAudienceFilter.FRIENDS ->
+                (post.author.id in friendIds || post.author.id == auth.currentUser.value?.id) &&
+                    (friendId == null || post.author.id == friendId)
             MapAudienceFilter.PUBLIC -> post.audience == Audience.PUBLIC &&
                 (post.publicVisibleAt == null || !post.publicVisibleAt.isAfter(posts.now()))
         }
@@ -425,28 +459,109 @@ class MapViewModel @Inject constructor(
 
 fun NavGraphBuilder.mapScreen(navController: NavController) {
     composable<Route.Map> {
-        MapRoute(
-            onNavigateToRegionAlbum = { level, code ->
-                navController.navigateSingleTop(Route.RegionAlbum(level = level, code = code))
-            },
-            onNavigateToLandmark = { landmarkId ->
-                navController.navigateSingleTop(Route.Landmark(id = landmarkId))
-            },
-            onNavigateToPostDetail = { postId ->
-                navController.navigateSingleTop(Route.PostDetail(id = postId))
-            },
-            onNavigateToTab = { tab ->
-                when (tab) {
-                    MainTab.FEED -> navController.navigateToTab(Route.Feed)
-                    MainTab.MAP -> Unit
-                    MainTab.CAMERA -> navController.navigateToTab(Route.Camera)
-                    MainTab.INBOX -> navController.navigateToTab(Route.Inbox)
-                    MainTab.PROFILE -> navController.navigateToTab(Route.Profile())
+        val wc = LokapTheme.windowClass
+        // Expanded: album mở ở khung phải (NavHost lồng); lựa chọn chỉ đọc từ back stack lồng
+        val paneNav = rememberNavController()
+        val paneEntry by paneNav.currentBackStackEntryAsState()
+        val albumKey = if (wc.isExpanded) {
+            paneEntry
+                ?.takeIf { entry -> entry.destination.hasRoute<Route.RegionAlbum>() }
+                ?.toRoute<Route.RegionAlbum>()
+                ?.let { album -> albumPaneKey(album.level, album.code) }
+        } else {
+            null
+        }
+        // Rời Expanded khi đang mở album: album mở toàn màn bằng NavController ngoài
+        PaneHandoffEffect(expanded = wc.isExpanded, paneNav = paneNav, selectedKey = albumKey) { key ->
+            val (level, code) = key.split('|', limit = 2)
+            navController.navigateSingleTop(Route.RegionAlbum(level = level, code = code))
+        }
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            // Bản đồ luôn là con đầu, không nằm trong if: đổi lớp cửa sổ không dựng lại MapView
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    // Album mở bên phải: bản đồ không chạm mép phải, bỏ inset bên đó (thanh điều hướng khi máy ngang)
+                    .then(
+                        if (albumKey != null) {
+                            Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
+                MapRoute(
+                    onNavigateToRegionAlbum = { level, code ->
+                        if (wc.isExpanded) {
+                            // Đang mở đúng album này thì giữ nguyên, không dựng lại
+                            if (albumPaneKey(level, code) != albumKey) {
+                                paneNav.openInPane(Route.RegionAlbum(level = level, code = code))
+                            }
+                        } else {
+                            navController.navigateSingleTop(Route.RegionAlbum(level = level, code = code))
+                        }
+                    },
+                    onNavigateToLandmark = { landmarkId ->
+                        navController.navigateSingleTop(Route.Landmark(id = landmarkId))
+                    },
+                    onNavigateToPostDetail = { postId ->
+                        navController.navigateSingleTop(Route.PostDetail(id = postId))
+                    },
+                    onNavigateToTab = { tab ->
+                        when (tab) {
+                            MainTab.FEED -> navController.navigateToTab(Route.Feed)
+                            MainTab.MAP -> Unit
+                            MainTab.CAMERA -> navController.navigateToTab(Route.Camera)
+                            MainTab.INBOX -> navController.navigateToTab(Route.Inbox)
+                            MainTab.PROFILE -> navController.navigateToTab(Route.Profile())
+                        }
+                    }
+                )
+            }
+
+            if (wc.isExpanded) {
+                // Bề rộng đổi 0 ↔ 400dp một lần, không animate: MapView không đo lại từng khung hình
+                Row(
+                    modifier = Modifier
+                        .width(if (albumKey != null) DetailPaneWidth else 0.dp)
+                        .fillMaxHeight()
+                        .clipToBounds()
+                ) {
+                    VerticalDivider(color = LokapTheme.colors.outline)
+                    // Thoát = None: khung về 0 là album biến mất ngay. Back hệ thống do NavHost này bắt khi còn album
+                    NavHost(
+                        navController = paneNav,
+                        startDestination = Route.PaneEmpty,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        enterTransition = { fadeIn(tween(200)) },
+                        exitTransition = { ExitTransition.None },
+                        popEnterTransition = { fadeIn(tween(200)) },
+                        popExitTransition = { ExitTransition.None },
+                        predictivePopEnterTransition = { EnterTransition.None },
+                        predictivePopExitTransition = { ExitTransition.None }
+                    ) {
+                        composable<Route.PaneEmpty> { }
+                        composable<Route.RegionAlbum> {
+                            RegionAlbumRoute(
+                                onBackClick = { paneNav.popBackStack() },
+                                onNavigateToPostDetail = { postId ->
+                                    navController.navigateSingleTop(Route.PostDetail(id = postId))
+                                }
+                            )
+                        }
+                    }
                 }
             }
-        )
+        }
     }
 }
+
+/** Khoá album trong khung phải: "level|code". */
+private fun albumPaneKey(level: String, code: String): String = "$level|$code"
 
 @Composable
 fun MapRoute(
@@ -457,13 +572,22 @@ fun MapRoute(
     viewModel: MapViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // Luôn gọi callback mới nhất: đổi lớp cửa sổ mà không dựng lại Activity thì album vẫn mở đúng chỗ
+    val navigateToRegionAlbum by rememberUpdatedState(onNavigateToRegionAlbum)
+    val navigateToLandmark by rememberUpdatedState(onNavigateToLandmark)
+    val navigateToPostDetail by rememberUpdatedState(onNavigateToPostDetail)
+
+    LifecycleResumeEffect(viewModel) {
+        viewModel.onAction(MapAction.OnScreenResumed)
+        onPauseOrDispose { }
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.effect.collect { effect ->
             when (effect) {
-                is MapEffect.NavigateToRegionAlbum -> onNavigateToRegionAlbum(effect.level, effect.code)
-                is MapEffect.NavigateToLandmark -> onNavigateToLandmark(effect.landmarkId)
-                is MapEffect.NavigateToPostDetail -> onNavigateToPostDetail(effect.postId)
+                is MapEffect.NavigateToRegionAlbum -> navigateToRegionAlbum(effect.level, effect.code)
+                is MapEffect.NavigateToLandmark -> navigateToLandmark(effect.landmarkId)
+                is MapEffect.NavigateToPostDetail -> navigateToPostDetail(effect.postId)
             }
         }
     }
@@ -491,9 +615,12 @@ fun MapScreen(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     var headerHeightPx by remember { mutableIntStateOf(0) }
-    // Đáy bản đồ bị thanh tab của app + thanh điều hướng hệ thống che: tâm bản đồ nằm giữa phần còn thấy
+    // Đáy bản đồ bị thanh tab của app (0 khi có rail) + thanh điều hướng hệ thống che:
+    // tâm bản đồ nằm giữa phần còn thấy
     val bottomBarHeight = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
-        LokapBottomNavBarHeight
+        LocalTabBarSpace.current
+    // Cụm nút cạnh phải không lọt xuống dưới thanh tab
+    val controlsBottomReservePx = with(density) { (bottomBarHeight + 8.dp).roundToPx() }
 
     // Tâm hai nút kéo trong toạ độ của Box gốc: vòng lựa chọn vẽ quanh các điểm này
     var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -538,8 +665,14 @@ fun MapScreen(
     val ringGapPx = with(density) { MapPickerRing.RingGap.toPx() }
     val itemSpacingPx = with(density) { MapPickerRing.ItemSpacing.toPx() }
     val activationPx = with(density) { MapPickerRing.ActivationRadius.toPx() }
-    val topLimitPx = headerHeightPx + with(density) { MapPickerRing.LabelSpace.toPx() } + ringItemPx * 0.65f
+    // Chữ lớn thì nhãn trên vòng cao hơn: chừa thêm 22dp cho mỗi 1.0 cỡ chữ vượt mức thường
+    val labelSpacePx = with(density) {
+        MapPickerRing.LabelSpace.toPx() + (fontScale - 1f).coerceAtLeast(0f) * 22.dp.toPx()
+    }
+    val topLimitPx = headerHeightPx + labelSpacePx + ringItemPx * 0.65f
     val bottomLimitPx = rootHeightPx - with(density) { (bottomBarHeight + 8.dp).toPx() } - ringItemPx * 0.65f
+    val ringEdgePx = with(density) { 12.dp.toPx() }
+    val tightRingPx = with(density) { 56.dp.toPx() }
     fun ringPositions(count: Int, anchor: Offset?): List<Offset> =
         if (anchor == null) emptyList()
         else MapPickerRing.layout(
@@ -548,7 +681,11 @@ fun MapScreen(
             ringGapPx = ringGapPx,
             spacingPx = itemSpacingPx,
             maxUpPx = anchor.y - topLimitPx,
-            maxDownPx = bottomLimitPx - anchor.y
+            maxDownPx = bottomLimitPx - anchor.y,
+            // Máy hẹp: không ra mép trái; hết chỗ thì xếp sát hơn, vẫn thiếu thì chỉ hiện N lựa chọn đầu
+            maxLeftPx = anchor.x - ringEdgePx - ringItemPx / 2,
+            tightSpacingPx = tightRingPx,
+            tightGapPx = tightRingPx
         )
     val audiencePositions = remember(audienceAnchor, topLimitPx, bottomLimitPx, density) {
         ringPositions(audienceOptions.size, audienceAnchor)
@@ -556,6 +693,15 @@ fun MapScreen(
     val friendPositions = remember(friendOptions.size, friendAnchor, topLimitPx, bottomLimitPx, density) {
         ringPositions(friendOptions.size, friendAnchor)
     }
+    // Hết chỗ trên vòng: ô cuối là "+N", thả tay ở đó mở danh sách đủ mọi người bạn
+    val friendRingOptions = remember(friendOptions, friendPositions.size) {
+        ringOptionsWithMore(friendOptions, friendPositions.size)
+    }
+    val friendMoreIndex = friendRingOptions.indexOfFirst { it.moreCount > 0 }
+    // Người đang chọn nằm trong phần bị ẩn thì tô ô "+N"
+    val friendRingSelected = if (friendMoreIndex in 0..friendIndex) friendMoreIndex else friendIndex
+    var friendListOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(showFriendPicker) { if (!showFriendPicker) friendListOpen = false }
 
     fun openRing(picker: MapPicker) {
         ringPicker = picker
@@ -610,7 +756,7 @@ fun MapScreen(
                     onRetry = { onAction(MapAction.OnRetry) },
                     modifier = Modifier
                         .fillMaxSize()
-                        .systemBarsPadding()
+                        .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                         .padding(spacing.lg)
                 )
             }
@@ -637,13 +783,16 @@ fun MapScreen(
             }
         }
 
-        // Góc trên bên trái chỉ còn logo. Chỉ đệm cạnh trên + hai bên: systemBarsPadding() cộng cả
+        // Góc trên bên trái chỉ còn logo. Chỉ đệm cạnh trên + hai bên (gồm tai thỏ): đệm cả cạnh dưới thì cộng cả
         // chiều cao thanh điều hướng vào header nên tâm bản đồ bị đẩy xuống.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .onSizeChanged { headerHeightPx = it.height }
-                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(
+                    WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )
                 .padding(horizontal = spacing.lg, vertical = spacing.sm),
             verticalArrangement = Arrangement.spacedBy(spacing.sm)
         ) {
@@ -687,8 +836,8 @@ fun MapScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .systemBarsPadding()
-                .padding(bottom = 76.dp)
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                .padding(bottom = LocalTabBarSpace.current + 8.dp)
         ) {
             GlassChip(
                 label = "Chưa có bài ở khu vực này",
@@ -705,8 +854,11 @@ fun MapScreen(
             // lọc bạn bè (chỉ khi đang lọc Bạn bè)
             Column(
                 modifier = Modifier
-                    .placeAtTwoThirdsEnd()
-                    .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal))
+                    .placeAtTwoThirdsEnd(
+                        bottomReservePx = controlsBottomReservePx,
+                        topReservePx = headerHeightPx
+                    )
+                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal))
                     .padding(end = spacing.lg),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(MapControlGap)
@@ -772,7 +924,11 @@ fun MapScreen(
                                 },
                                 onOpen = { openRing(MapPicker.FRIEND) },
                                 onDrag = { dragRing(it, friendPositions) },
-                                onRelease = { releaseRing { index -> pickFriend(index) } },
+                                onRelease = {
+                                    releaseRing { index ->
+                                        if (index == friendMoreIndex) friendListOpen = true else pickFriend(index)
+                                    }
+                                },
                                 modifier = Modifier
                                     .onGloballyPositioned { friendAnchor = centerInRoot(it) }
                                     .graphicsLayer { alpha = friendAlpha }
@@ -802,8 +958,8 @@ fun MapScreen(
                 open = ringOpen,
                 anchor = if (isAudienceRing) audienceAnchor else friendAnchor,
                 positions = if (isAudienceRing) audiencePositions else friendPositions,
-                options = if (isAudienceRing) audienceOptions else friendOptions,
-                selectedIndex = if (isAudienceRing) audienceIndex else friendIndex,
+                options = if (isAudienceRing) audienceOptions else friendRingOptions,
+                selectedIndex = if (isAudienceRing) audienceIndex else friendRingSelected,
                 hoveredIndex = hoveredIndex
             )
         }
@@ -828,6 +984,8 @@ fun MapScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        // Máy ngang / chữ lớn: thẻ vùng + nút cao hơn sheet thì cuộn được
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = spacing.lg)
                         .padding(bottom = spacing.xl),
                     verticalArrangement = Arrangement.spacedBy(spacing.md)
@@ -875,6 +1033,66 @@ fun MapScreen(
             }
         }
 
+        // Danh sách đủ mọi người bạn khi vòng không đủ chỗ (ô "+N")
+        if (friendListOpen && showFriendPicker) {
+            ModalBottomSheet(
+                onDismissRequest = { friendListOpen = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = colors.surfaceHigh,
+                contentColor = colors.textPrimary,
+                shape = shapes.sheet
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = spacing.xl)
+                ) {
+                    itemsIndexed(friendOptions, key = { index, option -> option.user?.id ?: "all_$index" }) { index, option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clickable {
+                                    pickFriend(index)
+                                    friendListOpen = false
+                                }
+                                .padding(horizontal = spacing.lg, vertical = spacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.md)
+                        ) {
+                            val user = option.user
+                            if (user != null) {
+                                AvatarRing(avatarUrl = user.avatarUrl, displayName = user.displayName, size = 40.dp)
+                            } else {
+                                Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = option.icon ?: Icons.Rounded.Groups,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (index == friendIndex) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Đang chọn",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -885,7 +1103,7 @@ private fun MapLoadingSkeleton(modifier: Modifier = Modifier) {
 
     Box(
         modifier = modifier
-            .systemBarsPadding()
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             .padding(spacing.lg)
     ) {
         ShimmerBox(
@@ -896,16 +1114,16 @@ private fun MapLoadingSkeleton(modifier: Modifier = Modifier) {
         )
         ShimmerBox(
             modifier = Modifier
-                .size(84.dp)
                 .align(Alignment.TopEnd)
-                .padding(top = 120.dp),
+                .padding(top = 120.dp)
+                .size(84.dp),
             shape = shapes.pill
         )
         ShimmerBox(
             modifier = Modifier
-                .size(92.dp)
                 .align(Alignment.BottomStart)
-                .padding(bottom = 96.dp),
+                .padding(bottom = 96.dp)
+                .size(92.dp),
             shape = shapes.pill
         )
     }
@@ -914,12 +1132,14 @@ private fun MapLoadingSkeleton(modifier: Modifier = Modifier) {
 /**
  * Đặt cụm nút sát cạnh phải sao cho khoảng giữa nút vị trí và nút lọc nằm ở 2/3 chiều cao khung chứa.
  * Phần tử chiếm cả khung nhưng không nhận chạm (chỉ các nút bên trong nhận), nên bản đồ vẫn kéo được.
+ * [bottomReservePx]: chỗ chừa ở đáy (thanh tab + thanh hệ thống); máy thấp thì cụm nút dồn lên trên.
  */
-private fun Modifier.placeAtTwoThirdsEnd(): Modifier = layout { measurable, constraints ->
+private fun Modifier.placeAtTwoThirdsEnd(bottomReservePx: Int, topReservePx: Int = 0): Modifier = layout { measurable, constraints ->
     val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
     val pairCenter = (MapPickerRing.ButtonSize + MapControlGap / 2).roundToPx()
-    val maxY = (constraints.maxHeight - placeable.height).coerceAtLeast(0)
-    val y = (constraints.maxHeight * 2 / 3 - pairCenter).coerceIn(0, maxY)
+    val maxY = (constraints.maxHeight - bottomReservePx - placeable.height).coerceAtLeast(0)
+    // Màn thấp (ngang 320dp): không đủ chỗ thì ưu tiên không đè header (nút Thêm địa danh)
+    val y = (constraints.maxHeight * 2 / 3 - pairCenter).coerceAtMost(maxY).coerceAtLeast(topReservePx)
     layout(constraints.maxWidth, constraints.maxHeight) {
         placeable.place(constraints.maxWidth - placeable.width, y)
     }
@@ -957,6 +1177,23 @@ private fun MapPickerRow(hint: String?, content: @Composable () -> Unit) {
 @Preview(name = "Map - Vùng trống & Offline", showBackground = true)
 @Composable
 private fun MapScreenEmptyOfflinePreview() {
+    LokapTheme {
+        MapScreen(
+            uiState = MapUiState(
+                isLoading = false,
+                isOffline = true,
+                isViewportEmpty = true,
+                visibleBubbles = emptyList()
+            ),
+            onAction = {}
+        )
+    }
+}
+
+/** Bản sao của preview trên ở các cỡ màn khó: 320dp, chữ lớn, ngang, tablet. */
+@LokapAdaptivePreviews
+@Composable
+private fun MapScreenEmptyOfflineAdaptivePreview() {
     LokapTheme {
         MapScreen(
             uiState = MapUiState(

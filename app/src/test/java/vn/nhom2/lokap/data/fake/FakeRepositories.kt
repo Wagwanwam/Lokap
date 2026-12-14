@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.data.fake
 
+import vn.nhom2.lokap.domain.repository.AuthStoreException
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import vn.nhom2.lokap.domain.model.AppSettingsData
@@ -113,6 +115,19 @@ class FakeAuthRepository @Inject constructor() : AuthRepository {
         FakeAuthStore.logout()
         return Result.success(Unit)
     }
+
+    /** Mật khẩu giả đúng là [FAKE_PASSWORD]; Google thì chấp nhận mọi token khác rỗng. */
+    override suspend fun reauthenticate(password: String): Result<Unit> =
+        if (password == FAKE_PASSWORD) Result.success(Unit)
+        else Result.failure(AuthStoreException.ReauthFailed("Mật khẩu không đúng"))
+
+    override suspend fun reauthenticateWithGoogle(idToken: String): Result<Unit> =
+        if (idToken.isNotBlank()) Result.success(Unit)
+        else Result.failure(AuthStoreException.ReauthFailed("Hãy chọn đúng tài khoản Google đang đăng nhập Lokap"))
+
+    companion object {
+        const val FAKE_PASSWORD = "matkhau1"
+    }
 }
 
 @Singleton
@@ -200,6 +215,11 @@ class FakePostRepository @Inject constructor() : PostRepository {
     }
 
     override suspend fun refreshLandmarkPosts(landmarkId: String): Result<Unit> = Result.success(Unit)
+
+    // Album vùng trong test lấy bài từ observeMapPosts; nguồn theo vùng để rỗng
+    override fun observeRegionPosts(level: String, code: String): Flow<List<Post>> = flowOf(emptyList())
+
+    override suspend fun refreshRegionPosts(level: String, code: String, limit: Long): Result<Boolean> = Result.success(false)
 
     override suspend fun setPostLandmark(postId: String, landmark: Landmark?): Result<Unit> {
         val post = FakePostStore.posts.value.firstOrNull { it.id == postId }

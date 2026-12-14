@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.data.repository
 
+import android.content.Context
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -8,16 +9,27 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
+import vn.nhom2.lokap.data.local.ReportedPostStore
+import vn.nhom2.lokap.data.remote.RelayClient
+import com.google.firebase.firestore.Query
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +37,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import vn.nhom2.lokap.core.image.ImageProcessor
 import vn.nhom2.lokap.data.local.LocalCache
 import vn.nhom2.lokap.data.local.SessionPrefs
 import vn.nhom2.lokap.data.remote.CloudinaryUploader
@@ -33,12 +47,14 @@ import vn.nhom2.lokap.data.remote.Fs
 import vn.nhom2.lokap.data.remote.toAuthException
 import vn.nhom2.lokap.data.remote.toUser
 import vn.nhom2.lokap.di.ApplicationScope
+import vn.nhom2.lokap.core.notifications.registration.PushRegistrationManager
 import vn.nhom2.lokap.domain.model.LocationLevel
 import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.domain.repository.AppException
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.AuthSession
 import vn.nhom2.lokap.domain.repository.AuthStoreException
+import vn.nhom2.lokap.domain.repository.ReauthMethod
 import vn.nhom2.lokap.domain.repository.ProfileDraft
 import vn.nhom2.lokap.domain.repository.RegisterResult
 
@@ -55,7 +71,12 @@ class FirebaseAuthRepository @Inject constructor(
     private val localCache: LocalCache,
     private val cloudinary: CloudinaryUploader,
     private val credentialManager: CredentialManager,
-    @ApplicationScope private val appScope: CoroutineScope
+    private val pushRegistration: PushRegistrationManager,
+    @ApplicationScope private val appScope: CoroutineScope,
+    @ApplicationContext private val appContext: Context,
+    private val imageProcessor: ImageProcessor,
+    private val relay: RelayClient,
+    private val reportedPosts: ReportedPostStore
 ) : AuthRepository {
 
     private val firebaseAuth: FirebaseAuth get() = firebaseAuthLazy.get()
@@ -72,6 +93,7 @@ class FirebaseAuthRepository @Inject constructor(
 
     /** Listener của Firebase và login() cùng tải hồ sơ: khoá để không chạy chồng nhau. */
     private val sessionLock = Mutex()
+    private val deleteLock = Mutex()
 
     init {
         firebaseAuth.addAuthStateListener { fa ->
@@ -169,6 +191,8 @@ class FirebaseAuthRepository @Inject constructor(
 
     override suspend fun completeProfile(draft: ProfileDraft): Result<User> = authCall {
         val uid = requireUid()
+        // Chưa biết server đã có hồ sơ chưa (mất mạng): tạo hồ sơ lúc này có thể ghi đè hồ sơ thật
+        if (_session.value is AuthSession.ProfileUnavailable) throw AuthStoreException.NetworkError()
         val username = draft.username.trim().lowercase()
         val displayName = draft.displayName.trim()
         val avatarUrl = uploadAvatarIfLocal(draft.avatarUrl, uid)
@@ -195,16 +219,17 @@ class FirebaseAuthRepository @Inject constructor(
             }
             tx.set(usernameRef, mapOf(Fs.UID to uid))
             tx.set(userRef, publicProfile, SetOptions.merge())
-            tx.set(
-                userRef.collection(Fs.PRIVATE).document(Fs.PROFILE),
-                mapOf(
-                    Fs.EMAIL to firebaseAuth.currentUser?.email,
-                    Fs.BIRTH_YEAR to draft.birthYear,
-                    Fs.HOME_PROVINCE to draft.homeProvinceCode,
-                    Fs.DEFAULT_LEVEL to LocationLevel.PROVINCE.name
-                ),
-                SetOptions.merge()
-            )
+            val privateProfile = mutableMapOf<String, Any?>(Fs.EMAIL to firebaseAuth.currentUser?.email)
+            if (!existing.exists()) {
+                privateProfile[Fs.BIRTH_YEAR] = draft.birthYear
+                privateProfile[Fs.HOME_PROVINCE] = draft.homeProvinceCode
+                privateProfile[Fs.DEFAULT_LEVEL] = LocationLevel.PROVINCE.name
+            } else {
+                // Hồ sơ đã có: giữ mức vị trí mặc định, chỉ ghi ô người dùng vừa điền
+                draft.birthYear?.let { privateProfile[Fs.BIRTH_YEAR] = it }
+                draft.homeProvinceCode?.let { privateProfile[Fs.HOME_PROVINCE] = it }
+            }
+            tx.set(userRef.collection(Fs.PRIVATE).document(Fs.PROFILE), privateProfile, SetOptions.merge())
             true
         }.await().let { ok -> if (!ok) throw AuthStoreException.UsernameAlreadyTaken() }
 
@@ -263,23 +288,134 @@ class FirebaseAuthRepository @Inject constructor(
         Unit
     }
 
+    override suspend fun retryProfile(): Result<Unit> = authCall {
+        val user = firebaseAuth.currentUser
+        sessionLock.withLock {
+            when {
+                user != null && user.isEmailVerified -> resolveProfile(user.uid, user.email)
+                // Phiên đã mất (hết hạn, bị thu hồi): về trạng thái chưa đăng nhập
+                _session.value !is AuthSession.SignedOut -> setSignedOut()
+                else -> Unit
+            }
+        }
+        // Vẫn chưa tải được hồ sơ: báo lỗi mạng để màn hình giữ nút Thử lại
+        if (_session.value is AuthSession.ProfileUnavailable) throw AuthStoreException.NetworkError()
+        Unit
+    }
+
     override suspend fun logout() {
+        pushRegistration.unregisterCurrentUser()
         runCatching { firebaseAuth.signOut() }
         clearGoogleCredentialState()
         sessionLock.withLock { setSignedOut() }
     }
 
+    override fun reauthMethod(): ReauthMethod {
+        val providers = firebaseAuth.currentUser?.providerData.orEmpty().map { it.providerId }
+        return if (EmailAuthProvider.PROVIDER_ID !in providers && GoogleAuthProvider.PROVIDER_ID in providers) {
+            ReauthMethod.GOOGLE
+        } else {
+            ReauthMethod.PASSWORD
+        }
+    }
+
+    override suspend fun reauthenticate(password: String): Result<Unit> = authCall {
+        if (password.isBlank()) throw AuthStoreException.ReauthFailed("Nhập mật khẩu để xác nhận")
+        val user = firebaseAuth.currentUser ?: throw AuthStoreException.RecentLoginRequired()
+        val email = user.email?.takeIf { it.isNotBlank() } ?: throw AuthStoreException.RecentLoginRequired()
+        try {
+            user.reauthenticate(EmailAuthProvider.getCredential(email, password)).await()
+        } catch (e: FirebaseAuthInvalidCredentialsException) {
+            throw AuthStoreException.ReauthFailed("Mật khẩu không đúng")
+        }
+        Unit
+    }
+
+    override suspend fun reauthenticateWithGoogle(idToken: String): Result<Unit> = authCall {
+        val user = firebaseAuth.currentUser ?: throw AuthStoreException.RecentLoginRequired()
+        try {
+            user.reauthenticate(GoogleAuthProvider.getCredential(idToken, null)).await()
+        } catch (e: FirebaseAuthInvalidUserException) {
+            // ERROR_USER_MISMATCH: chọn một tài khoản Google khác tài khoản Lokap đang đăng nhập
+            throw AuthStoreException.ReauthFailed("Hãy chọn đúng tài khoản Google đang đăng nhập Lokap")
+        } catch (e: FirebaseAuthInvalidCredentialsException) {
+            throw AuthStoreException.ReauthFailed("Google từ chối xác nhận. Thử lại.")
+        }
+        Unit
+    }
+
     override suspend fun deleteAccount(): Result<Unit> = authCall {
         val user = firebaseAuth.currentUser ?: throw AuthStoreException.RecentLoginRequired()
-        // Firebase chỉ cho xoá tài khoản vừa đăng nhập gần đây: kiểm tra TRƯỚC khi xoá dữ liệu
-        val lastSignIn = user.metadata?.lastSignInTimestamp ?: 0L
+        deleteLock.withLock {
+            if (requireUid() != user.uid) throw AuthStoreException.RecentLoginRequired()
+            deleteAccount(user)
+        }
+    }
+
+    private suspend fun deleteAccount(user: FirebaseUser) {
+        // Firebase chỉ cho xoá tài khoản vừa đăng nhập gần đây: kiểm tra TRƯỚC khi xoá dữ liệu.
+        // auth_time trong ID token đổi theo cả lần xác thực lại (metadata chỉ đổi khi đăng nhập).
+        val authTimeMs = runCatching { user.getIdToken(false).await().authTimestamp * 1000 }.getOrDefault(0L)
+        val lastSignIn = maxOf(authTimeMs, user.metadata?.lastSignInTimestamp ?: 0L)
         if (System.currentTimeMillis() - lastSignIn > RECENT_LOGIN.inWholeMilliseconds) {
             throw AuthStoreException.RecentLoginRequired()
         }
-        deleteFirestoreData(user.uid)
-        user.delete().await()
+        pushRegistration.unregisterCurrentUser()
+        var deletedByServer = false
+        try {
+            // Relay xoá hết (kể cả ảnh Cloudinary, cảm xúc, thông báo đã gửi) bằng quyền quản trị; không được
+            // thì app tự xoá phần rules cho phép, rồi tự xoá tài khoản đăng nhập.
+            deletedByServer = deleteOnServer(user)
+            if (!deletedByServer) {
+                deleteFirestoreData(user.uid)
+                if (requireUid() != user.uid) throw AuthStoreException.RecentLoginRequired()
+                user.delete().await()
+            }
+        } finally {
+            // Failed account deletion leaves the session active; restore its push subscription.
+            if (!deletedByServer && firebaseAuth.currentUser?.uid == user.uid) pushRegistration.registerForUser(user.uid)
+        }
+        // Relay đã xoá tài khoản đăng nhập trên server: bỏ phiên còn lại trên máy
+        if (deletedByServer) firebaseAuth.signOut()
+        reportedPosts.clear(user.uid)
         clearGoogleCredentialState()
         sessionLock.withLock { setSignedOut() }
+    }
+
+    /**
+     * true = relay đã xoá xong cả dữ liệu lẫn tài khoản. false = relay chưa cấu hình, là bản cũ, mất mạng hay
+     * xoá dở (503: gọi lại sẽ làm tiếp) → app tự xoá; phần relay đã xoá dở thì app xoá tiếp, không hỏng gì.
+     */
+    private suspend fun deleteOnServer(user: FirebaseUser): Boolean {
+        if (!relay.isEnabled) return false
+        val response = try {
+            relay.post("/api/delete-account", refreshToken = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Mất kết nối khi đang chờ: relay có thể đã xoá xong. Tài khoản không còn thì coi như đã xoá.
+            Log.w(TAG, "Relay xoá tài khoản không phản hồi, chuyển sang xoá trên máy", e)
+            return accountGone(user)
+        }
+        return when {
+            response.code == 200 -> true
+            response.code == 401 && response.error == "requires_recent_login" -> throw AuthStoreException.RecentLoginRequired()
+            else -> {
+                Log.w(TAG, "Relay xoá tài khoản trả ${response.code}, chuyển sang xoá trên máy")
+                false
+            }
+        }
+    }
+
+    private suspend fun accountGone(user: FirebaseUser): Boolean = try {
+        user.reload().await()
+        false
+    } catch (e: FirebaseAuthInvalidUserException) {
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
     }
 
     // ------------------------------------------------------------------
@@ -298,40 +434,127 @@ class FirebaseAuthRepository @Inject constructor(
         }
     }
 
-    /** Xoá bài (kèm toạ độ gốc), quan hệ bạn bè, danh sách chặn, username và hồ sơ. Ảnh Cloudinary còn lại. */
+    /** Dọn từng phần từ máy chủ. Khi thử lại, chỉ còn các bài và quan hệ chưa được dọn xong. */
     private suspend fun deleteFirestoreData(uid: String) {
-        val ops = mutableListOf<com.google.firebase.firestore.DocumentReference>()
-        db.collection(Fs.POSTS).whereEqualTo(Fs.AUTHOR_ID, uid).get().await().documents.forEach { post ->
-            ops += post.reference.collection(Fs.PRIVATE).document(Fs.LOCATION)
-            ops += post.reference
+        val posts = db.collection(Fs.POSTS).whereEqualTo(Fs.AUTHOR_ID, uid)
+        while (true) {
+            val page = posts.limit(40).get(Source.SERVER).await().documents
+            if (page.isEmpty()) break
+            // Giới hạn số thao tác đồng thời. Mỗi bài có lô riêng cho các quyền tra cứu bài cha.
+            page.chunked(4).forEach { group ->
+                coroutineScope {
+                    group.map { post -> async { db.deletePostTree(post.reference) } }.awaitAll()
+                }
+            }
         }
-        ops += db.collection(Fs.FRIENDSHIPS).whereArrayContains(Fs.PAIR_USERS, uid).get().await().documents.map { it.reference }
-        ops += db.collection(Fs.BLOCKS).whereEqualTo(Fs.BLOCKER, uid).get().await().documents.map { it.reference }
+        val relationships = db.collection(Fs.FRIENDSHIPS).whereArrayContains(Fs.PAIR_USERS, uid)
+            .get(Source.SERVER).await().documents
+        relationships.forEach { relationship ->
+            val members = relationship.get(Fs.PAIR_USERS) as List<*>
+            val other = members.filterIsInstance<String>().single { it != uid }
+            removeFriendship(db, uid, other)
+        }
+        db.collection(Fs.BLOCKS).whereEqualTo(Fs.BLOCKER, uid).get(Source.SERVER).await()
+            .documents.forEach { block -> db.removeBlock(uid, requireNotNull(block.getString(Fs.BLOCKED))) }
+        // Bình luận và lượt đăng lại trên bài của người khác (bài của mình đã xoá cả cây ở trên)
+        db.deleteMatching(db.collectionGroup("comments").whereEqualTo(Fs.AUTHOR_ID, uid))
+        db.deleteMatching(
+            db.collectionGroup(Fs.REPOSTS).whereEqualTo(Fs.UID, uid).orderBy(Fs.CREATED_AT, Query.Direction.DESCENDING)
+        )
+        deleteSentMessages(uid)
         val userRef = db.collection(Fs.USERS).document(uid)
-        userRef.get().await().getString(Fs.USERNAME)?.let { ops += db.collection(Fs.USERNAMES).document(it) }
-        ops += userRef.collection(Fs.PRIVATE).document(Fs.PROFILE)
-        ops += userRef
-        ops.chunked(450).forEach { chunk ->
-            val batch = db.batch()
-            chunk.forEach(batch::delete)
-            batch.commit().await()
+        db.deleteMatching(userRef.collection("devices"))
+        db.deleteMatching(userRef.collection("chatPreferences"))
+        db.deleteMatching(userRef.collection("notifications"))
+
+        // Khoá username và hồ sơ phải biến mất cùng nhau, kể cả khi vừa đổi tên trên máy khác.
+        db.runTransaction { tx ->
+            val user = tx.get(userRef)
+            user.getString(Fs.USERNAME)?.let { name -> tx.delete(db.collection(Fs.USERNAMES).document(name)) }
+            tx.delete(db.collection("friendChanges").document(uid))
+            tx.delete(userRef.collection(Fs.PRIVATE).document(Fs.PROFILE))
+            // Bộ đếm hạn mức địa danh: rules chỉ cho xoá cùng lệnh xoá hồ sơ
+            tx.delete(userRef.collection("quota").document("landmarks"))
+            tx.delete(userRef)
+            // Bia mộ (rules bắt buộc kèm lệnh xoá hồ sơ): không ai tạo lại hồ sơ cho uid này để đưa số bạn về 0
+            tx.set(db.collection("deletedAccounts").document(uid), mapOf("deletedAt" to FieldValue.serverTimestamp()))
+            Unit
+        }.await()
+    }
+
+    /** Tin mình đã gửi, kèm thông báo "tin nhắn mới" của từng tin trong hộp thư người kia (rules: cùng lô). */
+    private suspend fun deleteSentMessages(uid: String) {
+        val conversations = db.collection("conversations").whereArrayContains("members", uid).get(Source.SERVER).await()
+        conversations.documents.forEach { conversation ->
+            val other = (conversation.get("members") as? List<*>)?.filterIsInstance<String>()?.firstOrNull { it != uid }
+            val sent = conversation.reference.collection("messages").whereEqualTo("senderId", uid)
+            while (true) {
+                val page = sent.limit(MESSAGE_PAGE).get(Source.SERVER).await().documents
+                if (page.isEmpty()) break
+                db.batch().apply {
+                    page.forEach { message ->
+                        delete(message.reference)
+                        if (other != null) {
+                            delete(db.collection(Fs.USERS).document(other).collection("notifications").document("message_" + message.id))
+                        }
+                    }
+                }.commit().await()
+                if (page.size < MESSAGE_PAGE) break
+            }
         }
     }
 
-    /** Ảnh đại diện chọn từ máy thì đưa lên Cloudinary; ảnh đã có URL (https) giữ nguyên. */
+    /**
+     * Ảnh đại diện chọn từ máy: qua ImageProcessor (bỏ EXIF/GPS, cắt vuông, thu nhỏ) ra file tạm rồi mới
+     * đưa lên Cloudinary, xoá file tạm ngay sau đó. Ảnh đã có URL (https) giữ nguyên.
+     */
     private suspend fun uploadAvatarIfLocal(avatar: String?, uid: String): String? {
         if (avatar.isNullOrBlank() || avatar.startsWith("http")) return avatar
         val file = File(avatar.removePrefix("file://"))
         if (!file.exists()) return null
-        return cloudinary.uploadAvatar(file, uid).url
+        // Tên lokap_*.jpg: lỡ còn sót thì LocalCache.clear() cũng dọn khi đăng xuất
+        val cleaned = File(appContext.cacheDir, "lokap_avatar_${System.currentTimeMillis()}.jpg")
+        try {
+            try {
+                withContext(Dispatchers.IO) { imageProcessor.prepareForUpload(file, cleaned) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw AppException("Không đọc được ảnh đại diện, chọn ảnh khác", cause = e)
+            }
+            return cloudinary.uploadAvatar(cleaned, uid).url
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { cleaned.delete() }
+        }
     }
 
-    private suspend fun fetchProfile(uid: String): User? =
-        db.collection(Fs.USERS).document(uid).get().await().takeIf(DocumentSnapshot::exists)?.toUser()
+    /**
+     * Hồ sơ trên server; null = server xác nhận CHƯA có. Bản cache báo "không có" thì chưa tin được
+     * (vd mở app khi mất mạng) → báo lỗi mạng thay vì coi là chưa có hồ sơ.
+     */
+    private suspend fun fetchProfile(uid: String): User? {
+        val snapshot = db.collection(Fs.USERS).document(uid).get().await()
+        if (snapshot.exists()) return snapshot.toUser()
+        if (snapshot.metadata.isFromCache) throw AuthStoreException.NetworkError()
+        return null
+    }
 
-    /** Có phiên rồi: tải hồ sơ để biết vào Camera hay Thiết lập hồ sơ. Gọi khi đang giữ [sessionLock]. */
+    /**
+     * Có phiên rồi: tải hồ sơ để biết vào Camera hay Thiết lập hồ sơ. Gọi khi đang giữ [sessionLock].
+     * Chỉ vào Thiết lập hồ sơ khi server xác nhận chưa có hồ sơ. Mất mạng mà máy chưa lưu hồ sơ
+     * → ProfileUnavailable (màn Thử lại), không bắt điền lại hồ sơ đè lên hồ sơ thật.
+     */
     private suspend fun resolveProfile(uid: String, email: String?) {
-        runCatching { withTimeout(8_000) { fetchProfile(uid) } }.fold(
+        val fetched: Result<User?> = try {
+            Result.success(withTimeout(PROFILE_TIMEOUT_MS) { fetchProfile(uid) })
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        fetched.fold(
             onSuccess = { user ->
                 if (user != null) {
                     setSignedIn(user)
@@ -343,7 +566,12 @@ class FirebaseAuthRepository @Inject constructor(
             onFailure = {
                 // Mất mạng lúc mở app: dùng hồ sơ đã lưu để vẫn vào được app
                 val cached = prefs.cachedProfile(uid)
-                if (cached != null) setSignedIn(cached) else _session.value = AuthSession.NeedsProfile(uid, email)
+                if (cached != null) {
+                    setSignedIn(cached)
+                } else {
+                    _currentUser.value = null
+                    _session.value = AuthSession.ProfileUnavailable(uid, email)
+                }
             }
         )
     }
@@ -352,9 +580,12 @@ class FirebaseAuthRepository @Inject constructor(
         prefs.saveProfile(user)
         _currentUser.value = user
         _session.value = AuthSession.SignedIn(user)
+        pushRegistration.registerForUser(user.id)
     }
 
     private suspend fun setSignedOut() {
+        // Covers Firebase-driven sign-outs and sessions revoked outside the Settings screen too.
+        pushRegistration.unregisterCurrentUser()
         prefs.clearProfile()
         _currentUser.value = null
         _session.value = AuthSession.SignedOut
@@ -375,6 +606,9 @@ class FirebaseAuthRepository @Inject constructor(
 
     private companion object {
         const val TAG = "FirebaseAuthRepository"
+        const val PROFILE_TIMEOUT_MS = 8_000L
         val RECENT_LOGIN = 5.minutes
+        /** 2 lệnh xoá mỗi tin (tin + thông báo), dưới giới hạn 500 thao tác của một lô */
+        const val MESSAGE_PAGE = 200L
     }
 }
