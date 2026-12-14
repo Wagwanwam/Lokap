@@ -88,6 +88,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import vn.nhom2.lokap.core.image.drawVisaStamp
+import vn.nhom2.lokap.domain.repository.VisaStamp
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -359,6 +362,7 @@ fun ComposerScreen(
                             imageModel = imageModel,
                             showImage = !isPreview && state.imagePath.isNotBlank(),
                             provinceName = state.currentProvinceName,
+                            visaStamp = state.visaStamp,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -914,6 +918,7 @@ private fun FramedPhoto(
     imageModel: Any,
     showImage: Boolean,
     provinceName: String,
+    visaStamp: VisaStamp,
     modifier: Modifier = Modifier
 ) {
     val colors = LokapTheme.colors
@@ -997,6 +1002,7 @@ private fun FramedPhoto(
                 // Dấu chìm nằm phía trên để nhường đáy ảnh cho chú thích
                 WatermarkStampOverlay(
                     stamp = stamp,
+                    visaStamp = visaStamp,
                     provinceName = provinceName,
                     modifier = Modifier.align(
                         when (stamp) {
@@ -1102,6 +1108,7 @@ private fun Float.fixedSp(): TextUnit = with(LocalDensity.current) { this@fixedS
 @Composable
 private fun WatermarkStampOverlay(
     stamp: PhotoWatermarkStamp,
+    visaStamp: VisaStamp,
     provinceName: String,
     modifier: Modifier = Modifier
 ) {
@@ -1164,60 +1171,10 @@ private fun WatermarkStampOverlay(
         }
 
         PhotoWatermarkStamp.TRAVEL_PASSPORT -> {
-            Box(
-                modifier = modifier
-                    .padding(14.dp)
-                    .rotate(-8f)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.15f),
-                    border = BorderStroke(1.8.dp, Color(0xFFE11D48).copy(alpha = 0.85f)),
-                    modifier = Modifier.size(92.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(4.dp)
-                            .border(0.8.dp, Color(0xFFE11D48).copy(alpha = 0.65f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = "★ LOKAP ★",
-                                color = Color(0xFFE11D48),
-                                fontSize = 9f.fixedSp(),
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "ĐÃ KHÁM PHÁ",
-                                color = Color(0xFFE11D48),
-                                fontSize = 10f.fixedSp(),
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = displayCity.uppercase(),
-                                color = Color(0xFFE11D48),
-                                fontSize = 8.5f.fixedSp(),
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = currentDate,
-                                color = Color(0xFFE11D48),
-                                fontSize = 8.5f.fixedSp(),
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                    }
-                }
+            androidx.compose.foundation.Canvas(modifier.fillMaxSize()) {
+                drawVisaStamp(drawContext.canvas.nativeCanvas, size.minDimension, visaStamp)
             }
         }
-
 
         PhotoWatermarkStamp.VHS_CAMCORDER -> {
             Column(
@@ -1346,7 +1303,7 @@ private fun ComposerAdaptivePreview() {
         ComposerScreen(
             state = ComposerUiState(
                 caption = "Hoàng hôn",
-                currentProvinceName = "Thành phố Hồ Chí Minh",
+                currentProvinceName = "Đà Nẵng",
                 selectedStamp = PhotoWatermarkStamp.TRAVEL_PASSPORT
             ),
             onAction = {}

@@ -8,6 +8,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.ExifInterface
+import vn.nhom2.lokap.domain.repository.VisaStamp
 import java.io.File
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -26,7 +27,13 @@ import kotlin.math.min
 @Singleton
 class ImageProcessor @Inject constructor() {
 
-    fun prepareForUpload(input: File, output: File, maxSize: Int = 1080, quality: Int = 80): File {
+    fun prepareForUpload(
+        input: File,
+        output: File,
+        maxSize: Int = 1080,
+        quality: Int = 80,
+        visaStamp: VisaStamp? = null
+    ): File {
         require(input.exists()) { "Không tìm thấy ảnh vừa chụp" }
 
         val orientation = readOrientation(input)
@@ -37,7 +44,10 @@ class ImageProcessor @Inject constructor() {
         while (min(bounds.outWidth, bounds.outHeight) / (sampleSize * 2) >= maxSize) sampleSize *= 2
         val decoded = BitmapFactory.decodeFile(
             input.absolutePath,
-            BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inMutable = visaStamp != null
+            }
         ) ?: error("Không đọc được ảnh")
 
         val side = min(decoded.width, decoded.height)
@@ -53,10 +63,18 @@ class ImageProcessor @Inject constructor() {
             true
         )
 
-        output.parentFile?.mkdirs()
-        output.outputStream().use { stream -> square.compress(Bitmap.CompressFormat.JPEG, quality, stream) }
-        if (square !== decoded) square.recycle()
-        decoded.recycle()
+        try {
+            if (visaStamp != null) {
+                drawVisaStamp(Canvas(square), square.width.toFloat(), visaStamp)
+            }
+            output.parentFile?.mkdirs()
+            output.outputStream().use { stream ->
+                check(square.compress(Bitmap.CompressFormat.JPEG, quality, stream)) { "Không ghi được ảnh" }
+            }
+        } finally {
+            if (square !== decoded) square.recycle()
+            decoded.recycle()
+        }
         return output
     }
 

@@ -544,7 +544,9 @@ class FirestorePostRepository @Inject constructor(
         val (prepared, capturedAt) = withContext(Dispatchers.Default) {
             val source = File(draft.imagePath)
             val shotAt = imageProcessor.capturedAt(source)
-            imageProcessor.prepareForUpload(source, File(localCache.pendingImagesDir, "$postId.jpg")) to shotAt
+            imageProcessor.prepareForUpload(
+                source, File(localCache.pendingImagesDir, "$postId.jpg"), visaStamp = draft.visaStamp
+            ) to shotAt
         }
         if (auth.currentUser.value?.id != me.id) {
             prepared.delete()

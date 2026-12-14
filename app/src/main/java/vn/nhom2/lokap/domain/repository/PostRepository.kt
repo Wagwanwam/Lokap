@@ -1,6 +1,7 @@
 package vn.nhom2.lokap.domain.repository
 
 import java.time.Instant
+import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
 import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.Landmark
@@ -8,6 +9,13 @@ import vn.nhom2.lokap.domain.model.Post
 import vn.nhom2.lokap.domain.model.PostLocation
 import vn.nhom2.lokap.domain.model.RepostState
 import vn.nhom2.lokap.domain.model.PublishDelay
+
+data class VisaStamp(
+    val province: String,
+    val date: LocalDate,
+    val placeName: String = "",
+    val placeId: String = ""
+)
 
 /** Bài vừa soạn ở Composer, chưa gửi lên server. */
 data class PostDraft(
@@ -20,7 +28,8 @@ data class PostDraft(
     val publishDelay: PublishDelay,
     val recipientId: String? = null,
     /** Toạ độ GPS gốc: chỉ tác giả đọc được (posts/{id}/private/location), null khi chọn "Việt Nam". */
-    val exactLocation: DeviceLocation? = null
+    val exactLocation: DeviceLocation? = null,
+    val visaStamp: VisaStamp? = null
 )
 
 interface PostRepository {

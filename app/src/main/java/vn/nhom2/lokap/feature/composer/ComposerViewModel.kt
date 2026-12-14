@@ -314,6 +314,7 @@ class ComposerViewModel @Inject constructor(
 
         val draft = PostDraft(
             imagePath = state.imagePath,
+            visaStamp = if (state.selectedStamp == PhotoWatermarkStamp.TRAVEL_PASSPORT) state.visaStamp else null,
             caption = state.caption.trim().ifEmpty { null },
             audience = state.audience,
             recipientId = state.directRecipient?.id,

@@ -1,6 +1,8 @@
 package vn.nhom2.lokap.feature.composer
 
 import androidx.compose.runtime.Immutable
+import java.time.LocalDate
+import vn.nhom2.lokap.domain.repository.VisaStamp
 import vn.nhom2.lokap.domain.model.*
 import vn.nhom2.lokap.domain.repository.ResolvedRegion
 enum class LocationAcquisitionState {
@@ -60,8 +62,28 @@ data class ComposerUiState(
     /** Mở từ màn Địa danh: ảnh luôn Công khai, vị trí = điểm công khai của địa danh. */
     val isLandmarkMode: Boolean = false,
     /** Địa danh đã tải (null khi đang tải hoặc địa danh không còn). */
-    val landmark: Landmark? = null
+    val landmark: Landmark? = null,
+    val stampDate: LocalDate = LocalDate.now()
 ) {
+    val visaStamp: VisaStamp
+        get() {
+            val province = when {
+                isLandmarkMode -> landmark?.provinceName
+                locationLevel == LocationLevel.COUNTRY -> null
+                locationLevel == LocationLevel.PLACE -> selectedPlaceRegion?.provinceName
+                locationStatus == LocationAcquisitionState.READY -> currentProvinceName
+                else -> null
+            }
+            val label = province.orEmpty().ifBlank { "Việt Nam" }
+            return when {
+                isLandmarkMode && landmark != null ->
+                    VisaStamp(label, stampDate, landmark.name, landmark.id)
+                locationLevel == LocationLevel.PLACE && selectedPlace != null && selectedPlaceRegion != null ->
+                    VisaStamp(label, stampDate, selectedPlace.name, selectedPlace.id)
+                else -> VisaStamp(label, stampDate)
+            }
+        }
+
     val canSend: Boolean
         get() = !isSubmitting && when {
             directRecipient != null && (directRecipient.id.isBlank() || directRecipient.name.isBlank() ||
