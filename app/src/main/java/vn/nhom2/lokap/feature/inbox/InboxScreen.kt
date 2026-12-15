@@ -337,7 +337,7 @@ fun InboxScreen(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
                     tint = colors.textSecondary,
-                    modifier = Modifier.size(25.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             },
             trailingIcon = {
@@ -652,7 +652,7 @@ private fun InboxTopBar(
                 text = "Hộp thư",
                 style = MaterialTheme.typography.headlineMedium.copy(
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 26.5.sp
+                    fontSize = 20.sp
                 ),
                 color = colors.textPrimary,
                 maxLines = 1,
@@ -669,7 +669,7 @@ private fun InboxTopBar(
                     Text(
                         text = "$totalUnreadCount mới",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.primary,
+                        color = colors.primaryText,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -680,44 +680,52 @@ private fun InboxTopBar(
 
         Spacer(modifier = Modifier.width(spacing.sm))
 
-        // TwinShot (chụp cùng một bạn): nút phụ, màu nhạt hơn nút Soạn tin
-        Surface(
-            shape = CircleShape,
-            color = colors.primarySoft,
+        Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(44.dp)
                 .clip(CircleShape)
-                .clickable(onClickLabel = "Mở TwinShot", role = Role.Button, onClick = onTwinShotClick)
+                .clickable(onClickLabel = "Mở TwinShot", role = Role.Button, onClick = onTwinShotClick),
+            contentAlignment = Alignment.Center
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Group,
-                    contentDescription = "Mở TwinShot",
-                    tint = colors.onPrimarySoft,
-                    modifier = Modifier.size(26.dp)
-                )
+            Surface(
+                shape = CircleShape,
+                color = colors.primarySoft,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Group,
+                        contentDescription = "Mở TwinShot",
+                        tint = colors.onPrimarySoft,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.width(spacing.sm))
+        Spacer(modifier = Modifier.width(4.dp))
 
-        // Soạn tin: chỉ dấu cộng, vùng chạm 48dp
-        Surface(
-            shape = CircleShape,
-            color = colors.primary,
-            shadowElevation = 2.dp,
+        Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(44.dp)
                 .clip(CircleShape)
-                .clickable(onClickLabel = "Soạn tin mới", onClick = onNewMessageClick)
+                .clickable(onClickLabel = "Soạn tin mới", onClick = onNewMessageClick),
+            contentAlignment = Alignment.Center
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Soạn tin mới",
-                    tint = colors.buttonText,
-                    modifier = Modifier.size(28.dp)
-                )
+            Surface(
+                shape = CircleShape,
+                color = colors.primary,
+                shadowElevation = 2.dp,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Soạn tin mới",
+                        tint = colors.buttonText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -756,7 +764,7 @@ private fun ActiveFriendsStoriesBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(colors.surfaceHigh)
                         .border(1.5.dp, colors.primary, CircleShape),
@@ -765,8 +773,8 @@ private fun ActiveFriendsStoriesBar(
                     Icon(
                         imageVector = Icons.Filled.CameraAlt,
                         contentDescription = "Chụp nhanh",
-                        tint = colors.primary,
-                        modifier = Modifier.size(28.dp)
+                        tint = colors.primaryText,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
                 if (showLabels) {
@@ -979,7 +987,7 @@ private fun ConversationRowContent(
                         text = conv.friend.displayName,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = if (isUnread) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            fontSize = 16.5.sp
+                            fontSize = 14.5.sp
                         ),
                         color = colors.textPrimary,
                         maxLines = 1,
@@ -992,7 +1000,7 @@ private fun ConversationRowContent(
                     Text(
                         text = formatTimeAgo(conv.lastMessageAt, now),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isUnread) colors.primary else colors.textTertiary
+                        color = if (isUnread) colors.primaryText else colors.textTertiary
                     )
                 }
 
@@ -1005,7 +1013,7 @@ private fun ConversationRowContent(
                         text = item.displayPreview,
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                            fontSize = 14.5.sp
+                            fontSize = 12.5.sp
                         ),
                         color = if (isUnread) colors.textPrimary else colors.textSecondary,
                         maxLines = 1,

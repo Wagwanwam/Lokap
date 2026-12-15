@@ -398,7 +398,7 @@ private fun FeedTopBar(
 
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onSearchClick),
                     contentAlignment = Alignment.Center
@@ -407,14 +407,14 @@ private fun FeedTopBar(
                         shape = CircleShape,
                         color = colors.surfaceHigh,
                         border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.25f)),
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = "Tìm kiếm",
                                 tint = colors.textPrimary,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -422,7 +422,7 @@ private fun FeedTopBar(
 
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onNotificationsClick),
                     contentAlignment = Alignment.Center
@@ -432,14 +432,14 @@ private fun FeedTopBar(
                             shape = CircleShape,
                             color = colors.surfaceHigh,
                             border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.25f)),
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(34.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.Notifications,
                                     contentDescription = "Thông báo",
                                     tint = colors.textPrimary,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
@@ -450,12 +450,12 @@ private fun FeedTopBar(
         }
 
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(20.dp),
             color = colors.surfaceHigh.copy(alpha = 0.65f),
             border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.18f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(40.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -495,7 +495,7 @@ private fun FeedTopBar(
                                     Text(
                                         text = selectedFriend?.let { friendFilterLabel(it, currentUserId) } ?: tab.labelVi,
                                         style = MaterialTheme.typography.labelLarge.copy(
-                                            fontSize = 14.sp,
+                                            fontSize = 13.sp,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
                                         ),
                                         color = if (isSelected) colors.primaryText else colors.textSecondary,
@@ -507,7 +507,7 @@ private fun FeedTopBar(
                                         contentDescription = "Chọn người",
                                         tint = if (isSelected) colors.primaryText else colors.textSecondary,
                                         modifier = Modifier
-                                            .size(20.dp)
+                                            .size(17.dp)
                                             .rotate(arrowRotation)
                                     )
                                 }
@@ -525,7 +525,7 @@ private fun FeedTopBar(
                                 Text(
                                     text = tab.labelVi,
                                     style = MaterialTheme.typography.labelLarge.copy(
-                                        fontSize = 14.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
                                     ),
                                     color = if (isSelected) colors.primaryText else colors.textSecondary,
@@ -1145,11 +1145,11 @@ private fun TwitterExploreFeed(
                             imageVector = Icons.Rounded.LocationOn,
                             contentDescription = "Khu vực",
                             tint = colors.primary,
-                            modifier = Modifier.size(35.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                         Text(
                             text = displayTitle,
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
                             color = colors.textPrimary,
                             maxLines = 1,
@@ -1159,7 +1159,7 @@ private fun TwitterExploreFeed(
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = colors.surfaceHigh,
                     border = BorderStroke(
                         1.dp,
@@ -1167,7 +1167,7 @@ private fun TwitterExploreFeed(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 50.dp)
+                        .heightIn(min = 42.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -1179,8 +1179,8 @@ private fun TwitterExploreFeed(
                         Icon(
                             imageVector = Icons.Filled.Search,
                             contentDescription = "Tìm kiếm",
-                            tint = if (locationSearchQuery.isNotEmpty()) colors.primary else colors.textSecondary,
-                            modifier = Modifier.size(24.dp)
+                            tint = if (locationSearchQuery.isNotEmpty()) colors.primaryText else colors.textSecondary,
+                            modifier = Modifier.size(19.dp)
                         )
                         Box(
                             modifier = Modifier.weight(1f),
@@ -1189,7 +1189,7 @@ private fun TwitterExploreFeed(
                             if (locationSearchQuery.isEmpty()) {
                                 Text(
                                     text = "Tìm địa danh",
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textTertiary,
                                     maxLines = 1
                                 )
@@ -1206,13 +1206,13 @@ private fun TwitterExploreFeed(
                         if (locationSearchQuery.isNotEmpty()) {
                             IconButton(
                                 onClick = { onAction(FeedAction.OnClearLocationSearch) },
-                                modifier = Modifier.size(48.dp)
+                                modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Close,
                                     contentDescription = "Xoá tìm kiếm",
                                     tint = colors.textSecondary,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
@@ -1649,7 +1649,7 @@ private fun FriendSearchTabContent(
                                 text = user.displayName,
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 16.sp
+                                    fontSize = 14.sp
                                 ),
                                 color = colors.textPrimary,
                                 maxLines = 1,
@@ -1658,7 +1658,7 @@ private fun FriendSearchTabContent(
                             Text(
                                 text = "@${user.username}",
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 13.5.sp
+                                    fontSize = 12.sp
                                 ),
                                 color = colors.textTertiary,
                                 maxLines = 1,
@@ -1745,16 +1745,16 @@ private fun FriendSearchTabContent(
                                         Icon(
                                             imageVector = Icons.Rounded.PersonAdd,
                                             contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
+                                            tint = colors.onPrimary,
+                                            modifier = Modifier.size(15.dp)
                                         )
                                         Text(
                                             text = "Kết bạn",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontWeight = FontWeight.SemiBold,
-                                                fontSize = 13.5.sp
+                                                fontSize = 12.sp
                                             ),
-                                            color = Color.White
+                                            color = colors.onPrimary
                                         )
                                     }
                                 }

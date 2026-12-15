@@ -25,36 +25,36 @@ val BeVietnamProFamily = FontFamily(
 val LokapDisplayStyle = TextStyle(
     fontFamily = BeVietnamProFamily,
     fontWeight = FontWeight.ExtraBold,
-    fontSize = 31.sp,
-    lineHeight = 37.5.sp
+    fontSize = 27.sp,
+    lineHeight = 33.sp
 )
 
 val LokapHeadlineStyle = TextStyle(
     fontFamily = BeVietnamProFamily,
     fontWeight = FontWeight.Bold,
-    fontSize = 22.sp,
-    lineHeight = 28.5.sp
+    fontSize = 20.sp,
+    lineHeight = 26.sp
 )
 
 val LokapTitleLargeStyle = TextStyle(
     fontFamily = BeVietnamProFamily,
     fontWeight = FontWeight.Bold,
-    fontSize = 19.sp,
-    lineHeight = 25.5.sp
+    fontSize = 17.5.sp,
+    lineHeight = 23.sp
 )
 
 val LokapTitleMediumStyle = TextStyle(
     fontFamily = BeVietnamProFamily,
     fontWeight = FontWeight.SemiBold,
-    fontSize = 16.5.sp,
-    lineHeight = 23.sp
+    fontSize = 15.sp,
+    lineHeight = 21.sp
 )
 
 val LokapTitleSmallStyle = TextStyle(
     fontFamily = BeVietnamProFamily,
     fontWeight = FontWeight.SemiBold,
-    fontSize = 14.5.sp,
-    lineHeight = 20.sp
+    fontSize = 13.5.sp,
+    lineHeight = 18.5.sp
 )
 
 val LokapTitleStyle = LokapTitleMediumStyle
@@ -62,22 +62,22 @@ val LokapTitleStyle = LokapTitleMediumStyle
 val LokapBodyLargeStyle = TextStyle(
     fontFamily = BeVietnamProFamily,
     fontWeight = FontWeight.Normal,
-    fontSize = 16.sp,
-    lineHeight = 22.sp
+    fontSize = 14.5.sp,
+    lineHeight = 20.sp
 )
 
 val LokapBodyMediumStyle = TextStyle(
     fontFamily = BeVietnamProFamily,
     fontWeight = FontWeight.Normal,
-    fontSize = 14.5.sp,
-    lineHeight = 21.sp
+    fontSize = 13.5.sp,
+    lineHeight = 19.sp
 )
 
 val LokapBodySmallStyle = TextStyle(
     fontFamily = BeVietnamProFamily,
     fontWeight = FontWeight.Normal,
-    fontSize = 13.5.sp,
-    lineHeight = 17.5.sp
+    fontSize = 12.5.sp,
+    lineHeight = 16.5.sp
 )
 
 val LokapBodyStyle = LokapBodyMediumStyle
@@ -85,15 +85,15 @@ val LokapBodyStyle = LokapBodyMediumStyle
 val LokapLabelLargeStyle = TextStyle(
     fontFamily = BeVietnamProFamily,
     fontWeight = FontWeight.SemiBold,
-    fontSize = 14.5.sp,
-    lineHeight = 19.sp
+    fontSize = 13.5.sp,
+    lineHeight = 18.sp
 )
 
 val LokapLabelMediumStyle = TextStyle(
     fontFamily = BeVietnamProFamily,
     fontWeight = FontWeight.Medium,
-    fontSize = 13.sp,
-    lineHeight = 16.5.sp
+    fontSize = 12.sp,
+    lineHeight = 15.5.sp
 )
 
 val LokapLabelSmallStyle = TextStyle(

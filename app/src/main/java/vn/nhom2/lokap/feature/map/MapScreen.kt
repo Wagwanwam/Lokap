@@ -900,7 +900,7 @@ fun MapScreen(
                             imageVector = Icons.Rounded.AddLocationAlt,
                             contentDescription = "Thêm địa danh",
                             tint = colors.accentYellowStrong,
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -952,7 +952,7 @@ fun MapScreen(
                         imageVector = Icons.Rounded.MyLocation,
                         contentDescription = "Về vị trí của tôi",
                         tint = colors.textPrimary,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
@@ -981,8 +981,8 @@ fun MapScreen(
                         Icon(
                             imageVector = uiState.audienceFilter.icon,
                             contentDescription = null,
-                            tint = if (filtered) colors.primary else colors.textPrimary,
-                            modifier = Modifier.size(26.dp)
+                            tint = if (filtered) colors.primaryText else colors.textPrimary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1028,7 +1028,7 @@ fun MapScreen(
                                         imageVector = Icons.Rounded.Groups,
                                         contentDescription = null,
                                         tint = colors.textPrimary,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
@@ -1134,7 +1134,7 @@ fun MapScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 56.dp)
+                                .heightIn(min = 48.dp)
                                 .clickable {
                                     pickFriend(index)
                                     friendListOpen = false
@@ -1145,20 +1145,20 @@ fun MapScreen(
                         ) {
                             val user = option.user
                             if (user != null) {
-                                AvatarRing(avatarUrl = user.avatarUrl, displayName = user.displayName, size = 40.dp)
+                                AvatarRing(avatarUrl = user.avatarUrl, displayName = user.displayName, size = 36.dp)
                             } else {
-                                Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = option.icon ?: Icons.Rounded.Groups,
                                         contentDescription = null,
-                                        tint = colors.primary,
-                                        modifier = Modifier.size(26.dp)
+                                        tint = colors.primaryText,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
                             Text(
                                 text = option.label,
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1168,8 +1168,8 @@ fun MapScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = "Đang chọn",
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(24.dp)
+                                    tint = colors.primaryText,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }

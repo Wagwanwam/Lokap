@@ -256,7 +256,7 @@ fun SettingsScreen(
                     text = "Cài đặt và quyền riêng tư",
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp
+                        fontSize = 17.5.sp
                     ),
                     color = colors.textPrimary,
                     maxLines = 1,
@@ -302,7 +302,7 @@ fun SettingsScreen(
                                 text = user.displayName,
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 16.5.sp
+                                    fontSize = 14.5.sp
                                 ),
                                 color = colors.textPrimary,
                                 maxLines = 1,
@@ -310,7 +310,7 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = "@${user.username}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                 color = colors.textTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -320,7 +320,7 @@ fun SettingsScreen(
                             shape = CircleShape,
                             color = colors.primary.copy(alpha = 0.12f),
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 34.dp)
                                 .clip(CircleShape)
                                 .clickable { onAction(SettingsAction.OpenEditProfileSheet) }
                         ) {
@@ -332,16 +332,16 @@ fun SettingsScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
                                     contentDescription = null,
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(24.dp)
+                                    tint = colors.primaryText,
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = "Sửa",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.5.sp
+                                        fontSize = 12.sp
                                     ),
-                                    color = colors.primary
+                                    color = colors.primaryText
                                 )
                             }
                         }
@@ -1106,11 +1106,11 @@ private fun SettingsGroup(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium.copy(
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 19.sp
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.5.sp
             ),
             color = colors.textPrimary,
-            modifier = Modifier.padding(start = spacing.sm, bottom = 4.dp)
+            modifier = Modifier.padding(start = spacing.sm, bottom = 2.dp)
         )
 
         Surface(
@@ -1151,15 +1151,15 @@ private fun SettingsItemRow(
                 .then(
                     if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
                 )
-                .padding(horizontal = spacing.md, vertical = 13.dp),
+                .padding(horizontal = spacing.md, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(13.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier.size(20.dp)
             )
 
             Column(modifier = Modifier.weight(1f)) {
@@ -1167,7 +1167,7 @@ private fun SettingsItemRow(
                     text = title,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.Medium,
-                        fontSize = 16.sp
+                        fontSize = 14.sp
                     ),
                     color = titleColor,
                     maxLines = if (largeFont) 2 else 1,
@@ -1176,7 +1176,7 @@ private fun SettingsItemRow(
                 if (stackTrailing) {
                     Text(
                         text = trailingText.orEmpty(),
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.5.sp),
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                         color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1194,7 +1194,7 @@ private fun SettingsItemRow(
                     if (!stackTrailing && !trailingText.isNullOrBlank()) {
                         Text(
                             text = trailingText,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.5.sp),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                             color = colors.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1206,7 +1206,7 @@ private fun SettingsItemRow(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
                             tint = colors.textTertiary,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -1286,7 +1286,7 @@ private fun BlockedUserItemRow(
                 text = user.displayName,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.5.sp
+                    fontSize = 14.sp
                 ),
                 color = colors.textPrimary,
                 maxLines = 1,
@@ -1294,7 +1294,7 @@ private fun BlockedUserItemRow(
             )
             Text(
                 text = "@${user.username}",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1302,13 +1302,13 @@ private fun BlockedUserItemRow(
         }
         IconButton(
             onClick = onUnblock,
-            modifier = Modifier.size(48.dp)
+            modifier = Modifier.size(44.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Block,
                 contentDescription = "Bỏ chặn",
-                tint = colors.primary,
-                modifier = Modifier.size(24.dp)
+                tint = colors.primaryText,
+                modifier = Modifier.size(20.dp)
             )
         }
     }
