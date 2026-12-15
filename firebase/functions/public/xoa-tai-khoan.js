@@ -144,6 +144,10 @@ async function deleteAccount() {
     return;
   }
   setStatus('');
+  if (status === 409) {
+    setError('Bạn vẫn là chủ album Chuyến đi. Mở ứng dụng Lokap để chuyển quyền chủ hoặc đóng album, rồi quay lại xoá tài khoản.');
+    return;
+  }
   setError(status === 429
     ? 'Bạn đã thử quá nhiều lần. Đợi 1 phút rồi bấm Xoá tài khoản lần nữa.'
     : 'Chưa xoá xong (mạng chậm hoặc máy chủ bận). Bấm Xoá tài khoản lần nữa để xoá tiếp phần còn lại.');

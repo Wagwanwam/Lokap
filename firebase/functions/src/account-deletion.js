@@ -1,3 +1,5 @@
+import { AVATAR_PUBLIC_ID, POST_PUBLIC_ID } from './sign-upload.js';
+
 /** Emojis Security Rules accept in posts.reactions (reactionUpdate in firestore.rules). */
 export const REACTION_EMOJIS = Object.freeze(['😍', '😂', '🔥', '😮', '😢', '❤️']);
 /** Documents read and written per page (one batch stays well under Firestore's 500 writes). */
@@ -10,20 +12,16 @@ export const KEPT_POST_COLLECTIONS = Object.freeze(['reports']);
 /** Cloudinary folders that only ever hold this user's uploads (see CloudinaryUploader and api/sign-upload). */
 export const userImagePrefixes = (uid) => [`lokap/posts/${uid}/`, `lokap/avatars/${uid}/`];
 
-/**
- * Whether a post's imagePublicId may be deleted together with its author's account.
- *
- * Security Rules only require imagePublicId to end with the post's own id, so a post could name an image
- * in someone else's folder (for example another user's "avatar_<millis>" by choosing that as its post id).
- * Only ids under the user's own folders, or under an older flat "lokap/…" layout that names no user folder
- * and no avatar, are deleted. Post ids are unique, so such a name can only match this author's image or one
- * whose post no longer exists.
- */
+// Only signed user layouts and legacy flat post ids belong to account cleanup.
+// A post's imagePublicId alone never establishes ownership of shared trip media.
 export function ownedPublicId(uid, publicId) {
-  if (typeof publicId !== 'string' || !publicId.startsWith('lokap/')) return false;
-  if (userImagePrefixes(uid).some((prefix) => publicId.startsWith(prefix))) return true;
-  const segments = publicId.split('/');
-  return !segments.includes('posts') && !segments.includes('avatars') && !segments.at(-1).startsWith('avatar_');
+  if (typeof uid !== 'string' || !uid || typeof publicId !== 'string') return false;
+  const parts = publicId.split('/');
+  if (parts[0] !== 'lokap') return false;
+  if (parts.length === 2) return POST_PUBLIC_ID.test(parts[1]) && !parts[1].startsWith('avatar_');
+  if (parts.length !== 4 || parts[2] !== uid) return false;
+  return (parts[1] === 'posts' && POST_PUBLIC_ID.test(parts[3]))
+    || (parts[1] === 'avatars' && AVATAR_PUBLIC_ID.test(parts[3]));
 }
 
 /** Error codes only: SDK messages can contain document paths, and paths contain uids. */
@@ -42,9 +40,9 @@ export class AccountDeletionError extends Error {
  * Deletes one account's data with the Admin SDK (Security Rules do not apply). Every step only removes
  * what is still there, so running it again after a timeout or a failed step finishes the job.
  *
- * Order: Cloudinary (needs the posts' imagePublicId) → own posts → comments, reposts, sent messages,
+ * Order: verify no unclosed owned trips → Cloudinary (needs the posts' imagePublicId) → own posts → comments, reposts, sent messages,
  * caused notifications and reactions elsewhere → friendships (accepted: the friend's friendCount − 1 in the
- * same transaction) → blocks, feedExclusions, friendChanges → users/{uid} subcollections → one transaction
+ * same transaction) → blocks, feedExclusions, friendChanges → trip data → users/{uid} subcollections → one transaction
  * deleting usernames + users/{uid} and writing the deletedAccounts tombstone → Firebase Auth user.
  *
  * Kept on purpose: landmarks the user created (other people's photos hang on them) and report ballots
@@ -71,6 +69,18 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     }
   }
 
+  // Filtering state locally also blocks documents with no state and needs only the ownerId index.
+  async function ownsUnclosedTrips(uid) {
+    const query = db.collection('trips').where('ownerId', '==', uid).select('state').limit(PAGE_SIZE);
+    let last = null;
+    for (;;) {
+      const { docs } = await (last ? query.startAfter(last) : query).get();
+      if (docs.some((trip) => trip.get('state') !== 'CLOSED')) return true;
+      if (docs.length < PAGE_SIZE) return false;
+      last = docs.at(-1);
+    }
+  }
+
   async function collectImageIds(uid) {
     const query = db.collection('posts').where('authorId', '==', uid).select('imagePublicId').limit(PAGE_SIZE);
     const ids = [];
@@ -86,13 +96,28 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     }
   }
 
+  /** Every trip the user created, joined or asked to join; left trips stay in this index. */
+  const tripIndex = (uid) => db.collection('tripUsers').doc(uid).collection('trips');
+
+  // Reservations are written by the relay only, so their uid proves who uploaded. The folder is shared:
+  // never delete trip images by prefix.
+  async function collectTripImageIds(uid) {
+    const ids = [];
+    for (const trip of (await tripIndex(uid).select().get()).docs) {
+      const uploads = await db.collection('trips').doc(trip.id).collection('uploads')
+        .where('uid', '==', uid).select().get();
+      for (const upload of uploads.docs) ids.push(`lokap/trips/${trip.id}/${upload.id}`);
+    }
+    return ids;
+  }
+
   async function deleteCloudinaryImages(uid, counts) {
     if (!cloudinary) return 'skipped_not_configured';
     try {
       const ids = await collectImageIds(uid);
       const owned = ids.filter((id) => ownedPublicId(uid, id));
       counts.imagesSkipped = ids.length - owned.length;
-      counts.images += await cloudinary.deleteByPublicIds(owned);
+      counts.images += await cloudinary.deleteByPublicIds([...owned, ...await collectTripImageIds(uid)]);
       for (const prefix of userImagePrefixes(uid)) counts.images += await cloudinary.deleteByPrefix(prefix);
       return 'deleted';
     } catch (error) {
@@ -101,10 +126,10 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     }
   }
 
-  // Subcollections first and the post last, so an interrupted run still finds the post by authorId.
-  async function deletePostTree(ref) {
+  // Subcollections first and the document last, so an interrupted run still finds it by its owner field.
+  async function deleteTree(ref, kept = []) {
     for (const collection of await ref.listCollections()) {
-      if (!KEPT_POST_COLLECTIONS.includes(collection.id)) await db.recursiveDelete(collection);
+      if (!kept.includes(collection.id)) await db.recursiveDelete(collection);
     }
     await ref.delete();
   }
@@ -114,7 +139,7 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     let count = 0;
     for (;;) {
       const { docs } = await page.get();
-      await Promise.all(docs.map((doc) => deletePostTree(doc.ref)));
+      await Promise.all(docs.map((doc) => deleteTree(doc.ref, KEPT_POST_COLLECTIONS)));
       count += docs.length;
       if (docs.length < POST_PAGE_SIZE) return count;
     }
@@ -169,6 +194,37 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     return count;
   }
 
+  // The trip itself, its stages and everything other members added stay.
+  async function leaveTrip(uid, trip) {
+    const tenures = (await trip.collection('tenures').select('uid').get()).docs;
+    const mine = tenures.filter((tenure) => tenure.get('uid') === uid);
+    for (const { ref } of tenures.filter((tenure) => !mine.includes(tenure))) {
+      for (const { id } of mine) await deleteMatching(ref.collection('grants').where('authorJoin', '==', id));
+      await deleteMatching(ref.collection('historyRequests').where('recipient', '==', uid));
+    }
+    for (const { ref } of mine) await deleteTree(ref); // after the grants, which are found by these ids
+    await deleteMatching(trip.collection('uploads').where('uid', '==', uid));
+    await deleteMatching(trip.collection('transfers').where('toUid', '==', uid));
+    const batch = db.batch();
+    for (const name of ['transfers', 'joinRequests', 'members']) batch.delete(trip.collection(name).doc(uid));
+    await batch.commit();
+  }
+
+  // The index goes last, one entry per finished trip, so a retry knows which trips are left.
+  async function deleteTripData(uid) {
+    await deleteMatching(db.collection('tripInvites').where('ownerId', '==', uid));
+    await deleteMatching(db.collection('tripInvites').where('targetUid', '==', uid));
+    for (const collection of await db.collection('tripUsers').doc(uid).listCollections()) {
+      if (collection.id !== 'trips') await db.recursiveDelete(collection);
+    }
+    const { docs } = await tripIndex(uid).select().get();
+    for (const entry of docs) {
+      await leaveTrip(uid, db.collection('trips').doc(entry.id));
+      await entry.ref.delete();
+    }
+    return docs.length;
+  }
+
   async function deleteProfile(uid) {
     const userRef = db.collection('users').doc(uid);
     // private, devices, notifications, chatPreferences… (whatever exists, nested included)
@@ -186,11 +242,17 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     if (typeof uid !== 'string' || !uid) throw new TypeError('uid is required');
     const counts = {
       images: 0, imagesSkipped: 0, posts: 0, comments: 0, reposts: 0, messages: 0, notifications: 0,
-      reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0
+      reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0
     };
-    const cloudinaryState = await deleteCloudinaryImages(uid, counts);
-    let step = 'posts';
+    let step = 'trips';
+    let cloudinaryState;
     try {
+      if (await ownsUnclosedTrips(uid)) {
+        throw Object.assign(new Error('Transfer or close owned trips first'), { code: 'owns_trips' });
+      }
+      step = 'cloudinary';
+      cloudinaryState = await deleteCloudinaryImages(uid, counts);
+      step = 'posts';
       counts.posts = await deletePosts(uid);
       step = 'comments';
       counts.comments = await deleteMatching(db.collectionGroup('comments').where('authorId', '==', uid));
@@ -213,6 +275,8 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
       counts.feedExclusions = await deleteMatching(db.collection('feedExclusions').where('users', 'array-contains', uid));
       step = 'friendChanges';
       await db.collection('friendChanges').doc(uid).delete();
+      step = 'tripData';
+      counts.trips = await deleteTripData(uid);
       step = 'profile';
       await deleteProfile(uid);
       step = 'auth';

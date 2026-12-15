@@ -11,7 +11,8 @@ export const DELETE_RATE_LIMIT = Object.freeze({ maxRequests: 5, maxItems: 5 });
  * The email does not have to be verified: unverified accounts may delete themselves too.
  *
  * 405 not POST · 401 {error:unauthenticated} · 401 {error:requires_recent_login} sign-in older than
- * 10 minutes (sign in again) · 429 {error:rate_limited} · 503 {error:incomplete} a step failed, calling
+ * 10 minutes (sign in again) · 409 {error:owns_trips} transfer or close trips first
+ * · 429 {error:rate_limited} · 503 {error:incomplete} a step failed, calling
  * again resumes · 200 {ok:true, cloudinary, ...counts}.
  */
 export function createDeleteAccountHandler({
@@ -30,6 +31,7 @@ export function createDeleteAccountHandler({
       const result = await deleteAccount(caller.uid);
       return { status: 200, body: { ok: true, ...result } };
     } catch (error) {
+      if (error?.code === 'owns_trips') return jsonError(409, 'owns_trips');
       // Step name and error code only: never tokens, uids or document paths.
       warn('Account deletion incomplete, a retry resumes it:', error?.step ?? 'unknown', error?.code ?? '');
       return jsonError(503, 'incomplete');
