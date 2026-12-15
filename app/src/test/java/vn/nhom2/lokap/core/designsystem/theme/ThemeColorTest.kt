@@ -1,16 +1,28 @@
 package vn.nhom2.lokap.core.designsystem.theme
 
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ThemeColorTest {
+
+    // ViewModel sót lại từ lớp test khác có thể đang nghe ThemeManager trên Main.
+    @After
+    fun tearDown() = Dispatchers.resetMain()
 
     @Before
     fun setup() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
         ThemeManager.setThemeMode(ThemeMode.SYSTEM)
     }
 

@@ -39,6 +39,7 @@ data class SettingsUiState(
     val isLoggingOut: Boolean = false,
     /** Số ảnh chưa gửi khi mở hộp thoại đăng xuất; khác 0 thì hỏi "Đợi gửi xong" hay bỏ. null = không đếm được. */
     val unsentCount: Int? = 0,
+    val tripCount: Int? = 0,
     val showDeleteAccountDialog: Boolean = false,
     val deleteConfirmTextInput: String = "",
     /** Xoá tài khoản phải xác thực lại ngay trước đó: mật khẩu, hoặc chọn lại tài khoản Google. */
@@ -46,6 +47,8 @@ data class SettingsUiState(
     val deletePasswordInput: String = "",
     val isDeletingAccount: Boolean = false,
     val deleteAccountError: String? = null,
+    /** Còn làm chủ các album này thì chưa xoá được tài khoản. Rỗng là không chặn. */
+    val ownedTrips: List<vn.nhom2.lokap.domain.collab.TripInfo> = emptyList(),
     val appVersionLabel: String = "",
     val recoveryPhone: String? = null,
     val linkedEmails: List<String> = emptyList(),
@@ -131,6 +134,8 @@ sealed interface SettingsAction {
     data class ChangeDeleteConfirmText(val text: String) : SettingsAction
     data class ChangeDeletePassword(val text: String) : SettingsAction
     data object ConfirmDeleteAccount : SettingsAction
+    data object DismissOwnedTrips : SettingsAction
+    data class OpenOwnedTrip(val id: String) : SettingsAction
     /** Kết quả hộp chọn tài khoản Google khi xác thực lại để xoá tài khoản. */
     data class DeleteGoogleReauthFinished(val result: GoogleSignInResult) : SettingsAction
 }
@@ -143,4 +148,18 @@ sealed interface SettingsEffect {
     data class ShowMessage(val message: String) : SettingsEffect
     /** Mở hộp chọn tài khoản Google (cần Activity nên làm ở màn hình) để xác thực lại trước khi xoá. */
     data object LaunchGoogleReauth : SettingsEffect
+    data class OpenTrip(val id: String) : SettingsEffect
 }
+
+internal fun logoutWarning(posts: Int?, trips: Int?): String = listOfNotNull(
+    when (posts) {
+        0 -> null
+        null -> "Có thể còn bài chưa gửi. Khi đăng xuất, các bài này sẽ bị xoá."
+        else -> "$posts bài chưa gửi sẽ bị xoá."
+    },
+    when (trips) {
+        0 -> null
+        null -> "Có thể còn ảnh chuyến đi. Máy giữ nháp riêng cho tài khoản này."
+        else -> "$trips ảnh chuyến đi được giữ trên máy. Đăng nhập lại cùng tài khoản để tiếp tục."
+    }
+).joinToString("\n")

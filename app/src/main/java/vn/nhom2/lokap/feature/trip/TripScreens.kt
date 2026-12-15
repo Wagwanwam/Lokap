@@ -1,6 +1,8 @@
 package vn.nhom2.lokap.feature.trip
 
 import android.Manifest
+import vn.nhom2.lokap.core.network.ConnectivityObserver
+import vn.nhom2.lokap.core.network.NetworkConnectivityObserver
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,6 +38,7 @@ import java.time.format.DateTimeFormatter
 import vn.nhom2.lokap.core.designsystem.adaptive.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.domain.collab.*
+import vn.nhom2.lokap.domain.studio.BookQr
 import vn.nhom2.lokap.feature.addfriend.QrCameraPreview
 
 internal val roles = mapOf("owner" to "Chủ album", "editor" to "Chủ biên",
@@ -46,15 +49,26 @@ internal fun Instant.label() = atZone(ZoneId.systemDefault()).format(DateTimeFor
 fun TripDestination(
     back: () -> Unit, open: (String) -> Unit, join: (String) -> Unit,
     id: String? = null, token: String? = null, image: String? = null,
+    /** Mở sách của album đang xem. */
+    studio: (String) -> Unit = {},
+    /** Quét được QR sách: mã chuyến và mã sách. Màn sách tự kiểm quyền. */
+    scanBook: (String, String) -> Unit = { _, _ -> },
     vm: TripViewModel = hiltViewModel()
 ) {
     val state by vm.ui.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableStateOf(id) }
+    var drafts by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable(selected) { mutableStateOf(TripPage.ALBUM) }
     var scanner by remember { mutableStateOf(false) }
     var invalid by remember { mutableStateOf(false) }
     var camera by remember { mutableStateOf(false) }
     val albumState = rememberSaveableStateHolder()
     val context = LocalContext.current
+    LaunchedEffect(vm,context) {
+        NetworkConnectivityObserver(context.applicationContext).observe().collect {
+            vm.network(it == ConnectivityObserver.Status.AVAILABLE)
+        }
+    }
     var permissionError by remember { mutableStateOf(false) }
     var wantScan by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
@@ -82,7 +96,7 @@ fun TripDestination(
         }
     }
     LaunchedEffect(image) {
-        if (image != null && state.selection.isEmpty()) vm.onAction(TripAction.Choose(listOf(SelectedImage(image))))
+        if (image != null) vm.receiveComposer(image)
     }
     LifecycleResumeEffect(selected,token) {
         vm.load(selected,token)
@@ -91,11 +105,13 @@ fun TripDestination(
     fun close() {
         when {
             scanner || camera -> { scanner = false; camera = false }
+            drafts -> drafts = false
+            page != TripPage.ALBUM -> page = TripPage.ALBUM
             image != null && selected != null -> selected = null
             else -> back()
         }
     }
-    BackHandler(enabled=scanner || camera || (image != null && selected != null)) { close() }
+    BackHandler(enabled=scanner || camera || drafts || page != TripPage.ALBUM || (image != null && selected != null)) { close() }
     Column(Modifier.fillMaxSize().background(LokapTheme.colors.background)
         .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
         .padding(bottom=LocalTabBarSpace.current).centeredMaxWidth(ListMaxWidth)) {
@@ -104,12 +120,17 @@ fun TripDestination(
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack,"Quay lại",Modifier.size(28.dp))
             }
             Text(when {
-                scanner -> "Quét mã mời"
+                scanner -> "Quét mã"
                 camera -> "Chụp ảnh"
+                drafts -> "Ảnh chờ và nháp"
+                page.title != null -> page.title.orEmpty()
                 token != null -> "Lời mời"
                 image != null -> "Thêm vào chuyến đi"
                 else -> state.album?.info?.title ?: "Album chung"
             },Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
+            if (!camera && !scanner && !drafts && token == null) TextButton(onClick={ drafts=true }) {
+                Text("Nháp (${state.drafts.size})")
+            }
             if (!camera && !scanner) IconButton(onClick={ vm.load(selected,token) },enabled=!state.busy) {
                 Icon(Icons.Rounded.Refresh,"Tải lại")
             }
@@ -119,11 +140,13 @@ fun TripDestination(
         if (permissionError) Text("Cần quyền máy ảnh",Modifier.padding(16.dp))
         when {
             scanner -> {
-                if (invalid) Text("Mã mời không hợp lệ")
+                if (invalid) Text("Mã không hợp lệ")
                 QrCameraPreview(false,true,{}, { raw ->
                     if (scanner) {
                         val hash = TripQr.digest(raw)
-                        invalid = hash == null
+                        val page = BookQr.read(raw)
+                        invalid = hash == null && page == null
+                        if (page != null) { scanner=false; scanBook(page.first,page.second) }
                         if (hash != null) { scanner=false; join(hash) }
                     }
                 },Modifier.fillMaxSize())
@@ -132,20 +155,29 @@ fun TripDestination(
                 camera = false
                 vm.onAction(TripAction.Choose(listOf(SelectedImage(path))))
             }
+            drafts || (state.offline && token == null) -> DraftList(state,selected,{
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },{ activate(false) },vm::onAction)
+            state.offline -> Text("Chưa có mạng. Kết nối lại để kiểm tra lời mời.",Modifier.padding(16.dp))
             token != null -> state.invite?.let { ticket ->
                 Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState())) {
-                    Text("Chuyến đi · ${ticket.tripId.take(6)}")
+                    Text("${ticket.ownerName} mời bạn vào album · ${ticket.tripId.take(6)}")
                     if (ticket.validAt(Instant.now())) {
                         Text("Hết hạn ${ticket.created.plusSeconds(86400).label()}")
-                        Button(onClick={ vm.onAction(TripAction.Join) },enabled=!state.busy) { Text("Xin tham gia") }
+                        Button(onClick={ vm.onAction(TripAction.Join) },enabled=!state.busy) { Text(if (ticket.target.isBlank()) "Xin tham gia" else "Đồng ý tham gia") }
                     } else Text("Lời mời hết hiệu lực")
                 }
             }
             selected != null -> state.album?.let {
                 albumState.SaveableStateProvider(it.me.joinId) { AlbumContent(it,state,image != null,{ activate(false) },{
                     picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },vm::onAction) }
-            } ?: Text("Đang kiểm tra quyền xem…",Modifier.padding(16.dp))
+                },vm::onAction,page,{ value -> page=value },{ studio(it.info.id) }) }
+            } ?: if (state.notice == null) {
+                var slow by remember(selected) { mutableStateOf(false) }
+                LaunchedEffect(selected) { kotlinx.coroutines.delay(6000); slow=true }
+                Text(if (slow) "Chưa kết nối được máy chủ. Hãy kiểm tra mạng." else "Đang kiểm tra quyền xem…",
+                    Modifier.padding(16.dp))
+            } else Unit
             else -> state.home?.let {
                 TripList(it, image != null, { t -> if (image == null) open(t) else selected=t },
                     join,{ activate(true) },vm::onAction)
@@ -172,7 +204,7 @@ private fun TripList(
             OutlinedCard(onClick={ open(trip.id) },modifier=Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(trip.title,style=MaterialTheme.typography.titleMedium)
-                    Text("${trip.start} – ${trip.end}",style=MaterialTheme.typography.bodyMedium)
+                    Text("${trip.start} – ${trip.end}" + if (trip.closed) " · Đã đóng" else "",style=MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -180,10 +212,23 @@ private fun TripList(
             items(home.invites) { ticket ->
                 val active = ticket.validAt(Instant.now())
                 TextButton(onClick={ join(ticket.key) },enabled=active) {
-                    Text((if (active) "Mời tham gia" else "Đã hết hiệu lực") + " · " + ticket.tripId.take(6))
+                    Text(ticket.ownerName + if (active) " · Mời tham gia" else " · Đã hết hiệu lực")
                 }
             }
             items(home.notices) { Text(it) }
+            if (home.kept.isNotEmpty()) item { Text("Ảnh bạn cho giữ lại") }
+            items(home.kept) { item ->
+                var confirm by remember { mutableStateOf(false) }
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    PrivateImage(tripThumbnail(item.photo.url),Modifier.size(64.dp))
+                    Text(item.photo.submittedAt.label(),Modifier.weight(1f).padding(8.dp))
+                    TextButton(onClick={ confirm=true }) { Text("Rút ảnh") }
+                }
+                if (confirm) Form("Rút ảnh khỏi nhóm?",{ confirm=false },{
+                    confirm=false
+                    action(TripAction.Withdraw(item))
+                },true) { Text("Bản đã lưu ngoài ứng dụng vẫn có thể được xem.") }
+            }
         }
     }
     if (editing) AlbumForm(null,{ editing=false },action)

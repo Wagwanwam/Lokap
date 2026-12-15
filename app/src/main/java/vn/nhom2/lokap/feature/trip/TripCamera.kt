@@ -21,8 +21,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import vn.nhom2.lokap.domain.collab.tripId
 
+/** [guide] vẽ đè lên khung ngắm, ví dụ ảnh mốc mờ để căn góc. Không vào ảnh chụp. */
 @Composable
-internal fun TripCamera(onPhoto: (String) -> Unit) {
+internal fun TripCamera(guide: @Composable BoxScope.() -> Unit = {}, onPhoto: (String) -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val executor = ContextCompat.getMainExecutor(context)
@@ -50,6 +51,7 @@ internal fun TripCamera(onPhoto: (String) -> Unit) {
     }
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory={ view },modifier=Modifier.fillMaxSize())
+        guide()
         if (failed) Text("Không mở được máy ảnh")
         FilledIconButton(modifier=Modifier.align(Alignment.BottomCenter).padding(24.dp).size(64.dp),
             enabled=ready,onClick={

@@ -59,6 +59,80 @@ const seed = () => ({
   'landmarks/vm_1/reports/alice': { reason: 'duplicate' }
 });
 
+// alice contributes to t1 (after leaving once and coming back), left t2, waits in t3 and owns the closed t4.
+const trips = () => ({
+  ...Object.fromEntries(['t1', 't2', 't3', 't4'].map((t) => ['tripUsers/alice/trips/' + t, { tripId: t }])),
+  'tripUsers/alice/receipts/p1': { tripId: 't1' },
+  'tripUsers/alice/kept/p3': { tripId: 't2', joinId: 'a2' },
+  'tripUsers/bob/trips/t1': { tripId: 't1' },
+  'tripInvites/i1': { ownerId: 'bob', targetUid: 'alice', tripId: 't9' },
+  'tripInvites/i2': { ownerId: 'alice', targetUid: '', tripId: 't4' },
+  'tripInvites/i3': { ownerId: 'bob', targetUid: 'carol', tripId: 't1' },
+  'trips/t1': { ownerId: 'bob', state: 'OPEN' },
+  'trips/t1/stages/s': { authorId: 'alice', name: 'Huế' },
+  'trips/t1/covers/1': { authorId: 'alice', authorJoin: 'a1', mediaId: 'p1', by: 'bob' },
+  'trips/t1/covers/1/consents/PRINT': { ownerId: 'alice', state: 'GRANTED' },
+  'trips/t1/covers/2': { authorId: 'bob', authorJoin: 't1', mediaId: 'p2', by: 'alice' },
+  'trips/t1/covers/2/consents/PRINT': { ownerId: 'bob', state: 'PENDING' },
+  'trips/t1/words/a0': { authorId: 'alice', text: 'cũ' },
+  'trips/t1/words/a1': { authorId: 'alice', text: 'mới' },
+  'trips/t1/words/t1': { authorId: 'bob', text: 'của Bob' },
+  'trips/t1/books/b1': { title: 'Huế', version: 1, recipients: ['a1', 't1'] },
+  'trips/t1/books/b1/versions/1': { content: '{}', by: 'alice' },
+  'trips/t1/printRequests/r1': { ownerId: 'alice', bookId: 'b1', state: 'GRANTED' },
+  'trips/t1/printRequests/r2': { ownerId: 'bob', bookId: 'b1', state: 'PENDING' },
+  'trips/t1/ballots/a0': { mediaId: 'p2' },
+  'trips/t1/ballots/a1': { mediaId: 'p2' },
+  'trips/t1/ballots/t1': { mediaId: 'p2' },
+  'trips/t1/members/alice': { joinId: 'a1', active: true },
+  'trips/t1/members/bob': { joinId: 't1', active: true },
+  'trips/t1/joinRequests/alice': { joinId: 'a1', status: 'approved' },
+  'trips/t1/transfers/bob': { toUid: 'alice', toJoin: 'a1', status: 'pending' },
+  'trips/t1/uploads/p1': { uid: 'alice', joinId: 'a1' },
+  'trips/t1/uploads/p0': { uid: 'alice', joinId: 'a0' },
+  'trips/t1/uploads/p2': { uid: 'bob', joinId: 't1' },
+  'trips/t1/tenures/a0': { uid: 'alice' },
+  'trips/t1/tenures/a0/photos/p0': { authorId: 'alice' },
+  'trips/t1/tenures/a1': { uid: 'alice' },
+  'trips/t1/tenures/a1/photos/p1': { authorId: 'alice' },
+  'trips/t1/tenures/a1/grants/p2': { authorJoin: 't1', recipientId: 'alice' },
+  'trips/t1/tenures/a1/historyRequests/c_s': { recipient: 'carol' },
+  'trips/t1/tenures/t1': { uid: 'bob' },
+  'trips/t1/tenures/t1/photos/p2': { authorId: 'bob' },
+  'trips/t1/tenures/t1/historyRequests/a1_s': { recipient: 'alice', recipientJoin: 'a1' },
+  'trips/t1/tenures/t1/historyRequests/c_s': { recipient: 'carol', recipientJoin: 'c' },
+  'trips/t1/tenures/c': { uid: 'carol' },
+  'trips/t1/tenures/c/grants/p0': { authorJoin: 'a0', recipientId: 'carol' },
+  'trips/t1/tenures/c/grants/p1': { authorJoin: 'a1', recipientId: 'carol' },
+  'trips/t1/tenures/c/grants/p2': { authorJoin: 't1', recipientId: 'carol' },
+  'trips/t2': { ownerId: 'bob', state: 'LOCKED' },
+  'trips/t2/members/alice': { joinId: 'a2', active: false },
+  'trips/t2/transfers/alice': { toUid: 'bob', status: 'accepted' }, // she used to own it
+  'trips/t2/uploads/p3': { uid: 'alice', joinId: 'a2' },
+  'trips/t2/tenures/a2': { uid: 'alice' },
+  'trips/t2/tenures/a2/photos/p3': { authorId: 'alice', keepOnLeave: true },
+  'trips/t3': { ownerId: 'bob', state: 'OPEN' },
+  'trips/t3/joinRequests/alice': { joinId: 'a3', status: 'pending' },
+  'trips/t3/joinRequests/carol': { joinId: 'c3', status: 'pending' },
+  'trips/t4': { ownerId: 'alice', state: 'CLOSED' },
+  'trips/t4/members/alice': { joinId: 't4', active: true, role: 'owner' },
+  'trips/t4/members/bob': { joinId: 'b4', active: true },
+  'trips/t4/tenures/t4': { uid: 'alice' },
+  'trips/t4/tenures/b4': { uid: 'bob' },
+  'trips/t4/tenures/b4/photos/p4': { authorId: 'bob' },
+  'trips/t4/uploads/p4': { uid: 'bob', joinId: 'b4' }
+});
+
+const KEPT_TRIPS = [
+  'trips/t1/covers/2', 'trips/t1/covers/2/consents/PRINT', 'trips/t1/ballots/t1',
+  'trips/t1/words/t1', 'trips/t1/books/b1', 'trips/t1/books/b1/versions/1', 'trips/t1/printRequests/r2',
+  'tripUsers/bob/trips/t1', 'tripInvites/i3', 'trips/t1', 'trips/t1/stages/s', 'trips/t1/members/bob',
+  'trips/t1/uploads/p2', 'trips/t1/tenures/t1', 'trips/t1/tenures/t1/photos/p2',
+  'trips/t1/tenures/t1/historyRequests/c_s', 'trips/t1/tenures/c', 'trips/t1/tenures/c/grants/p2',
+  'trips/t2', 'trips/t3', 'trips/t3/joinRequests/carol', 'trips/t4', 'trips/t4/members/bob',
+  'trips/t4/tenures/b4', 'trips/t4/tenures/b4/photos/p4', 'trips/t4/uploads/p4'
+];
+
 const KEPT = [
   'users/bob', 'usernames/bob', 'users/carol', 'users/dave', 'friendships/bob_carol', 'blocks/bob_eve',
   'feedExclusions/bob_eve', 'friendChanges/bob', 'posts/a1/reports/bob', 'posts/b1', 'posts/b1/comments/c3',
@@ -111,7 +185,7 @@ test('deletes everything the account owns or caused, keeps landmarks and reports
 
   assert.deepEqual(result, {
     cloudinary: 'deleted', images: 4, imagesSkipped: 1, audio: 1, posts: 3, comments: 1, reposts: 1, messages: 1,
-    notifications: 2, reactions: 2, friendships: 3, blocks: 2, feedExclusions: 2
+    notifications: 2, reactions: 2, friendships: 3, blocks: 2, feedExclusions: 2, trips: 0
   });
   assert.deepEqual([...documents.keys()].sort(), [...KEPT].sort());
   assert.deepEqual(documents.get('users/bob'), { username: 'bob', friendCount: 0 }, 'accepted friend: count − 1');
@@ -132,11 +206,12 @@ test('deletes everything the account owns or caused, keeps landmarks and reports
 });
 
 test('queries only need the indexes listed in the README', async () => {
-  const { deleteAccount, queries } = harness();
+  const { deleteAccount, queries } = harness({ documents: { ...seed(), ...trips() } });
   await deleteAccount('alice');
   const shapes = [...new Set(queries.map((shape) => JSON.stringify(shape)))].map((shape) => JSON.parse(shape));
   const expected = [
     // Automatic single-field indexes (collection scope, map subfields included):
+    { scope: 'collection:trips', filters: ['ownerId =='], orders: [] },
     { scope: 'collection:posts', filters: ['authorId =='], orders: [] },
     { scope: 'collection:posts', filters: ['reactions.<uid> in'], orders: [] },
     { scope: 'collection:conversations', filters: ['members array-contains'], orders: [] },
@@ -147,6 +222,16 @@ test('queries only need the indexes listed in the README', async () => {
     { scope: 'collection:blocks', filters: ['blockedId =='], orders: [] },
     { scope: 'collection:feedExclusions', filters: ['users array-contains'], orders: [] },
     { scope: 'collection:usernames', filters: ['uid =='], orders: [] },
+    { scope: 'collection:tripUsers/trips', filters: [], orders: [] },
+    { scope: 'collection:trips/covers', filters: ['authorId =='], orders: [] },
+    { scope: 'collection:trips/printRequests', filters: ['ownerId =='], orders: [] },
+    { scope: 'collection:trips/uploads', filters: ['uid =='], orders: [] },
+    { scope: 'collection:trips/tenures', filters: [], orders: [] },
+    { scope: 'collection:trips/tenures/grants', filters: ['authorJoin =='], orders: [] },
+    { scope: 'collection:trips/tenures/historyRequests', filters: ['recipient =='], orders: [] },
+    { scope: 'collection:trips/transfers', filters: ['toUid =='], orders: [] },
+    { scope: 'collection:tripInvites', filters: ['ownerId =='], orders: [] },
+    { scope: 'collection:tripInvites', filters: ['targetUid =='], orders: [] },
     // Collection-group scope: need single-field overrides (comments.authorId, notifications.actorId)…
     { scope: 'group:comments', filters: ['authorId =='], orders: [] },
     { scope: 'group:notifications', filters: ['actorId =='], orders: [] },
@@ -186,7 +271,7 @@ test('a failed step throws, and running again finishes the job', async () => {
   const third = await deleteAccount('alice');
   assert.deepEqual({ ...third, images: 0, audio: 0 }, {
     cloudinary: 'deleted', images: 0, imagesSkipped: 0, audio: 0, posts: 0, comments: 0, reposts: 0, messages: 0,
-    notifications: 0, reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0
+    notifications: 0, reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0
   });
   assert.equal(documents.get('users/bob').friendCount, 0, 'the friend is not decremented twice');
 });
@@ -237,6 +322,126 @@ test('only images in the user\'s own folders or the old flat layout count as the
   assert.equal(ownedPublicId('alice', 'lokap/posts/alicex/p1'), false);
   assert.equal(ownedPublicId('alice', 'samples/landscape'), false);
   assert.equal(ownedPublicId('alice', null), false);
+});
+
+test('A4 rejects trip media, unknown folders and malformed paths even on an owned post', async () => {
+  const ids = ['lokap/trips/t1/photo', 'lokap/future/asset', 'lokap/posts/alice/nested/photo',
+    'lokap/avatars/alice/', 'lokap/', 'lokap//photo', 'lokap/..', 'lokap/other%2Fphoto'];
+  for (const id of ids) assert.equal(ownedPublicId('alice', id), false, id);
+
+  const documents = seed();
+  documents['posts/photo'] = { authorId: 'alice', imagePublicId: ids[0] };
+  const { deleteAccount, cloudinary } = harness({ documents });
+  const result = await deleteAccount('alice');
+  assert.equal(result.imagesSkipped, 2);
+  assert.deepEqual(cloudinary.calls[0], ['ids', ['lokap/posts/alice/a1', 'lokap/a2']]);
+});
+
+test('owns_trips blocks every non-CLOSED state before images, Firestore writes or Auth deletion', async () => {
+  for (const trip of [{ state: 'OPEN' }, { state: 'LOCKED' }, { state: 'UNKNOWN' }, {}]) {
+    const initial = { ...seed(), 'trips/t': { ownerId: 'alice', ...trip } };
+    const { deleteAccount, documents, cloudinary, auth, hooks } = harness({ documents: initial });
+    hooks.beforeWrite = () => assert.fail('unexpected Firestore write');
+    await assert.rejects(deleteAccount('alice'), { code: 'owns_trips' });
+    assert.deepEqual(cloudinary.calls, []);
+    assert.deepEqual(auth.deleted, []);
+    assert.deepEqual(Object.fromEntries(documents), initial);
+  }
+});
+
+test('owns_trips checks beyond a full page and allows retry after transfer or closure', async () => {
+  const initial = seed();
+  for (let i = 0; i < PAGE_SIZE; i++) initial['trips/a' + i] = { ownerId: 'alice', state: 'CLOSED' };
+  initial['trips/z'] = { ownerId: 'alice', state: 'OPEN' };
+  const { deleteAccount, documents, auth } = harness({ documents: initial, cloudinary: null });
+  await assert.rejects(deleteAccount('alice'), { code: 'owns_trips' });
+  assert.deepEqual(auth.deleted, []);
+  documents.get('trips/z').ownerId = 'bob';
+  await deleteAccount('alice');
+  assert.deepEqual(auth.deleted, ['alice']);
+  assert.equal(documents.get('trips/z').ownerId, 'bob');
+});
+
+test('owns_trips lookup failure stops deletion before any cleanup', async () => {
+  const { db, cloudinary, auth, deleteAccount } = harness();
+  const collection = db.collection;
+  db.collection = (name) => {
+    if (name === 'trips') throw Object.assign(new Error('unavailable'), { code: 14 });
+    return collection(name);
+  };
+  await assert.rejects(deleteAccount('alice'), { step: 'trips', code: 14 });
+  assert.deepEqual(cloudinary.calls, []);
+  assert.deepEqual(auth.deleted, []);
+});
+
+test('trip data goes with the account, other members keep theirs', async () => {
+  const { deleteAccount, documents, cloudinary } = harness({ documents: { ...seed(), ...trips() } });
+  const result = await deleteAccount('alice');
+  assert.equal(result.trips, 4);
+  assert.deepEqual([...documents.keys()].sort(), [...KEPT, ...KEPT_TRIPS].sort());
+  const all = trips();
+  for (const path of KEPT_TRIPS) assert.deepEqual(documents.get(path), all[path], path);
+  // Only reservations in her name, never the trip folder: it holds everybody's photos.
+  assert.deepEqual(cloudinary.calls.filter(([kind]) => kind === 'ids').flatMap(([, ids]) => ids).sort(), [
+    'lokap/a2', 'lokap/posts/alice/a1', 'lokap/trips/t1/p0', 'lokap/trips/t1/p1', 'lokap/trips/t2/p3'
+  ]);
+  assert.ok(cloudinary.calls.every(([kind, value]) => kind === 'ids' || !value.includes('trips')));
+});
+
+test('trip cleanup stopped at any write is finished by the next run', async () => {
+  const paths = Object.keys(trips()).filter((path) => !KEPT_TRIPS.includes(path));
+  assert.ok(paths.length > 20);
+  for (const stop of paths) {
+    const { deleteAccount, documents, hooks, auth } = harness({ documents: { ...seed(), ...trips() } });
+    let failed = false;
+    hooks.beforeWrite = (op) => {
+      if (op.ref.path !== stop || failed) return;
+      failed = true;
+      throw Object.assign(new Error('deadline exceeded'), { code: 4 });
+    };
+    await assert.rejects(deleteAccount('alice'), { step: 'tripData', code: 4 }, stop);
+    assert.ok(documents.has('users/alice'), 'the account stays until its trip data is gone');
+    assert.deepEqual(auth.deleted, []);
+    await deleteAccount('alice');
+    assert.deepEqual([...documents.keys()].sort(), [...KEPT, ...KEPT_TRIPS].sort(), stop);
+  }
+});
+
+test('a tenure document outlives its photos, so a partial delete can still be found', async () => {
+  const { deleteAccount, documents, db } = harness({ documents: { ...seed(), ...trips() } });
+  const removeTree = db.recursiveDelete;
+  let failures = 1;
+  // The real recursiveDelete writes in no fixed order and may stop half way.
+  db.recursiveDelete = async (ref) => {
+    if (ref.path === 'trips/t1/tenures/a1' || (ref.path.startsWith('trips/t1/tenures/a1/') && failures-- > 0)) {
+      documents.delete('trips/t1/tenures/a1/grants/p2');
+      if (ref.path === 'trips/t1/tenures/a1') documents.delete(ref.path);
+      throw Object.assign(new Error('unavailable'), { code: 14 });
+    }
+    return removeTree(ref);
+  };
+  await assert.rejects(deleteAccount('alice'), { step: 'tripData', code: 14 });
+  assert.ok(documents.has('trips/t1/tenures/a1'));
+  await deleteAccount('alice');
+  assert.ok(!documents.has('trips/t1/tenures/a1/photos/p1'));
+});
+
+test('a Cloudinary failure on trip photos still removes the trip data', async () => {
+  const { deleteAccount, documents, warnings } = harness({
+    documents: { ...seed(), ...trips() }, cloudinary: fakeCloudinary({ fail: true })
+  });
+  assert.equal((await deleteAccount('alice')).cloudinary, 'failed');
+  assert.deepEqual([...documents.keys()].sort(), [...KEPT, ...KEPT_TRIPS].sort());
+  assert.ok(!/alice|t1|p1/.test(warnings.join(' ')), 'no ids in logs');
+});
+
+test('trip reservations are collected past one page', async () => {
+  const documents = { 'users/alice': { username: 'alice' }, 'tripUsers/alice/trips/t': { tripId: 't' }, 'trips/t': { ownerId: 'bob' } };
+  for (let i = 0; i < PAGE_SIZE + 3; i++) documents['trips/t/uploads/p' + i] = { uid: 'alice', joinId: 'a' };
+  const { deleteAccount, documents: stored, cloudinary } = harness({ documents });
+  await deleteAccount('alice');
+  assert.equal(cloudinary.calls[0][1].length, PAGE_SIZE + 3);
+  assert.deepEqual([...stored.keys()].sort(), ['deletedAccounts/alice', 'trips/t']);
 });
 
 test('redacts photo snapshots in earlier replies without deleting the other sender’s text', async () => {

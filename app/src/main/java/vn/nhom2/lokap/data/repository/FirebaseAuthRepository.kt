@@ -48,6 +48,7 @@ import vn.nhom2.lokap.data.local.SessionPrefs
 import vn.nhom2.lokap.data.remote.CloudinaryUploader
 import vn.nhom2.lokap.data.remote.Fs
 import vn.nhom2.lokap.data.remote.toAuthException
+import vn.nhom2.lokap.domain.collab.TripAccount
 import vn.nhom2.lokap.data.remote.toUser
 import vn.nhom2.lokap.di.ApplicationScope
 import vn.nhom2.lokap.core.notifications.registration.PushRegistrationManager
@@ -79,7 +80,8 @@ class FirebaseAuthRepository @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val imageProcessor: ImageProcessor,
     private val relay: RelayClient,
-    private val reportedPosts: ReportedPostStore
+    private val reportedPosts: ReportedPostStore,
+    private val trips: dagger.Lazy<TripAccount>
 ) : AuthRepository {
 
     private val firebaseAuth: FirebaseAuth get() = firebaseAuthLazy.get()
@@ -368,6 +370,7 @@ class FirebaseAuthRepository @Inject constructor(
         if (System.currentTimeMillis() - lastSignIn > RECENT_LOGIN.inWholeMilliseconds) {
             throw AuthStoreException.RecentLoginRequired()
         }
+        requireNoOwnedTrips(trips.get(), user.uid)
         pushRegistration.unregisterCurrentUser()
         deletionWarning = null
         var deletedByServer = false
@@ -376,6 +379,8 @@ class FirebaseAuthRepository @Inject constructor(
             // thì app tự xoá phần rules cho phép, rồi tự xoá tài khoản đăng nhập.
             deletedByServer = deleteOnServer(user)
             if (!deletedByServer) {
+                // Rules không cho app dọn biên nhận và tư cách thành viên: để relay làm, không xoá dở.
+                requireNoTripData(trips.get(), user.uid)
                 deletionWarning = "Đã xóa tài khoản. Máy chủ chưa xác nhận xóa tệp ảnh và cảm xúc cũ. Hãy liên hệ nhóm Lokap để kiểm tra."
                 deleteFirestoreData(user.uid)
                 if (requireUid() != user.uid) throw AuthStoreException.RecentLoginRequired()
@@ -388,6 +393,13 @@ class FirebaseAuthRepository @Inject constructor(
         // Relay đã xoá tài khoản đăng nhập trên server: bỏ phiên còn lại trên máy
         if (deletedByServer) firebaseAuth.signOut()
         reportedPosts.clear(user.uid)
+        try {
+            trips.get().forget(user.uid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Chưa dọn hết nháp Chuyến đi trên máy", e)
+        }
         clearGoogleCredentialState()
         sessionLock.withLock { setSignedOut() }
         // Tài khoản đã xoá cùng mọi bài: không giữ hàng chờ xoá của tài khoản này trên máy
@@ -411,19 +423,13 @@ class FirebaseAuthRepository @Inject constructor(
                 if (gone) deletionWarning = IMAGE_WARNING
             }
         }
-        return when {
-            response.code == 200 && (response.body["ok"] as? JsonPrimitive)?.booleanOrNull == true -> {
-                if ((response.body["cloudinary"] as? JsonPrimitive)?.content != "deleted" ||
-                    ((response.body["imagesSkipped"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0) > 0
-                ) deletionWarning = IMAGE_WARNING
-                true
-            }
-            response.code == 401 && response.error == "requires_recent_login" -> throw AuthStoreException.RecentLoginRequired()
-            else -> {
-                Log.w(TAG, "Relay xoá tài khoản trả ${response.code}, chuyển sang xoá trên máy")
-                false
-            }
-        }
+        val ok = (response.body["ok"] as? JsonPrimitive)?.booleanOrNull == true
+        val deleted = deletedByRelay(response.code, ok, response.error)
+        if (!deleted) Log.w(TAG, "Relay xoá tài khoản trả ${response.code}, chuyển sang xoá trên máy")
+        else if ((response.body["cloudinary"] as? JsonPrimitive)?.content != "deleted" ||
+            ((response.body["imagesSkipped"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0) > 0
+        ) deletionWarning = IMAGE_WARNING
+        return deleted
     }
 
     private suspend fun accountGone(user: FirebaseUser): Boolean = try {

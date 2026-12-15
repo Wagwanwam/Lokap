@@ -9,6 +9,8 @@ import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import vn.nhom2.lokap.domain.model.ConsentState
+import vn.nhom2.lokap.domain.model.UsageConsent
 
 fun tripId() = UUID.randomUUID().toString()
 
@@ -24,12 +26,18 @@ object TripQr {
     }
 }
 
-data class TripInvite(val key: String, val tripId: String, val target: String, val created: Instant, val revoked: Boolean) {
+data class TripInvite(val key: String, val tripId: String, val target: String, val created: Instant, val revoked: Boolean,
+    val ownerName: String = "", val targetName: String = "") {
     fun validAt(now: Instant) = !revoked && now < created.plusSeconds(86400)
 }
 
 data class TripInfo(
-    val id: String, val title: String, val start: String, val end: String, val zone: String, val intake: String = id
+    val id: String, val title: String, val start: String, val end: String, val zone: String, val intake: String = id,
+    val locked: Boolean = false, val revision: Long = 1,
+    /** Đã đóng vĩnh viễn. Khi đó [locked] cũng là true, nên mọi chỗ chặn góp ảnh vẫn đúng. */
+    val closed: Boolean = false,
+    /** Số bản bìa hiện tại, 0 là chưa chọn. Có số mà [TripAlbum.cover] null nghĩa là không được xem ảnh đó. */
+    val cover: Int = 0
 ) {
     fun validate() {
         require(title.isNotBlank() && title.length <= 80 && ZoneId.of(zone).id == zone &&
@@ -49,7 +57,8 @@ data class TripStage(val id: String, val name: String, val day: String, val posi
 data class Application(val uid: String, val joinId: String, val name: String, val invite: TripInvite?)
 data class TripPhoto(
     val id: String, val author: String, val authorJoin: String, val stage: String, val submittedAt: Instant,
-    val url: String, val keep: Boolean = false, val takenAt: Instant? = null
+    val url: String, val keep: Boolean = false, val takenAt: Instant? = null,
+    val batch: String = id, val position: Int = 0
 )
 data class TripGrant(val recipientJoin: String, val authorJoin: String, val mediaId: String)
 data class OnlineTripUpload(val uid: String, val joinId: String, val intake: String) {
@@ -61,18 +70,24 @@ fun visibleTripPhotos(me: TripMember, photos: List<TripPhoto>, grants: Set<TripG
     photos.filter { me.active && (it.submittedAt >= me.approved ||
         TripGrant(me.joinId, it.authorJoin, it.id) in grants) }
         .distinctBy { it.id }.sortedByDescending { it.submittedAt }
+        .groupBy { it.authorJoin to it.batch }.values.flatMap { batch -> batch.sortedBy { it.position } }
 
+data class KeptPhoto(val trip: String, val photo: TripPhoto)
 data class TripHome(
     val albums: List<TripInfo> = emptyList(), val invites: List<TripInvite> = emptyList(),
-    val notices: List<String> = emptyList()
+    val notices: List<String> = emptyList(), val kept: List<KeptPhoto> = emptyList()
 )
 data class HistoryRequest(val authorJoin: String, val recipientJoin: String, val stageId: String) {
     val key get() = "${recipientJoin}_$stageId"
 }
+/** Đề nghị chuyển chủ còn chờ. Chỉ chủ album và người được đề nghị thấy. */
+data class TripOffer(val to: String, val toJoin: String)
 data class TripAlbum(
     val info: TripInfo, val me: TripMember, val members: List<TripMember>, val stages: List<TripStage>,
     val photos: List<TripPhoto>, val invites: List<TripInvite>, val requests: List<Application>,
-    val more: Boolean = false, val history: List<HistoryRequest> = emptyList()
+    val more: Boolean = false, val history: List<HistoryRequest> = emptyList(),
+    val asked: Set<HistoryRequest> = emptySet(), val shared: Set<TripGrant> = emptySet(),
+    val offer: TripOffer? = null, val cover: TripCover? = null, val consent: UsageConsent? = null
 )
 
 /** Thành viên vừa đổi mà ảnh chưa tải lại: bỏ ngay ảnh của người đã rời. null khi người xem đã sang lần vào khác. */
@@ -80,7 +95,13 @@ fun TripAlbum.withMembers(viewer: TripMember, all: List<TripMember>): TripAlbum?
     if (viewer.joinId != me.joinId) return null
     val active = all.filter { it.active }
     val joins = active.map { it.joinId }.toSet()
-    return copy(me = viewer, members = active, photos = photos.filter { it.keep || it.authorJoin in joins })
+    val shownCover = cover?.takeIf { it.photo.keep || it.photo.authorJoin in joins }
+    return copy(me = viewer, members = active, photos = photos.filter { it.keep || it.authorJoin in joins },
+        cover = shownCover, consent = consent?.takeIf { shownCover != null },
+        shared = shared.filterTo(mutableSetOf()) { it.recipientJoin in joins },
+        asked = asked.filterTo(mutableSetOf()) { it.authorJoin in joins && it.recipientJoin in joins },
+        // Đổi chủ thì đề nghị cũ không còn nghĩa. Người được đề nghị rời rồi vào lại cũng vậy.
+        offer = offer?.takeIf { viewer.role == me.role && it.toJoin in joins })
 }
 
 interface TripRepository {
@@ -97,7 +118,35 @@ interface TripRepository {
     suspend fun history(uid: String, t: String, request: HistoryRequest, recipient: String, dismiss: Boolean)
     suspend fun grant(uid: String, t: String, photo: TripPhoto, recipient: TripMember, allow: Boolean)
     suspend fun updatePhoto(uid: String, t: String, photo: TripPhoto, keep: Boolean?)
-    suspend fun contribute(uid: String, album: TripAlbum, stage: String, path: String, media: String, taken: Instant?)
-    /** Máy chủ đã nhận ảnh này chưa, dù ở chặng nào. Dùng khi lần gửi trước mất phản hồi. */
-    suspend fun contributed(uid: String, album: TripAlbum, media: String): Boolean
+    suspend fun toggle(uid: String, info: TripInfo)
+    /** Đề nghị [to] làm chủ, thay đề nghị đang chờ nếu có. null là rút đề nghị. */
+    suspend fun offer(uid: String, t: String, to: TripMember?)
+    suspend fun answer(uid: String, t: String, accept: Boolean)
+    suspend fun close(uid: String, t: String)
+
+    /** SAVED hoặc CONFLICT. Không bao giờ ghi đè bản mới hơn [CoverDraft.base]. */
+    suspend fun saveCover(uid: String, draft: CoverDraft): CoverState
+    /** Lần vào → mã ảnh. Chỉ gồm phiếu trên ảnh người này được xem. */
+    suspend fun votes(uid: String, album: TripAlbum): Map<String, String>
+    /** null là bỏ phiếu đã bầu. */
+    suspend fun vote(uid: String, album: TripAlbum, photo: TripPhoto?)
+    suspend fun askPrint(uid: String, t: String, cover: TripCover)
+    /** Chỉ chủ ảnh. [state] là GRANTED, DECLINED hoặc REVOKED. */
+    suspend fun answerPrint(uid: String, t: String, version: Int, state: ConsentState)
+}
+
+/** Phần Chuyến đi của việc xoá tài khoản. */
+interface TripAccount {
+    /** Album chưa đóng mà người này còn làm chủ. */
+    suspend fun owned(uid: String): List<TripInfo>
+    /** Còn dữ liệu chuyến đi mà chỉ relay dọn được. */
+    suspend fun joined(uid: String): Boolean
+    /** Xoá nháp và tệp ảnh trên máy. Chỉ gọi sau khi máy chủ đã xoá xong tài khoản. */
+    suspend fun forget(uid: String)
+
+    object None : TripAccount {
+        override suspend fun owned(uid: String) = emptyList<TripInfo>()
+        override suspend fun joined(uid: String) = false
+        override suspend fun forget(uid: String) = Unit
+    }
 }

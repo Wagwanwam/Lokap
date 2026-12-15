@@ -89,3 +89,11 @@ test('a failed step answers 503 incomplete and logs no uid', async () => {
   assert.match(warnings[0], /friendships 5$/);
   assert.ok(!warnings[0].includes('alice'));
 });
+
+test('owns_trips returns 409 without logging a failed deletion or exposing trip data', async () => {
+  const { call, warnings } = harness({
+    deleteAccount: async () => { throw new AccountDeletionError('trips', { code: 'owns_trips' }); }
+  });
+  assert.deepEqual(await call('fresh'), { status: 409, body: { error: 'owns_trips' } });
+  assert.deepEqual(warnings, []);
+});

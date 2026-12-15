@@ -2,6 +2,8 @@ package vn.nhom2.lokap.core.navigation
 
 import androidx.navigation.NavController
 import androidx.navigation.toRoute
+import vn.nhom2.lokap.feature.studio.BookDestination
+import vn.nhom2.lokap.feature.studio.StudioDestination
 import vn.nhom2.lokap.feature.trip.TripDestination
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
@@ -11,12 +13,21 @@ import androidx.navigation.compose.composable
 
 fun NavGraphBuilder.collabGraph(navController: NavController) {
     val back: () -> Unit = { navController.popBackStack() }
-    composable<StudioHomeRoute> { PlaceholderScreen(title = "Studio", onBack = back) }
-    composable<StudioBookRoute> { PlaceholderScreen(title = "Sách ảnh", onBack = back) }
+    val book: (String, String?) -> Unit = { id, trip -> navController.navigateSingleTop(StudioBookRoute(id, trip)) }
+    composable<StudioHomeRoute> { StudioDestination(null, back, { book(it, null) }) }
+    composable<StudioTripRoute> {
+        val trip = it.toRoute<StudioTripRoute>().tripId
+        StudioDestination(trip, back, { id -> book(id, trip) })
+    }
+    composable<StudioBookRoute> {
+        val route = it.toRoute<StudioBookRoute>()
+        BookDestination(route.bookId, route.tripId, back)
+    }
+    val studio: (String) -> Unit = { navController.navigateSingleTop(StudioTripRoute(it)) }
     val open: (String) -> Unit = { navController.navigateSingleTop(TripRoute(it)) }
     val join: (String) -> Unit = { navController.navigateSingleTop(TripJoinRoute(it)) }
-    composable<TripsRoute> { TripDestination(back,open,join) }
-    composable<TripRoute> { TripDestination(back,open,join,id=it.toRoute<TripRoute>().tripId) }
+    composable<TripsRoute> { TripDestination(back,open,join,scanBook={ trip, id -> book(id,trip) }) }
+    composable<TripRoute> { TripDestination(back,open,join,id=it.toRoute<TripRoute>().tripId,studio=studio) }
     composable<TripJoinRoute> { TripDestination(back,open,join,token=it.toRoute<TripJoinRoute>().token) }
     composable<TripAddPhotoRoute> { TripDestination(back,open,join,image=it.toRoute<TripAddPhotoRoute>().imagePath) }
     composable<TwinShotRoute> { PlaceholderScreen(title = "TwinShot", onBack = back) }

@@ -144,8 +144,9 @@ the job, and a call after full success changes nothing (`auth/user-not-found` is
 
 | Status | Body |
 | --- | --- |
-| 200 | `{"ok":true,"cloudinary":"deleted"\|"skipped_not_configured"\|"failed","images","imagesSkipped","posts","comments","reposts","messages","notifications","reactions","friendships","blocks","feedExclusions"}` (numbers) |
+| 200 | `{"ok":true,"cloudinary":"deleted"\|"skipped_not_configured"\|"failed","images","imagesSkipped","posts","comments","reposts","messages","notifications","reactions","friendships","blocks","feedExclusions","trips"}` (numbers) |
 | 401 | `{"error":"requires_recent_login"}` (sign in again) or `{"error":"unauthenticated"}` |
+| 409 | `{"error":"owns_trips"}`: transfer or close the owned trips first; nothing was deleted |
 | 405 / 429 | `method_not_allowed` / `rate_limited` (over 5 calls a minute) |
 | 503 | `{"error":"incomplete"}`: a Firestore step failed; call again to resume |
 
@@ -154,7 +155,8 @@ Order (`src/account-deletion.js`):
 1. **Cloudinary** (needs `imagePublicId` before the posts go): delete the posts' public ids (batches of
    ≤ 100) and everything under `lokap/posts/<uid>/` and `lokap/avatars/<uid>/` (Admin API, basic auth,
    `invalidate=true`). A post id is chosen by its author and rules only check that `imagePublicId` ends
-   with it, so ids in another user's folder or named `avatar_*` are skipped (`imagesSkipped`). A
+   with it, so ids in another user's folder or named `avatar_*` are skipped (`imagesSkipped`). Trip photos
+   come from `trips/*/uploads` reserved in the user's name, never by folder: the folder is shared. A
    Cloudinary failure is reported as `"failed"` and does not stop the rest.
 2. `posts` where `authorId == uid`: every subcollection except `reports`, then the post.
 3. The user's comments (group `comments`, `authorId`), reposts (group `reposts`, `uid` + `createdAt` desc),
@@ -163,14 +165,16 @@ Order (`src/account-deletion.js`):
    (`posts` where `reactions.<uid>` in the 6 rule emojis → field deleted).
 4. `friendships` with `users` array-contains uid: accepted → friend's `friendCount` − 1 (never below 0) in
    the same transaction as the delete; pending → delete. `blocks` (both directions), `feedExclusions`,
-   `friendChanges/<uid>`.
+   `friendChanges/<uid>`. Trip data: `tripInvites` from or to the user, `kept` and `receipts`, then for each
+   `tripUsers/<uid>/trips` entry the user's tenures (photos, grants, requests), the grants and requests tied to
+   them in other tenures, covers showing the user's photos (with print consents), `ballots`, `words`, `printRequests` addressed to the user, `uploads`, `transfers`, `joinRequests`, `members`, and that index entry last.
 5. Every subcollection of `users/<uid>` (private, devices, notifications, chatPreferences, quota…), then
    one transaction: delete `usernames/*` pointing to the uid and `users/<uid>`, write
    `deletedAccounts/<uid>` `{deletedAt: serverTimestamp}`.
 6. `auth.deleteUser(uid)`.
 
 **Kept on purpose:** landmarks the user created (others' photos are tagged to them, `createdBy` keeps
-the uid); report ballots (`posts/*/reports/*`, `landmarks/*/reports/*`, including ballots under the
+the uid); closed trips, their stages and other members' photos; report ballots (`posts/*/reports/*`, `landmarks/*/reports/*`, including ballots under the
 user's deleted posts, as in the app's `deletePostTree`). Replies sent by the other person retain their text, but lose `replyTo` when it quotes the deleted user's photo,
 including old embedded URLs and captions. **Not touched:** the `conversations/<pair>` document (members, readAt), the user's `votes` on other people's comments,
 the uid inside friends' `viewerIds` and their posts' `notificationReceipts/<uid>`, `pushDeliveries`

@@ -9,8 +9,13 @@ import kotlinx.serialization.Serializable
 @Serializable
 data object StudioHomeRoute : Route
 
+/** Sách của một chuyến đi. */
 @Serializable
-data class StudioBookRoute(val bookId: String) : Route
+data class StudioTripRoute(val tripId: String) : Route
+
+/** [tripId] null là sách riêng trên máy. */
+@Serializable
+data class StudioBookRoute(val bookId: String, val tripId: String? = null) : Route
 
 @Serializable
 data object TripsRoute : Route

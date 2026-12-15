@@ -15,10 +15,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import vn.nhom2.lokap.data.collab.albumFlow
+import vn.nhom2.lokap.domain.model.ConsentState
+import vn.nhom2.lokap.domain.model.UsageConsent
+import vn.nhom2.lokap.domain.model.UsagePurpose
+import vn.nhom2.lokap.domain.collab.TripCover
 import vn.nhom2.lokap.domain.collab.TripAlbum
 import vn.nhom2.lokap.domain.collab.TripInfo
 import vn.nhom2.lokap.domain.collab.TripMember
+import vn.nhom2.lokap.domain.collab.TripOffer
 import vn.nhom2.lokap.domain.collab.TripPhoto
+import vn.nhom2.lokap.domain.collab.withMembers
 
 /** Album không được biến mất khi danh sách thành viên đổi, và không được giữ thứ đã mất quyền xem. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -87,5 +93,40 @@ class TripAlbumFlowTest {
         val seen = collectAlbums(members)
         members.value = listOf(an.copy(joinId = "j-an-2"), binh)
         assertNull(seen.last())
+    }
+
+    @Test fun B2_leavingRecipientDisappearsFromSharingSummary() {
+        val grant = vn.nhom2.lokap.domain.collab.TripGrant(binh.joinId,an.joinId,"cua-an")
+        val shown = album(an,listOf(an,binh)).copy(shared=setOf(grant))
+        val changed = shown.withMembers(an,listOf(an))!!
+        assertEquals(0,changed.shared.size)
+    }
+    @Test fun D03_batchOrderSurvivesDifferentCommitTimes() {
+        val first = photo("a",an).copy(batch="batch",position=0)
+        val next = photo("b",an).copy(batch="batch",position=1,submittedAt=Instant.ofEpochSecond(2))
+        val visible = vn.nhom2.lokap.domain.collab.visibleTripPhotos(an,listOf(next,first,next),emptySet())
+        assertEquals(listOf(first,next),visible)
+    }
+
+    @Test
+    fun D02_coverLeavesWithItsAuthorUnlessKept() {
+        val consent = UsageConsent("cua-binh", "binh", UsagePurpose.PRINT, ConsentState.GRANTED, 1, Instant.EPOCH)
+        val shown = album(an, listOf(an, binh)).copy(cover = TripCover(1, photo("cua-binh", binh), "an"), consent = consent)
+        assertEquals(shown.cover, shown.withMembers(an, listOf(an, binh, chi))?.cover)
+        val left = shown.withMembers(an, listOf(an, binh.copy(active = false)))
+        assertNull(left?.cover)
+        assertNull(left?.consent)
+        val kept = shown.copy(cover = TripCover(1, photo("binh-giu", binh, keep = true), "an"))
+        assertEquals(kept.cover, kept.withMembers(an, listOf(an))?.cover)
+    }
+
+    @Test
+    fun D08_offerDisappearsOnceOwnerChangesOrHeirRejoins() {
+        val before = album(chi, listOf(an, chi)).copy(offer = TripOffer("chi", "j-chi"))
+        assertEquals(before.offer, before.withMembers(chi, listOf(an, chi))?.offer)
+        val now = chi.copy(role = "owner")
+        assertNull(before.withMembers(now, listOf(an.copy(role = "editor"), now))?.offer)
+        val mine = album(an, listOf(an, chi)).copy(offer = TripOffer("chi", "j-chi"))
+        assertNull(mine.withMembers(an, listOf(an, chi.copy(joinId = "j-moi")))?.offer)
     }
 }

@@ -8,6 +8,9 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.tasks.await
 import vn.nhom2.lokap.domain.collab.*
+import vn.nhom2.lokap.domain.model.ConsentState
+import vn.nhom2.lokap.domain.model.UsageConsent
+import vn.nhom2.lokap.domain.model.UsagePurpose
 
 /**
  * Chỉ nhận dữ liệu nhóm đã xác minh trên máy chủ, không bao giờ phát dữ liệu từ bộ nhớ đệm.
@@ -24,7 +27,7 @@ private fun Query.live() = callbackFlow<List<DocumentSnapshot>?> {
     awaitClose { listener.remove() }
 }.conflate()
 
-private fun Query.verified() = live().filterNotNull()
+internal fun Query.verified() = live().filterNotNull()
 
 /** null = tài liệu không tồn tại. */
 private fun DocumentReference.verified() = callbackFlow<DocumentSnapshot?> {
@@ -46,9 +49,17 @@ private fun <T> Flow<T>.orDenied(empty: T) = catch { e ->
 private fun <T> mergeLists(sources: List<Flow<List<T>>>): Flow<List<T>> =
     if (sources.isEmpty()) flowOf(emptyList()) else combine(sources) { it.toList().flatten() }
 
-private fun DocumentSnapshot.photo(join: String) = TripPhoto(id,text("authorId"),join,text("stageId"),
+internal suspend fun FirebaseFirestore.tripName(id: String): String = ifAllowed {
+    val profile = collection("users").document(id).get(Source.SERVER).await()
+    val username = profile.text("username").removePrefix("@")
+    listOfNotNull(profile.text("displayName").takeIf { it.isNotBlank() },
+        username.takeIf { it.isNotBlank() }?.let { "@$it" }).joinToString(" ").ifBlank { "Thành viên" }
+} ?: "Thành viên"
+
+internal fun DocumentSnapshot.photo(join: String) = TripPhoto(id,text("authorId"),join,text("stageId"),
     instant("submittedAt"),text("previewUrl"),getBoolean("keepOnLeave") == true,
-    getTimestamp("takenAt")?.let { Instant.ofEpochSecond(it.seconds,it.nanoseconds.toLong()) })
+    getTimestamp("takenAt")?.let { Instant.ofEpochSecond(it.seconds,it.nanoseconds.toLong()) },
+    text("batchId").ifBlank { id },getLong("position")?.toInt() ?: 0)
 
 /**
  * Thành viên đổi thì phải hỏi lại máy chủ theo quyền mới. Trong lúc chờ vẫn giữ album trên màn, đã bỏ phần
@@ -77,9 +88,8 @@ internal class TripReader(
 ) {
     private val tenures = ref.collection("tenures")
     private val names = mutableMapOf<String,String>()
-    private suspend fun name(id: String): String = names[id] ?: ifAllowed {
-        db.collection("users").document(id).get(Source.SERVER).await().text("displayName").ifBlank { id }
-    }?.also { names[id] = it } ?: id
+    private suspend fun name(id: String): String =
+        names[id] ?: db.tripName(id).also { names[id] = it }
 
     private fun stages(me: TripMember) = ref.collection("stages").verified().mapLatest { docs ->
         docs.map { doc ->
@@ -117,12 +127,64 @@ internal class TripReader(
         if (!me.canApprove) return flowOf(emptyList<TripInvite>() to emptyList())
         return combine(db.collection("tripInvites").whereEqualTo("ownerId",uid).verified(),
             ref.collection("joinRequests").whereEqualTo("status","pending").verified()) { tickets, pending ->
-            val links = tickets.filter { it.text("tripId") == ref.id }.map { it.ticket() }
+            val links = tickets.filter { it.text("tripId") == ref.id }.map {
+                val invite = it.ticket()
+                if (invite.target.isEmpty()) invite else invite.copy(targetName=name(invite.target))
+            }
             links to pending.map { req ->
                 Application(req.id,req.text("joinId"),name(req.id),links.find { it.key == req.text("inviteId") })
             }
         }
     }
+
+    private fun requests(join: String) =
+        tenures.document(join).collection("historyRequests").verified().map { docs ->
+            docs.map { HistoryRequest(join,it.text("recipientJoin"),it.text("stageId")) }
+        }
+
+    private fun shared(me: TripMember, all: List<TripMember>) =
+        mergeLists(all.filter { it.active && it.approved > me.approved }.map { to ->
+            tenures.document(to.joinId).collection("grants").whereEqualTo("authorJoin",me.joinId)
+                .verified().map { list -> list.map { TripGrant(to.joinId,me.joinId,it.id) } }
+        })
+
+    /** Chủ thấy đề nghị mình đã gửi, người khác chỉ thấy đề nghị gửi đúng lần vào hiện tại của mình. */
+    private fun offer(me: TripMember, all: List<TripMember>): Flow<TripOffer?> {
+        val sent = ref.collection("transfers")
+        val docs = if (me.canApprove) sent.document(uid).verified().map { listOfNotNull(it) }
+            else sent.whereEqualTo("toUid",uid).whereEqualTo("status","pending").verified()
+        val owner = all.find { it.canApprove }?.uid
+        return docs.map { list ->
+            list.filter { it.id == owner && it.text("status") == "pending" }
+                .map { TripOffer(it.text("toUid"),it.text("toJoin")) }
+                .find { to -> all.any { it.active && it.uid == to.to && it.joinId == to.toJoin } }
+        }
+    }
+
+    /** Ảnh bìa có thể chưa nằm trong phần album đã tải, nên nghe riêng đúng tài liệu ảnh đó. */
+    private fun cover(me: TripMember): Flow<Pair<TripCover?,UsageConsent?>> =
+        ref.verified().map { it?.info()?.cover ?: 0 }.distinctUntilChanged().flatMapLatest { version ->
+            if (version == 0) return@flatMapLatest flowOf(null to null)
+            val page = ref.collection("covers").document(version.toString())
+            page.verified().orDenied(null).flatMapLatest { doc ->
+                if (doc == null) return@flatMapLatest flowOf(null to null)
+                val join = doc.text("authorJoin")
+                val image = tenures.document(join).collection("photos").document(doc.text("mediaId"))
+                    .verified().orDenied(null).map { snap ->
+                        // Tác giả vẫn đọc được ảnh mình đã rút, nhưng nó không còn là bìa.
+                        snap?.takeIf { it.text("state") == "active" }?.let { TripCover(version,it.photo(join),doc.text("by")) }
+                    }
+                val permit = if (me.canEdit || doc.text("authorId") == uid) consent(page,version) else flowOf(null)
+                combine(image,permit) { cover, print -> cover to print.takeIf { cover != null } }
+            }
+        }
+
+    private fun consent(page: DocumentReference, version: Int) =
+        page.collection("consents").document("PRINT").verified().orDenied(null).map { doc ->
+            val state = ConsentState.entries.find { it.name == doc?.text("state") }
+            if (doc == null || state == null) null else UsageConsent(doc.text("mediaId"),doc.text("ownerId"),
+                UsagePurpose.PRINT,state,version,doc.instant("updatedAt"))
+        }
 
     fun observe(pages: Flow<Int>): Flow<TripAlbum?> {
         val members = ref.collection("members").live().mapLatest { docs ->
@@ -132,6 +194,8 @@ internal class TripReader(
             }
         }
         return albumFlow(uid,members) { me, all ->
+            val asked = if (!me.canApprove) flowOf(emptyList()) else
+                mergeLists(all.filter { it.active && it.joinId != me.joinId }.map { requests(it.joinId) })
             combine(ref.verified(),stages(me),photos(me,all,pages),history(me),approvals(me)) {
                 info, legs, current, older, admin ->
                 val grants = older.map { TripGrant(me.joinId,it.authorJoin,it.id) }.toSet()
@@ -139,11 +203,12 @@ internal class TripReader(
                     TripAlbum(it.info(),me,all.filter { m -> m.active },legs,
                         visibleTripPhotos(me,current.photos+older,grants),admin.first,admin.second,current.more)
                 }
-            }.combine(tenures.document(me.joinId).collection("historyRequests").verified()) { album, requests ->
-                album?.copy(history=requests.map {
-                    HistoryRequest(me.joinId,it.text("recipientJoin"),it.text("stageId"))
-                })
-            }
+            }.combine(requests(me.joinId)) { album, mine -> album?.copy(history=mine) }
+                .combine(asked) { album, other ->
+                    album?.copy(asked=(other + album.history).toSet())
+                }.combine(shared(me,all)) { album, grants -> album?.copy(shared=grants.toSet()) }
+                .combine(offer(me,all)) { album, pending -> album?.copy(offer=pending) }
+                .combine(cover(me)) { album, (cover, print) -> album?.copy(cover=cover,consent=print) }
         }
     }
 }

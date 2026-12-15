@@ -23,6 +23,10 @@ sealed class AuthStoreException(override val message: String) : Exception(messag
     class RecentLoginRequired : AuthStoreException("Vì an toàn, hãy xác nhận lại mật khẩu hoặc tài khoản Google rồi thử lại")
     /** Xác thực lại sai: mật khẩu không đúng, hoặc chọn một tài khoản Google khác tài khoản đang đăng nhập. */
     class ReauthFailed(message: String) : AuthStoreException(message)
+    /** Còn làm chủ album Chuyến đi: phải chuyển chủ hoặc đóng album trước khi xoá tài khoản. */
+    class OwnsTrips : AuthStoreException("Bạn còn là chủ album chuyến đi. Hãy chuyển quyền chủ hoặc đóng album trước.")
+    /** Máy chủ xoá chưa trả lời, mà app không tự dọn được dữ liệu Chuyến đi. */
+    class TripCleanupPending : AuthStoreException("Chưa xoá xong vì chưa kết nối được máy chủ. Thử lại sau.")
     class WeakPassword : AuthStoreException("Mật khẩu cần ít nhất 8 ký tự, có cả chữ và số")
     class RateLimited : AuthStoreException("Bạn thao tác quá nhanh. Đợi một lát rồi thử lại.")
     class Unsupported(message: String) : AuthStoreException(message)
