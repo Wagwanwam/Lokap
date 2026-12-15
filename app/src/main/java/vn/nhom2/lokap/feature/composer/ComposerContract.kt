@@ -62,8 +62,26 @@ data class ComposerUiState(
             locationLevel == LocationLevel.PLACE -> selectedPlace?.name
             locationStatus != LocationAcquisitionState.READY -> null
             else -> locationLabel
-        }?.takeIf { it.isNotBlank() } ?: "Việt Nam", openedAt
+        }?.takeIf { it.isNotBlank() } ?: "Việt Nam", openedAt,
+        if (stamp == PhotoWatermarkStamp.TRAVEL_PASSPORT) visaStamp() else null
     )
+
+    /** Tên địa điểm chỉ đi kèm khi người dùng chia sẻ đúng địa điểm đó, vì nó quyết định hình phong cảnh trên dấu. */
+    private fun visaStamp(): VisaStamp {
+        val province = when {
+            isLandmarkMode -> landmark?.provinceName
+            locationLevel == LocationLevel.COUNTRY -> null
+            locationLevel == LocationLevel.PLACE -> selectedPlaceRegion?.provinceName
+            locationStatus == LocationAcquisitionState.READY -> currentProvinceName
+            else -> null
+        }.orEmpty().ifBlank { "Việt Nam" }
+        return when {
+            isLandmarkMode && landmark != null -> VisaStamp(province, landmark.name, landmark.id)
+            locationLevel == LocationLevel.PLACE && selectedPlace != null && selectedPlaceRegion != null ->
+                VisaStamp(province, selectedPlace.name, selectedPlace.id)
+            else -> VisaStamp(province)
+        }
+    }
 
     val canSend: Boolean
         get() = !isSubmitting && when {

@@ -15,6 +15,7 @@ import java.util.Locale
 import javax.inject.Inject
 import vn.nhom2.lokap.domain.model.PhotoWatermarkStamp
 import vn.nhom2.lokap.domain.model.PostFilterTemplate
+import vn.nhom2.lokap.domain.model.VisaStamp
 
 /** Vẽ trên mặt phẳng 1080 đơn vị. Không sửa bitmap nguồn vì các trang xem trước dùng chung ảnh. */
 class StampRenderer @Inject constructor() {
@@ -23,7 +24,8 @@ class StampRenderer @Inject constructor() {
         template: PostFilterTemplate,
         stamp: PhotoWatermarkStamp,
         takenAt: Instant,
-        placeLabel: String
+        placeLabel: String,
+        visa: VisaStamp? = null
     ): Bitmap {
         if (stamp == PhotoWatermarkStamp.NONE && template == PostFilterTemplate.NONE) return source
         val result = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
@@ -99,23 +101,8 @@ class StampRenderer @Inject constructor() {
                 text("'" + at.format(DateTimeFormatter.ofPattern("yy  MM  dd", Locale.ROOT)),
                     840f, 83f, 380f, 52f, amber, true)
             }
-            PhotoWatermarkStamp.TRAVEL_PASSPORT -> {
-                val red = 0xffbe123c.toInt()
-                canvas.rotate(-8f, 893f, 188f)
-                paint.color = red
-                canvas.drawCircle(893f, 188f, 151f, paint)
-                paint.color = paper
-                canvas.drawCircle(893f, 188f, 144f, paint)
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 3f
-                paint.color = red
-                canvas.drawCircle(893f, 188f, 133f, paint)
-                paint.style = Paint.Style.FILL
-                text("★ LOKAP ★", 893f, 115f, 182f, 26f, red)
-                text("ĐÃ KHÁM PHÁ", 893f, 162f, 240f, 29f, red)
-                text(place.uppercase(Locale.ROOT), 893f, 205f, 244f, 27f, red)
-                text(date, 893f, 254f, 196f, 26f, red, true)
-            }
+            PhotoWatermarkStamp.TRAVEL_PASSPORT ->
+                drawVisaStamp(canvas, 1080f, visa ?: VisaStamp(place), at.toLocalDate())
             PhotoWatermarkStamp.VHS_CAMCORDER -> {
                 panel(32f, 34f, 434f, 76f, glass)
                 text("● REC", 137f, 72f, 188f, 46f, 0xffff5252.toInt(), true)

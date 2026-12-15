@@ -93,6 +93,25 @@ class ComposerPrivacyTest {
         assertTrue(drafts.isEmpty())
     }
 
+    @Test fun visaUsesPreviewAndRespectsCountryPrivacy() {
+        SampleSocialData.updateSettings { it.copy(defaultLocationLevel = LocationLevel.COUNTRY) }
+        val vm = composer(noGps)
+        vm.onAction(ComposerAction.OnSelectStamp(PhotoWatermarkStamp.TRAVEL_PASSPORT))
+        val preview = vm.uiState.value.copy(currentProvinceName = "Đà Nẵng").decoration().visaStamp
+        assertEquals("Việt Nam", preview?.province)
+        vm.onAction(ComposerAction.OnSendClick)
+        assertEquals(preview, drafts.single().decoration.visaStamp)
+    }
+
+    @Test fun removingVisaSendsPlainPhoto() {
+        val vm = composer()
+        vm.onAction(ComposerAction.OnSelectStamp(PhotoWatermarkStamp.TRAVEL_PASSPORT))
+        vm.onAction(ComposerAction.OnSelectStamp(PhotoWatermarkStamp.NONE))
+        vm.onAction(ComposerAction.OnSendClick)
+        assertNull(drafts.single().decoration.visaStamp)
+        assertFalse(drafts.single().decoration.enabled)
+    }
+
     @Test fun countryPreferenceSkipsGpsOnBothFeeds() {
         SampleSocialData.updateSettings { it.copy(defaultLocationLevel = LocationLevel.COUNTRY) }
         for (audience in listOf(Audience.FRIENDS, Audience.PUBLIC)) {

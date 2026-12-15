@@ -1255,7 +1255,9 @@ private fun FramedPhoto(source: StampSource?, style: PhotoDecoration, path: Stri
     key(source, style) {
         val bitmap by produceState(initialValue = source.bitmap) {
             if (style.enabled) value = withContext(Dispatchers.Default) {
-                StampRenderer().render(source.bitmap, style.template, style.stamp, source.takenAt, style.placeLabel)
+                StampRenderer().render(
+                    source.bitmap, style.template, style.stamp, source.takenAt, style.placeLabel, style.visaStamp
+                )
             }
         }
         Image(
@@ -1342,7 +1344,7 @@ private fun ComposerAdaptivePreview() {
         ComposerScreen(
             state = ComposerUiState(
                 caption = "Hoàng hôn",
-                currentProvinceName = "Thành phố Hồ Chí Minh",
+                currentProvinceName = "Đà Nẵng",
                 selectedStamp = PhotoWatermarkStamp.TRAVEL_PASSPORT
             ),
             onAction = {}

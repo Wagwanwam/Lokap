@@ -570,7 +570,8 @@ class FirestorePostRepository @Inject constructor(
             val output = File(localCache.pendingImagesDir, "$postId.jpg")
             imageProcessor.prepareForUpload(source, output) { square ->
                 if (!style.enabled) square else StampRenderer().render(
-                    square, style.template, style.stamp, Instant.ofEpochMilli(checkNotNull(shotAt)), style.placeLabel
+                    square, style.template, style.stamp, Instant.ofEpochMilli(checkNotNull(shotAt)), style.placeLabel,
+                    style.visaStamp
                 )
             } to shotAt
         }
