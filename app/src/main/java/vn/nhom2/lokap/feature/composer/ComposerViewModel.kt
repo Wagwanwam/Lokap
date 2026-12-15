@@ -73,7 +73,9 @@ class ComposerViewModel @Inject constructor(
                 val friends = graph.usersWith(FriendStatus.FRIENDS)
                     .map { DirectRecipient(it.id, it.displayName) }
                     .sortedBy { it.name.lowercase() }
-                _uiState.update { it.copy(friendOptions = friends) }
+                // Tên bạn bè được tra sau danh sách: còn bạn chưa có tên thì chưa phải là 0
+                val loaded = graph.isLoaded && (friends.isNotEmpty() || graph.friendCount == 0)
+                _uiState.update { it.copy(friendOptions = friends, friendsLoaded = loaded) }
             }
         }
     }

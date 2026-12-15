@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import vn.nhom2.lokap.domain.model.FriendStatus
+import vn.nhom2.lokap.domain.model.Post
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.AuthSession
 import vn.nhom2.lokap.domain.repository.PostRepository
@@ -52,42 +53,53 @@ class FriendPhotoWidgetWorker @AssistedInject constructor(
         // Khởi động nguội: chờ Firebase khôi phục phiên đã lưu
         val session = withTimeoutOrNull(SESSION_WAIT_MS) { auth.session.first { it !is AuthSession.Loading } }
             ?: return retryOrStop()
-        val meId = when (session) {
-            is AuthSession.SignedIn -> session.user.id
-            // Đã đăng nhập nhưng chưa tải được hồ sơ (mất mạng): giữ ảnh đang hiện
-            is AuthSession.ProfileUnavailable -> return Result.success()
-            else -> null
-        }
-        if (meId == null) return showEmpty(context)
+        val done = refreshWidget(
+            session = session,
+            surface = GlanceSurface(context),
+            loadFeed = ::loadFeed,
+            allowed = { post ->
+                (auth.session.value as? AuthSession.SignedIn)?.user?.id == (session as? AuthSession.SignedIn)?.user?.id &&
+                    social.graph.value.statusOf(post.author.id) == FriendStatus.FRIENDS
+            }
+        )
+        return if (done) Result.success() else retryOrStop()
+    }
 
+    /**
+     * Feed trong máy chỉ mở ra khi server đã xác nhận danh sách bạn, nên phải chờ danh sách trước rồi mới đọc.
+     * Chưa có (mất mạng) thì trả null: giữ ảnh đang hiện thay vì coi như hết bài.
+     */
+    private suspend fun loadFeed(): WidgetFeed? {
+        val graph = withTimeoutOrNull(GRAPH_WAIT_MS) { social.graph.first { it.isLoaded } } ?: return null
+        val friends = graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys
         val pushedPostId = inputData.getString(KEY_POST_ID)
         // Lỗi mạng thì vẫn dùng dữ liệu đã có trong máy
         if (pushedPostId != null) posts.refreshPost(pushedPostId)
-        val candidates = posts.friendFeed.first() +
-            listOfNotNull(pushedPostId?.let { posts.observePost(it).first() })
-        val pick = pickWidgetPost(candidates, meId, friendIds()) ?: return showEmpty(context)
+        return WidgetFeed(
+            friendIds = friends,
+            posts = posts.friendFeed.first() + listOfNotNull(pushedPostId?.let { posts.observePost(it).first() })
+        )
+    }
 
-        val current = WidgetSnapshotStore.read(context)
-        if (current?.ownerId != meId || current.postId != pick.id) {
-            val photo = loadBitmap(pick.imageUrl, PHOTO_PX, circle = false) ?: return retryOrStop()
-            val avatar = pick.author.avatarUrl?.let { loadBitmap(it, AVATAR_PX, circle = true) }
-            WidgetSnapshotStore.write(context, meId, pick.id, pick.author.displayName, photo, avatar)
+    private class LoadedPhoto(val photo: Bitmap, val avatar: Bitmap?)
+
+    private inner class GlanceSurface(private val context: Context) : WidgetSurface<LoadedPhoto> {
+        override fun shown(): ShownPhoto? = WidgetSnapshotStore.read(context)?.shown
+
+        override suspend fun clear() {
+            WidgetSnapshotStore.clear(context)
+            redraw()
         }
-        FriendPhotoWidget().updateAll(context)
-        return Result.success()
-    }
 
-    private suspend fun showEmpty(context: Context): Result {
-        WidgetSnapshotStore.clear(context)
-        FriendPhotoWidget().updateAll(context)
-        return Result.success()
-    }
+        override suspend fun load(post: Post): LoadedPhoto? {
+            val photo = loadBitmap(post.imageUrl, PHOTO_PX, circle = false) ?: return null
+            return LoadedPhoto(photo, post.author.avatarUrl?.let { loadBitmap(it, AVATAR_PX, circle = true) })
+        }
 
-    /** Bạn bè hiện tại: chờ danh sách bạn trong máy; chưa có thì hỏi server một lần. */
-    private suspend fun friendIds(): Set<String> {
-        val cached = withTimeoutOrNull(GRAPH_WAIT_MS) { social.graph.first { it.statuses.isNotEmpty() } }
-        if (cached == null) social.refresh()
-        return social.graph.value.statuses.filterValues { it == FriendStatus.FRIENDS }.keys
+        override suspend fun show(ownerId: String, post: Post, photo: LoadedPhoto, allowed: () -> Boolean): Boolean =
+            WidgetSnapshotStore.write(context, ownerId, post, photo.photo, photo.avatar, allowed)
+
+        override suspend fun redraw() = FriendPhotoWidget().updateAll(context)
     }
 
     private suspend fun loadBitmap(url: String, px: Int, circle: Boolean): Bitmap? {
@@ -110,7 +122,7 @@ class FriendPhotoWidgetWorker @AssistedInject constructor(
         const val PERIOD_MINUTES = 30L
         private const val MAX_ATTEMPTS = 3
         private const val SESSION_WAIT_MS = 10_000L
-        private const val GRAPH_WAIT_MS = 3_000L
+        private const val GRAPH_WAIT_MS = 10_000L
         private const val PHOTO_PX = 512
         private const val AVATAR_PX = 96
 

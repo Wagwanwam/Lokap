@@ -102,7 +102,7 @@ class FirestoreSocialRepository @Inject constructor(
         // Khóa thao tác ngay khi mất quan hệ, không đợi tra tên và ảnh.
         _graph.value = SocialGraph(statuses = statuses, users = knownUsers.value,
             pendingRequestCreatedAt = pendingCreatedAt.filterKeys { statuses[it] == FriendStatus.REQUEST_RECEIVED },
-            excludedUserIds = state.excluded)
+            excludedUserIds = state.excluded, isLoaded = true)
         val users = fetchUsers(statuses.keys.toList())
         if (auth.currentUser.value?.id != me) return
         remember(users)

@@ -310,7 +310,8 @@ class FakeSocialRepository @Inject constructor() : SocialRepository {
         val myId = SampleSocialData.getCurrentUser().id
         return SocialGraph(
             statuses = statuses.filterKeys { it != myId },
-            users = SampleSocialData.directoryUsers.filter { it.id != myId }.associateBy { it.id }
+            users = SampleSocialData.directoryUsers.filter { it.id != myId }.associateBy { it.id },
+            isLoaded = true
         )
     }
 

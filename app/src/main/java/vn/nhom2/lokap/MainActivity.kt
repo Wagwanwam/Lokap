@@ -33,6 +33,7 @@ import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.AuthSession
 import vn.nhom2.lokap.domain.repository.NotificationRepository
 import vn.nhom2.lokap.widget.FriendPhotoWidget
+import vn.nhom2.lokap.widget.FriendPhotoWidgetSync
 import vn.nhom2.lokap.widget.FriendPhotoWidgetWorker
 
 @AndroidEntryPoint
@@ -40,6 +41,7 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var auth: AuthRepository
     @Inject lateinit var pushRegistration: PushRegistrationManager
     @Inject lateinit var notifications: NotificationRepository
+    @Inject lateinit var widgetSync: FriendPhotoWidgetSync
 
     private var pendingPush by mutableStateOf<PushNotificationPayload?>(null)
     private var handledPushKey: String? = null
@@ -49,6 +51,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        widgetSync.start()
         handledPushKey = savedInstanceState?.getString("handled_push_key")
         pendingPush = PushNotificationIntents.read(this, intent)?.takeUnless {
             handledPushKey == "${it.recipientId}/${it.notificationId}"

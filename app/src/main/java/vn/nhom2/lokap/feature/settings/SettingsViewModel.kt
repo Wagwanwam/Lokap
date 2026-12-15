@@ -289,8 +289,8 @@ class SettingsViewModel @Inject constructor(
 
             SettingsAction.OpenLogoutDialog -> {
                 viewModelScope.launch {
-                    // Đếm lỗi (Room hỏng) thì vẫn cho đăng xuất bằng hộp thoại thường
-                    val unsent = runCatching { posts.unsentCount() }.getOrDefault(0)
+                    // Đếm lỗi (Room hỏng): vẫn cho đăng xuất nhưng phải cảnh báo, vì đăng xuất xoá ảnh chờ gửi
+                    val unsent = runCatching { posts.unsentCount() }.getOrNull()
                     _uiState.update { it.copy(showLogoutDialog = true, unsentCount = unsent) }
                 }
             }

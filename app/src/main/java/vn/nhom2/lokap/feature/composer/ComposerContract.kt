@@ -26,6 +26,8 @@ data class ComposerUiState(
     val isDirectLocked: Boolean = false,
     /** Bạn bè hiện tại để chọn "Gửi riêng" (mục 14). */
     val friendOptions: List<DirectRecipient> = emptyList(),
+    /** Danh sách bạn đã tải xong: lúc này [friendOptions] rỗng mới có nghĩa là không có bạn nào. */
+    val friendsLoaded: Boolean = false,
     val locationLevel: LocationLevel = LocationLevel.PROVINCE,
     val locationStatus: LocationAcquisitionState = LocationAcquisitionState.READY,
     val currentProvinceCode: String = "",
@@ -81,6 +83,7 @@ data class ComposerUiState(
             directRecipient != null -> "Riêng: ${directRecipient.name}"
             audience == Audience.PUBLIC && publishDelay != PublishDelay.NOW -> "Công khai sau ${publishDelay.days} ngày"
             audience == Audience.PUBLIC -> "Công khai"
+            friendOptions.isEmpty() && !friendsLoaded -> "Bạn bè"
             else -> "Bạn bè (${friendOptions.size})"
         }
 

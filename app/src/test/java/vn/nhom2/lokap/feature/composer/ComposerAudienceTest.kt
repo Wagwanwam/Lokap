@@ -23,6 +23,8 @@ import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.model.PublishDelay
 import vn.nhom2.lokap.domain.repository.PostDraft
 import vn.nhom2.lokap.domain.repository.PostRepository
+import vn.nhom2.lokap.domain.repository.SocialGraph
+import vn.nhom2.lokap.feature.LateGraphSocialRepository
 
 /** Mục 14: hẹn giờ công khai và gửi riêng ngay trên màn soạn. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -134,6 +136,24 @@ class ComposerAudienceTest {
         val public = state.copy(audience = Audience.PUBLIC)
         assertEquals("Công khai", public.audienceSummary)
         assertEquals("Công khai sau 3 ngày", public.copy(publishDelay = PublishDelay.THREE_DAYS).audienceSummary)
+    }
+
+    @Test
+    fun audienceSummaryHidesCountUntilFriendsLoaded() {
+        val social = LateGraphSocialRepository()
+        val vm = ComposerViewModel(
+            posts, FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository(), social
+        )
+        assertEquals("Bạn bè", vm.uiState.value.audienceSummary)
+        // Đã biết có 1 bạn nhưng chưa tra được tên: chưa phải là 0
+        social.graphState.value = SocialGraph(mapOf(friend.id to FriendStatus.FRIENDS), isLoaded = true)
+        assertEquals("Bạn bè", vm.uiState.value.audienceSummary)
+        social.graphState.value = SocialGraph(
+            mapOf(friend.id to FriendStatus.FRIENDS), mapOf(friend.id to friend), isLoaded = true
+        )
+        assertEquals("Bạn bè (1)", vm.uiState.value.audienceSummary)
+        social.graphState.value = SocialGraph(isLoaded = true)
+        assertEquals("Bạn bè (0)", vm.uiState.value.audienceSummary)
     }
 
     @Test

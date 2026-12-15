@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -59,6 +60,21 @@ class LogoutPendingTest {
         vm.onAction(SettingsAction.OpenLogoutDialog)
         assertTrue(vm.uiState.value.showLogoutDialog)
         assertEquals(0, vm.uiState.value.unsentCount)
+    }
+
+    @Test
+    fun unsentCountFailureStillWarns() {
+        val broken = object : PostRepository by FakePostRepository() {
+            override suspend fun unsentCount(): Int = error("Room hỏng")
+        }
+        val vm = SettingsViewModel(
+            CountingAuth(), FakeSettingsRepository(), FakeSocialRepository(),
+            TestDeviceSettingsRepository(), TestAppCacheRepository(),
+            PersistentAccountContactRepository(TestContactPreferences()), broken
+        )
+        vm.onAction(SettingsAction.OpenLogoutDialog)
+        assertTrue(vm.uiState.value.showLogoutDialog)
+        assertNull("không đếm được thì không được coi là 0", vm.uiState.value.unsentCount)
     }
 
     @Test

@@ -1034,7 +1034,7 @@ fun SettingsScreen(
     }
 
     if (uiState.showLogoutDialog) {
-        if (uiState.unsentCount > 0) {
+        if (uiState.unsentCount != 0) {
             LogoutUnsentDialog(
                 unsentCount = uiState.unsentCount,
                 onWait = { onAction(SettingsAction.WaitForUnsent) },
@@ -1325,7 +1325,7 @@ private fun LogoutConfirmDialog(
 /** Còn ảnh chưa gửi: đăng xuất sẽ xoá bộ nhớ máy nên các ảnh này mất (mục 17). */
 @Composable
 private fun LogoutUnsentDialog(
-    unsentCount: Int,
+    unsentCount: Int?,
     onWait: () -> Unit,
     onDropAndLogout: () -> Unit
 ) {
@@ -1337,7 +1337,7 @@ private fun LogoutUnsentDialog(
         textContentColor = colors.textSecondary,
         title = {
             Text(
-                text = "Còn $unsentCount ảnh chưa gửi",
+                text = if (unsentCount == null) "Có thể còn ảnh chưa gửi" else "Còn $unsentCount ảnh chưa gửi",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         },

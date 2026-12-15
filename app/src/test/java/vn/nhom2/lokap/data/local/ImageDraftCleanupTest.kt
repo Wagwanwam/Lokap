@@ -33,6 +33,17 @@ class ImageDraftCleanupTest {
         assertEquals("keep", other.readText())
     }
 
+    @Test fun logoutDeletesWidgetFolder() {
+        val cache = temporaryFolder.newFolder("cache")
+        val widget = cache.resolve("widget").apply { mkdirs() }
+        widget.resolve("photo.jpg").writeText("ảnh của bạn bè")
+        widget.resolve("meta.properties").writeText("ownerId=alice")
+
+        deleteImageDrafts(cache)
+
+        assertFalse(widget.exists())
+    }
+
     @Test fun `thu muc rong hoac chua co van chay`() {
         deleteImageDrafts(temporaryFolder.newFolder("empty"))
         deleteImageDrafts(temporaryFolder.root.resolve("missing"))
