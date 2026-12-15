@@ -129,7 +129,8 @@ class LiveFirebaseUiCrudTest {
             val created = if (resumeId != null) {
                 readServer(db.collection("posts").document(resumeId))
             } else {
-                val cameraTab = hasContentDescription("Chụp ảnh") and hasClickAction()
+                val cameraTab = hasContentDescription("Chụp ảnh") and hasClickAction() and
+                    SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
                 compose.waitUntil(30_000) { compose.onAllNodes(cameraTab).fetchSemanticsNodes().isNotEmpty() }
                 compose.onNode(cameraTab).performClick()
                 compose.waitUntil(45_000) {
@@ -144,7 +145,7 @@ class LiveFirebaseUiCrudTest {
                 screenshot("01-camera")
                 val shutter = hasContentDescription("Chụp ảnh") and
                     SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
-                // ShutterButton handles pointer input rather than a semantic OnClick action.
+                // Bấm bằng cử chỉ thật (pointerInput), giống người dùng; nút cũng có OnClick cho trợ năng (LK-23).
                 compose.onNode(shutter).assertIsDisplayed().performTouchInput { click(center) }
                 waitForText("Gửi đến…", 45_000)
 
@@ -251,7 +252,8 @@ class LiveFirebaseUiCrudTest {
         val sampleCaption = "Bai mau Firebase - giu lai UI-${marker.substringAfter("UI-LIVE-")}"
         var sampleRef: DocumentReference? = null
         try {
-            val cameraTab = hasContentDescription("Chụp ảnh") and hasClickAction()
+            val cameraTab = hasContentDescription("Chụp ảnh") and hasClickAction() and
+                SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
             compose.waitUntil(30_000) { compose.onAllNodes(cameraTab).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(cameraTab).performClick()
             compose.waitUntil(45_000) {

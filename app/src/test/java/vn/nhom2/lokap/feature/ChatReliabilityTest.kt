@@ -22,6 +22,7 @@ import vn.nhom2.lokap.data.fake.FakeAuthRepository
 import vn.nhom2.lokap.data.fake.FakeSocialRepository
 import vn.nhom2.lokap.data.fake.SampleData
 import vn.nhom2.lokap.data.fake.SampleSocialData
+import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.model.Message
 import vn.nhom2.lokap.domain.model.Post
@@ -60,6 +61,28 @@ class ChatReliabilityTest {
         id, conversation.id, conversation.friend.id, "Incoming $id", null, null,
         Instant.parse("2026-11-17T10:00:00Z"), PostSendState.SENT, false
     )
+
+    @Test fun `incoming direct photo opens from chat and disappears when access is revoked`() = runTest(dispatcher) {
+        val friend = conversation.friend
+        val contacts = MutableStateFlow(SocialGraph(statuses = mapOf(friend.id to FriendStatus.FRIENDS)))
+        val social = object : SocialRepository by FakeSocialRepository() { override val graph = contacts }
+        val photo = SampleData.posts.first().copy(author = friend, audience = Audience.DIRECT, caption = "Riêng tư")
+        val message = incoming("direct_${photo.id}").copy(body = null, attachedPost = photo)
+        val model = chatModel(social)
+        runCurrent()
+        content.chat.value = Result.success(ChatData(conversation, listOf(message)))
+        runCurrent()
+        fun displayed() = model.uiState.value.timelineItems.filterIsInstance<ChatTimelineItem.MessageNode>().single()
+        assertFalse(displayed().isMine)
+        assertEquals(photo, displayed().message.attachedPost)
+        model.onAction(ChatAction.OpenPostDetail(photo.id))
+        assertEquals(ChatEffect.NavigateToPostDetail(photo.id), model.effects.first())
+
+        contacts.value = SocialGraph()
+        runCurrent()
+        assertNull(displayed().message.attachedPost)
+        assertEquals("Ảnh không còn khả dụng", displayed().message.body)
+    }
 
     @Test fun `unfriending in an open chat locks input and removes photo previews without deleting text`() = runTest(dispatcher) {
         val friendId = conversation.friend.id

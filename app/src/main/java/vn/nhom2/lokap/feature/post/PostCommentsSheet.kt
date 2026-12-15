@@ -228,6 +228,13 @@ private fun CommentsList(state: CommentsUiState, onAction: (CommentsAction) -> U
     }
 }
 
+/** Nhãn hành động của bong bóng bình luận; null = không có quyền sửa/xoá, bong bóng không bấm được. */
+internal fun commentMenuLabel(isMine: Boolean, canDelete: Boolean): String? = when {
+    isMine -> "Sửa hoặc xoá bình luận"
+    canDelete -> "Xoá bình luận"
+    else -> null
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CommentItem(row: CommentRow, isMine: Boolean, canDelete: Boolean, onAction: (CommentsAction) -> Unit) {
@@ -238,6 +245,9 @@ private fun CommentItem(row: CommentRow, isMine: Boolean, canDelete: Boolean, on
     val liked = comment.userVote > 0
     // Máy hẹp: thụt trả lời ít hơn để chữ còn chỗ
     val replyIndent = if (LokapTheme.windowClass.isNarrow) 28.dp else 44.dp
+    // Của mình: Sửa + Xoá; tác giả bài: chỉ Xoá bình luận của người khác.
+    // Không có quyền thì bong bóng chỉ là chữ: không gắn chạm rỗng (trợ năng báo là bấm được mà không làm gì).
+    val menuLabel = commentMenuLabel(isMine = isMine, canDelete = canDelete)
 
     Row(
         modifier = Modifier
@@ -256,20 +266,19 @@ private fun CommentItem(row: CommentRow, isMine: Boolean, canDelete: Boolean, on
                     modifier = Modifier
                         .clip(RoundedCornerShape(18.dp))
                         .background(colors.surfaceHigh)
-                        .combinedClickable(
-                            onClick = {},
-                            // Của mình: Sửa + Xoá; tác giả bài: chỉ Xoá bình luận của người khác
-                            onLongClick = if (canDelete) {
-                                {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    menuOpen = true
-                                }
-                            } else null,
-                            onLongClickLabel = when {
-                                isMine -> "Sửa hoặc xoá bình luận"
-                                canDelete -> "Xoá bình luận"
-                                else -> null
-                            }
+                        .then(
+                            if (menuLabel != null) {
+                                // Chạm hay nhấn giữ đều mở menu, nên lệnh chạm của trợ năng cũng có tác dụng
+                                Modifier.combinedClickable(
+                                    onClickLabel = menuLabel,
+                                    onLongClickLabel = menuLabel,
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        menuOpen = true
+                                    },
+                                    onClick = { menuOpen = true }
+                                )
+                            } else Modifier
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {

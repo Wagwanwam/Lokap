@@ -86,6 +86,9 @@ class PostDetailViewModel @Inject constructor(
             comments.observeCommentCount(postId).collect { count -> _uiState.update { it.copy(commentsCount = count) } }
         }
         viewModelScope.launch {
+            posts.observeSaved(postId).collect { saved -> _uiState.update { it.copy(isSaved = saved) } }
+        }
+        viewModelScope.launch {
             posts.observeRepostState(postId).collect { repost ->
                 if (repostTarget == repost.isMine) repostTarget = null
                 _uiState.update { it.copy(repostState = repost) }
@@ -152,6 +155,23 @@ class PostDetailViewModel @Inject constructor(
                     posts.setReposted(id, target)
                         .onFailure { sendEffect(PostDetailEffect.ShowSnackbar(it.message ?: "Không đăng lại được")) }
                     repostTarget = null
+                }
+            }
+
+            PostDetailAction.OnToggleSaved -> {
+                val id = currentPost?.id ?: return
+                if (state.isSavingBookmark) return
+                val target = !state.isSaved
+                _uiState.update { it.copy(isSavingBookmark = true, isSaved = target) }
+                viewModelScope.launch {
+                    val result = posts.setSaved(id, target)
+                    _uiState.update {
+                        it.copy(isSavingBookmark = false, isSaved = if (result.isSuccess) target else !target)
+                    }
+                    sendEffect(PostDetailEffect.ShowSnackbar(result.fold(
+                        { if (target) "Đã lưu vào tab Đã lưu" else "Đã bỏ lưu" },
+                        { it.message ?: if (target) "Không lưu được bài" else "Không bỏ lưu được" }
+                    )))
                 }
             }
 

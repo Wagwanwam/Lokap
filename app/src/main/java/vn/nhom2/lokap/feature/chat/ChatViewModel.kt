@@ -122,11 +122,14 @@ class ChatViewModel @Inject constructor(savedStateHandle: SavedStateHandle,
                 isVisible = action.visible
                 if (isVisible) markVisibleConversationRead()
             }
-            is ChatAction.InputChanged -> _uiState.update { it.copy(inputText = action.text.take(1000)) }
+            is ChatAction.InputChanged -> _uiState.update {
+                val text = clampMessageInput(it.inputText, action.text)
+                it.copy(inputText = text, isInputTruncated = text.length < action.text.length)
+            }
             ChatAction.SendMessage -> if (_uiState.value.canSend && canMessageNow()) {
                 val text = _uiState.value.inputText
                 perform { messages.send(conversationId, text).onSuccess {
-                    _uiState.update { if (it.inputText == text) it.copy(inputText = "") else it }
+                    _uiState.update { if (it.inputText == text) it.copy(inputText = "", isInputTruncated = false) else it }
                 } }
             }
             is ChatAction.EditMessage -> if (canMessageNow()) {

@@ -59,6 +59,7 @@ import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.core.navigation.navigateClearingBackStack
 import vn.nhom2.lokap.data.location.ProvinceCatalog
+import vn.nhom2.lokap.feature.auth.AuthValidators
 import vn.nhom2.lokap.feature.auth.lokapTextFieldColors
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 fun NavGraphBuilder.setupProfileScreen(navController: NavController) {
@@ -451,7 +452,7 @@ fun SetupProfileScreen(
                     Column {
                         OutlinedTextField(
                             value = uiState.bio,
-                            onValueChange = { onAction(SetupProfileAction.BioChanged(it.take(60))) },
+                            onValueChange = { onAction(SetupProfileAction.BioChanged(it)) },
                             label = { Text("Giới thiệu bản thân (Bio)") },
                             placeholder = { Text("Chia sẻ đôi lời về bạn…") },
                             leadingIcon = {
@@ -488,7 +489,7 @@ fun SetupProfileScreen(
                                 Spacer(modifier = Modifier.width(1.dp))
                             }
                             Text(
-                                text = "${uiState.bio.length}/60",
+                                text = "${AuthValidators.bioLength(uiState.bio)}/${AuthValidators.BIO_MAX_LENGTH}",
                                 color = colors.textTertiary,
                                 style = MaterialTheme.typography.labelSmall
                             )

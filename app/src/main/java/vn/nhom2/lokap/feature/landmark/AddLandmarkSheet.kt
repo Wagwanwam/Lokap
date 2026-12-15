@@ -44,6 +44,7 @@ import vn.nhom2.lokap.core.designsystem.component.PinkButton
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.domain.model.Place
 import vn.nhom2.lokap.domain.repository.LandmarkRepository
+import vn.nhom2.lokap.feature.search.placeSubtitle
 
 /** Bảng "Thêm địa danh" mở từ Bản đồ. Lưu xong (hoặc địa điểm đã là địa danh) thì mở màn Địa danh. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -208,9 +209,10 @@ private fun PlaceRow(place: Place, enabled: Boolean, onClick: () -> Unit) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (place.address.isNotBlank()) {
+            // Địa chỉ trống hoặc chỉ lặp lại tên (VietMap: "Thành phố Đà Nẵng" ở cả hai) thì bỏ dòng phụ
+            placeSubtitle(place)?.let { subtitle ->
                 Text(
-                    text = place.address,
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                     maxLines = 1,

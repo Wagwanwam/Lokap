@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +44,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -58,6 +61,7 @@ import vn.nhom2.lokap.core.navigation.popBackStackSafely
 import vn.nhom2.lokap.feature.auth.setup.SetupProfileRoute
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import vn.nhom2.lokap.feature.auth.verify.VerifyEmailRoute
+import vn.nhom2.lokap.feature.settings.PrivacyPolicyDialog
 fun NavGraphBuilder.registerScreen(navController: NavController) {
     composable<RegisterRoute> {
         RegisterRoute(
@@ -363,28 +367,57 @@ fun RegisterScreen(
                     }
 
                     Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onAction(RegisterAction.AcceptedTermsChanged(!uiState.acceptedTerms)) }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        // Hai đích chạm riêng: ô đồng ý chỉ đổi trạng thái, liên kết mở bản đọc
+                        // trước khi đồng ý. Chữ lớn thì liên kết tự xuống dòng.
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            itemVerticalAlignment = Alignment.CenterVertically
                         ) {
-                            Checkbox(
-                                checked = uiState.acceptedTerms,
-                                onCheckedChange = { onAction(RegisterAction.AcceptedTermsChanged(it)) },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = colors.primary,
-                                    checkmarkColor = colors.buttonText
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .semantics { contentDescription = "Đồng ý Điều khoản & Chính sách" }
+                                    .toggleable(
+                                        value = uiState.acceptedTerms,
+                                        role = Role.Checkbox,
+                                        onValueChange = { onAction(RegisterAction.AcceptedTermsChanged(it)) }
+                                    )
+                                    .padding(end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(48.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Checkbox(
+                                        checked = uiState.acceptedTerms,
+                                        onCheckedChange = null,
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = colors.primary,
+                                            checkmarkColor = colors.buttonText
+                                        )
+                                    )
+                                }
+                                Text(
+                                    text = "Tôi đồng ý với",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textPrimary
                                 )
-                            )
-                            Text(
-                                text = "Đồng ý Điều khoản & Chính sách",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textPrimary,
-                                modifier = Modifier.padding(start = 6.dp)
-                            )
+                            }
+                            TextButton(
+                                onClick = { onAction(RegisterAction.OpenTermsClicked) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "Điều khoản & Chính sách",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        textDecoration = TextDecoration.Underline
+                                    ),
+                                    color = colors.primaryText
+                                )
+                            }
                         }
                         if (uiState.termsError != null) {
                             Text(
@@ -442,6 +475,10 @@ fun RegisterScreen(
 
             Spacer(modifier = Modifier.height(spacing.xl))
         }
+    }
+
+    if (uiState.isTermsDialogOpen) {
+        PrivacyPolicyDialog(onDismiss = { onAction(RegisterAction.DismissTerms) })
     }
 }
 

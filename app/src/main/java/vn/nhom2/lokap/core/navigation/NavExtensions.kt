@@ -6,8 +6,35 @@ import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.ComposeNavigator
 import androidx.navigation.toRoute
 
-fun NavController.navigateSingleTop(route: Route) =
+/**
+ * Mở [route], không chồng màn trùng ở đỉnh. Riêng Chat: hội thoại đã có trong back stack (vd Chat → Thông tin →
+ * Nhắn tin với chính người đó) thì quay về đúng màn Chat đó thay vì mở thêm một bản, nên Back không đi vòng
+ * Chat → Hồ sơ → Chat mà về thẳng màn trước Chat (Hộp thư).
+ */
+fun NavController.navigateSingleTop(route: Route) {
+    if (route is Route.Chat && popBackToConversation(route.conversationId)) return
     navigate(route) { launchSingleTop = true }
+}
+
+/** Vị trí màn Chat của [conversationId] gần đỉnh nhất trong back stack ([conversationIds]: null = màn khác); null khi chưa mở. */
+internal fun indexOfOpenConversation(conversationIds: List<String?>, conversationId: String): Int? =
+    conversationIds.lastIndexOf(conversationId).takeIf { it >= 0 && conversationId.isNotBlank() }
+
+/** Bỏ các màn phía trên màn Chat đang mở của [conversationId]; false khi hội thoại chưa có trong back stack. */
+private fun NavController.popBackToConversation(conversationId: String): Boolean {
+    val stack = navigatorProvider.getNavigator(ComposeNavigator::class.java).backStack.value
+    val index = indexOfOpenConversation(stack.map { it.chatConversationId() }, conversationId) ?: return false
+    val target = stack[index]
+    // Pop từng màn (giống navigateToTab): popBackStack(id) dừng ở màn Chat trên cùng, có thể là hội thoại khác
+    while (currentBackStackEntry?.id != target.id) {
+        if (!popBackStack()) break
+    }
+    return currentBackStackEntry?.id == target.id
+}
+
+private fun NavBackStackEntry.chatConversationId(): String? =
+    if (destination.hasRoute(Route.Chat::class)) runCatching { toRoute<Route.Chat>().conversationId }.getOrNull()
+    else null
 
 /**
  * Đổi tab chính (Feed, Bản đồ, Camera, Hộp thư, Hồ sơ của tôi): bỏ mọi màn phía trên màn gốc rồi mở tab,

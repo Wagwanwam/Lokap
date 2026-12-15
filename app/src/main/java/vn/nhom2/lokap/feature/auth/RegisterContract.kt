@@ -31,6 +31,8 @@ data class RegisterUiState(
     val passwordError: String? = null,
     val confirmPasswordError: String? = null,
     val termsError: String? = null,
+    /** Đang mở Điều khoản & Chính sách để đọc trước khi đồng ý. */
+    val isTermsDialogOpen: Boolean = false,
     val emailAvailability: EmailAvailability = EmailAvailability.IDLE,
     val isPasswordVisible: Boolean = false,
     val isConfirmPasswordVisible: Boolean = false,
@@ -45,6 +47,8 @@ sealed interface RegisterAction {
     data class PasswordChanged(val value: String) : RegisterAction
     data class ConfirmPasswordChanged(val value: String) : RegisterAction
     data class AcceptedTermsChanged(val accepted: Boolean) : RegisterAction
+    data object OpenTermsClicked : RegisterAction
+    data object DismissTerms : RegisterAction
     data object EmailFocusLost : RegisterAction
     data object PasswordFocusLost : RegisterAction
     data object ConfirmPasswordFocusLost : RegisterAction

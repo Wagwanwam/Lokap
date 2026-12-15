@@ -94,12 +94,13 @@ class ComposerViewModel @Inject constructor(
         loadLocation()
         viewModelScope.launch {
             social.graph.collect { graph ->
-                val friends = graph.usersWith(FriendStatus.FRIENDS)
-                    .map { DirectRecipient(it.id, it.displayName) }
-                    .sortedBy { it.name.lowercase() }
-                // Tên bạn bè được tra sau danh sách: còn bạn chưa có tên thì chưa phải là 0
-                val loaded = graph.isLoaded && (friends.isNotEmpty() || graph.friendCount == 0)
-                _uiState.update { it.copy(friendOptions = friends, friendsLoaded = loaded) }
+                val known = graph.usersWith(FriendStatus.FRIENDS).size
+                val count = known.takeIf { it > 0 || (graph.isLoaded && graph.friendCount == 0) }
+                _uiState.update { state ->
+                    // Người nhận riêng luôn là bạn: username có trong danh sách bạn khi danh sách tải xong
+                    val username = state.directRecipient?.let { graph.users[it.id]?.username }?.takeIf { it.isNotBlank() }
+                    state.copy(friendCount = count, directRecipientUsername = username ?: state.directRecipientUsername)
+                }
             }
         }
     }
@@ -180,8 +181,28 @@ class ComposerViewModel @Inject constructor(
     fun initDirectRecipient(recipient: DirectRecipient) {
         _uiState.update { state ->
             if (state.isLandmarkMode || state.directRecipient != null) state
-            else state.copy(directRecipient = recipient, audience = Audience.DIRECT, isDirectLocked = true)
+            else state.copy(directRecipient = recipient, audience = Audience.DIRECT)
         }
+        if (_uiState.value.directRecipient == recipient) resolveRecipientUsername(recipient.id)
+    }
+
+    /** "@username" dưới tên người nhận: lấy từ danh sách bạn, chưa có thì đọc hồ sơ một lần. */
+    private fun resolveRecipientUsername(recipientId: String) {
+        if (recipientId.isBlank() || _uiState.value.directRecipientUsername != null) return
+        fun setUsername(username: String?) {
+            val value = username?.takeIf { it.isNotBlank() } ?: return
+            _uiState.update {
+                if (it.directRecipient?.id == recipientId && it.directRecipientUsername == null) {
+                    it.copy(directRecipientUsername = value)
+                } else it
+            }
+        }
+        val known = social.graph.value.users[recipientId]?.username
+        if (!known.isNullOrBlank()) {
+            setUsername(known)
+            return
+        }
+        viewModelScope.launch { setUsername(social.getUser(recipientId).getOrNull()?.username) }
     }
 
     /**
@@ -268,19 +289,6 @@ class ComposerViewModel @Inject constructor(
                 val openSheet = action.level == LocationLevel.PLACE
                 _uiState.update { it.copy(locationLevel = action.level, isPlaceSheetOpen = openSheet) }
                 if (openSheet) searchPlaces(current.placeSearchQuery)
-            }
-
-            is ComposerAction.OnSelectDirectRecipient -> {
-                val current = _uiState.value
-                if (current.isDirectLocked || current.isLandmarkMode || current.isSubmitting) return
-                val chosen = action.recipient
-                if (chosen == null) {
-                    _uiState.update { it.copy(directRecipient = null, audience = Audience.FRIENDS) }
-                    return
-                }
-                // Chỉ gửi riêng cho người đang là bạn (rules cũng chặn)
-                val friend = current.friendOptions.firstOrNull { it.id == chosen.id } ?: return
-                _uiState.update { it.copy(directRecipient = friend, audience = Audience.DIRECT) }
             }
 
             ComposerAction.OnOpenLevelMenu -> {

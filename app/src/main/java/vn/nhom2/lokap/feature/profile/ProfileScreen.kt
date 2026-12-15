@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -292,6 +294,7 @@ fun ProfileScreen(
                                 ProfileTabSelector(
                                     selectedTab = uiState.selectedTab,
                                     showFootprints = uiState.showFootprints,
+                                    showSaved = uiState.isMe,
                                     onSelectTab = { onAction(ProfileAction.SelectTab(it)) },
                                     modifier = Modifier
                                         .widthIn(max = CardMaxWidth)
@@ -304,15 +307,7 @@ fun ProfileScreen(
                             ProfileTab.PHOTOS -> {
                                 if (uiState.visiblePosts.isEmpty()) {
                                     item(span = { GridItemSpan(maxLineSpan) }) {
-                                        EmptyState(
-                                            title = "Chưa có ảnh",
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(
-                                                    horizontal = LokapTheme.spacing.md,
-                                                    vertical = LokapTheme.spacing.xxl
-                                                )
-                                        )
+                                        ProfilePhotoFeedback(uiState.photoStatus, "Chưa có ảnh", onAction)
                                     }
                                 } else {
                                     items(
@@ -717,17 +712,22 @@ internal fun OtherUserRelationshipBar(
 private fun ProfileTabSelector(
     selectedTab: ProfileTab,
     showFootprints: Boolean,
+    showSaved: Boolean,
     onSelectTab: (ProfileTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LokapTheme.colors
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .selectableGroup(),
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically
     ) {
         ProfileTab.entries.forEach { tab ->
             if (tab == ProfileTab.FOOTPRINTS && !showFootprints) return@forEach
+            // Đã lưu: riêng tư, chỉ hiện trên hồ sơ của chính mình (LK-02)
+            if (tab == ProfileTab.SAVED && !showSaved) return@forEach
             val isSelected = selectedTab == tab
             val icon = when (tab) {
                 ProfileTab.PHOTOS -> Icons.Default.GridView
@@ -742,9 +742,14 @@ private fun ProfileTabSelector(
             )
 
             Column(
+                // Trợ năng: báo vai trò Tab và trạng thái đang chọn, không chỉ đổi màu và gạch chân
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { onSelectTab(tab) }
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.Tab,
+                        onClick = { onSelectTab(tab) }
+                    )
                     .padding(top = 7.dp, bottom = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
@@ -848,20 +853,35 @@ private fun ProfilePhotoGridItem(
 }
 
 @Composable
+private fun ProfilePhotoFeedback(
+    status: ProfilePhotoStatus,
+    emptyTitle: String,
+    onAction: (ProfileAction) -> Unit
+) {
+    val padding = Modifier.padding(horizontal = LokapTheme.spacing.md, vertical = LokapTheme.spacing.xl)
+    when (status) {
+        ProfilePhotoStatus.LOADING -> Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(1.5.dp)
+        ) {
+            repeat(3) { ShimmerBox(Modifier.weight(1f).aspectRatio(3f / 4f)) }
+        }
+        ProfilePhotoStatus.ERROR -> ErrorState(
+            message = "Không tải được ảnh",
+            onRetry = { onAction(ProfileAction.Retry) },
+            modifier = padding
+        )
+        ProfilePhotoStatus.READY -> EmptyState(title = emptyTitle, modifier = padding)
+    }
+}
+
+@Composable
 private fun ProfileFootprintsSection(
     uiState: ProfileUiState,
     onAction: (ProfileAction) -> Unit
 ) {
     if (uiState.visitedProvinces.isEmpty()) {
-        EmptyState(
-            title = "Chưa có ảnh",
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    horizontal = LokapTheme.spacing.md,
-                    vertical = LokapTheme.spacing.xxl
-                )
-        )
+        ProfilePhotoFeedback(uiState.photoStatus, "Chưa có dấu chân", onAction)
         return
     }
 

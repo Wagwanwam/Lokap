@@ -2,6 +2,12 @@ package vn.nhom2.lokap.core.common
 
 import java.time.Duration
 import java.time.Instant
+import java.time.Period
+import java.time.ZoneOffset
+
+/** Tháng và năm đếm theo lịch giờ Việt Nam, cùng mốc với AuthValidators. */
+private val CALENDAR_OFFSET: ZoneOffset = ZoneOffset.ofHours(7)
+
 fun formatTimeAgo(
     instant: Instant,
     now: Instant,
@@ -23,10 +29,15 @@ fun formatTimeAgo(
     if (days < 30) {
         return if (isDelayedShot) "chụp $days ngày trước" else "$days ngày trước"
     }
-    val months = (days / 30).coerceAtLeast(1)
+    // Đếm tháng/năm theo lịch thay vì quy đổi 30 ngày một tháng: 360–364 ngày vẫn là 11 tháng,
+    // chỉ đủ 12 tháng lịch mới thành "1 năm" (năm nhuận cũng đúng).
+    val period = Period.between(
+        instant.atOffset(CALENDAR_OFFSET).toLocalDate(),
+        now.atOffset(CALENDAR_OFFSET).toLocalDate()
+    )
+    val months = period.toTotalMonths()
     if (months < 12) {
-        return "$months tháng trước"
+        return "${months.coerceAtLeast(1)} tháng trước"
     }
-    val years = (days / 365).coerceAtLeast(1)
-    return "$years năm trước"
+    return "${period.years} năm trước"
 }

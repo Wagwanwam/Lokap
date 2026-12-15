@@ -27,6 +27,10 @@ data class FriendsUiState(
     val searchQuery: String = "",
     val debouncedQuery: String = "",
     val searchResults: List<FriendUserItemUi> = emptyList(),
+    /** Lỗi của lần tìm cho [debouncedQuery]; khi có lỗi, [searchResults] đã xoá (không giữ người của lần tìm trước). */
+    val searchError: String? = null,
+    /** Đang hỏi server cho chuỗi trong ô tìm (kể cả bấm Thử lại). */
+    val isSearchLoading: Boolean = false,
     val incomingRequests: List<User> = emptyList(),
     val sentRequests: List<User> = emptyList(),
     val friends: List<User> = emptyList(),
@@ -49,6 +53,8 @@ sealed interface FriendsAction {
     data object OpenAddFriend : FriendsAction
     data class ChangeSearchQuery(val query: String) : FriendsAction
     data object ClearSearch : FriendsAction
+    /** Tìm lại chuỗi đang có trong ô sau khi lỗi. */
+    data object RetrySearch : FriendsAction
     data class OpenProfile(val userId: String) : FriendsAction
 
     data class SendRequest(val userId: String) : FriendsAction

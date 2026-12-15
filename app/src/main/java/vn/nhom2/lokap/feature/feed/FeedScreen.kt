@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -61,8 +62,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
@@ -101,6 +104,8 @@ import vn.nhom2.lokap.feature.post.PostCommentsSheet
 import vn.nhom2.lokap.feature.post.ReactionCountButton
 import vn.nhom2.lokap.feature.post.RepostButton
 import vn.nhom2.lokap.feature.post.RepostToggle
+import vn.nhom2.lokap.feature.post.badgeIcon
+import vn.nhom2.lokap.feature.post.badgeLabel
 import vn.nhom2.lokap.feature.post.showsRepostButton
 private const val FEED_TRANSITION_MS = 320
 
@@ -460,12 +465,15 @@ private fun FeedTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(3.dp),
+                    .padding(3.dp)
+                    .selectableGroup(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FeedTab.entries.forEach { tab ->
                     val isSelected = selectedTab == tab
                     val isFriendsTab = tab == FeedTab.FRIENDS
+                    // Tab Bạn bè đang mở: bấm lần nữa thì mở menu chọn người
+                    val opensFriendMenu = isFriendsTab && isSelected && friendFilterOptions.isNotEmpty()
                     Surface(
                         shape = RoundedCornerShape(19.dp),
                         color = if (isSelected) colors.surface else Color.Transparent,
@@ -475,9 +483,13 @@ private fun FeedTopBar(
                             .weight(1f)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(19.dp))
-                            .clickable {
-                                // Tab Bạn bè đang mở: bấm lần nữa thì mở menu chọn người
-                                if (isFriendsTab && isSelected && friendFilterOptions.isNotEmpty()) {
+                            // Trợ năng: báo đây là tab và tab nào đang chọn (không chỉ dựa vào màu)
+                            .semantics { selected = isSelected }
+                            .clickable(
+                                role = Role.Tab,
+                                onClickLabel = if (opensFriendMenu) "Chọn người" else null
+                            ) {
+                                if (opensFriendMenu) {
                                     friendMenuExpanded = true
                                 } else {
                                     onSelectTab(tab)
@@ -780,7 +792,7 @@ private fun LocketFriendPageItem(
             }
 
             // Chữ lớn: pill khán giả chỉ còn icon, nhãn đọc qua contentDescription
-            val audienceLabel = if (post.audience == Audience.PUBLIC) "Công khai" else "Bạn bè"
+            val audienceLabel = post.audience.badgeLabel
             val audienceIconOnly = isLargeFont()
             Box(
                 modifier = Modifier
@@ -795,7 +807,7 @@ private fun LocketFriendPageItem(
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
-                        imageVector = if (post.audience == Audience.PUBLIC) Icons.Rounded.Public else Icons.Filled.People,
+                        imageVector = post.audience.badgeIcon,
                         contentDescription = if (audienceIconOnly) audienceLabel else null,
                         tint = colors.buttonText,
                         modifier = Modifier.size(if (audienceIconOnly) 24.dp else 15.dp)
@@ -813,24 +825,32 @@ private fun LocketFriendPageItem(
                 }
             }
 
-            // Vị trí ở góc phải trên ảnh; vùng chạm phủ cả lề quanh pill để đủ lớn
+            // Vị trí ở góc phải trên ảnh; vùng chạm phủ cả lề quanh pill để đủ lớn.
+            // Mức Việt Nam (hoặc thiếu mã) không có album: chỉ là nhãn, không ripple, không vai trò nút.
+            val hasAlbum = post.location.hasRegionAlbum
             val locationInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .clickable(
-                        interactionSource = locationInteraction,
-                        indication = null,
-                        onClickLabel = "Mở album $locationLabel",
-                        role = Role.Button,
-                        onClick = { onAction(FeedAction.OnLocationChipClick(post)) }
+                    .then(
+                        if (hasAlbum) {
+                            Modifier.clickable(
+                                interactionSource = locationInteraction,
+                                indication = null,
+                                onClickLabel = "Mở album $locationLabel",
+                                role = Role.Button,
+                                onClick = { onAction(FeedAction.OnLocationChipClick(post)) }
+                            )
+                        } else {
+                            Modifier.semantics(mergeDescendants = true) {}
+                        }
                     )
                     .padding(spacing.sm)
                     // Máy thường giữ 190dp như cũ; ảnh nhỏ (máy 320dp) thì pill co theo ảnh
                     .widthIn(max = minOf(190.dp, maxWidth * 0.55f))
                     .clip(shapes.pill)
                     .background(Color.Black.copy(alpha = 0.65f))
-                    .indication(locationInteraction, ripple())
+                    .then(if (hasAlbum) Modifier.indication(locationInteraction, ripple()) else Modifier)
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Row(
@@ -855,26 +875,6 @@ private fun LocketFriendPageItem(
 
             val audio = post.audioUrl
             val duration = post.audioDurationMs
-            if (!post.caption.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = if (audio != null && duration != null) 48.dp else 0.dp)
-                        .padding(spacing.md)
-                        .clip(shapes.pill)
-                        .background(colors.background.copy(alpha = 0.78f))
-                        .border(1.dp, colors.outline, shapes.pill)
-                        .padding(horizontal = spacing.lg, vertical = spacing.sm)
-                ) {
-                    Text(
-                        text = post.caption,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
 
             when (post.sendState) {
                 PostSendState.PENDING -> {
@@ -952,17 +952,46 @@ private fun LocketFriendPageItem(
             }
         }
 
+            // Chú thích nằm dưới ảnh, không phủ lên mép dưới: khung Polaroid / Film in sẵn ngày và địa điểm ở đó
+            // (khung vẽ thẳng vào ảnh, bài không lưu kiểu khung nên không biết ảnh nào có dải chữ)
+            if (!post.caption.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(spacing.sm))
+                Text(
+                    text = post.caption,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .clip(shapes.pill)
+                        .background(colors.surfaceHigh)
+                        .border(1.dp, colors.outline, shapes.pill)
+                        .padding(horizontal = spacing.lg, vertical = spacing.sm)
+                )
+            }
+
             Spacer(modifier = Modifier.height(spacing.md))
 
+            // Ảnh đại diện và tên là một vùng chạm mở hồ sơ, giống Khám phá
             Row(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(shapes.pill)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Xem hồ sơ",
+                        onClick = { onAction(FeedAction.OnAuthorClick(post.author.id)) }
+                    )
+                    .padding(horizontal = spacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm)
             ) {
                 AvatarRing(
                     avatarUrl = post.author.avatarUrl,
                     displayName = post.author.displayName,
-                    size = 36.dp,
-                    onClick = { onAction(FeedAction.OnAuthorClick(post.author.id)) }
+                    size = 36.dp
                 )
                 Text(
                     text = post.author.displayName,
@@ -1265,10 +1294,12 @@ private fun TwitterExploreFeed(
                         count = repostState.count,
                         enabled = canRepost(post)
                     ) { onAction(FeedAction.OnToggleRepost(post.id)) },
+                    showCaptureDate = true,
                     headerTrailing = if (post.author.id != currentUserId) {
                         {
                             ExplorePostMenu(
                                 authorName = post.author.displayName,
+                                onSave = { onAction(FeedAction.OnSavePost(post.id)) },
                                 onReport = { onAction(FeedAction.OnOpenReport(post.id)) },
                                 onBlock = { onAction(FeedAction.OnBlockUser(post.author.id, post.author.displayName)) }
                             )
@@ -1300,9 +1331,9 @@ private fun TwitterExploreFeed(
     }
 }
 
-/** ⋯ trên bài người khác ở Khám phá: Báo cáo (chọn lý do) / Chặn. */
+/** ⋯ trên bài người khác ở Khám phá: Lưu bài / Báo cáo (chọn lý do) / Chặn. */
 @Composable
-private fun ExplorePostMenu(authorName: String, onReport: () -> Unit, onBlock: () -> Unit) {
+private fun ExplorePostMenu(authorName: String, onSave: () -> Unit, onReport: () -> Unit, onBlock: () -> Unit) {
     val colors = LokapTheme.colors
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -1319,6 +1350,11 @@ private fun ExplorePostMenu(authorName: String, onReport: () -> Unit, onBlock: (
             onDismissRequest = { expanded = false },
             containerColor = colors.surfaceHigh
         ) {
+            DropdownMenuItem(
+                text = { Text(text = "Lưu bài", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary) },
+                onClick = { expanded = false; onSave() },
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
             DropdownMenuItem(
                 text = { Text(text = "Báo cáo bài viết", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary) },
                 onClick = { expanded = false; onReport() },

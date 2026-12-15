@@ -47,6 +47,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import vn.nhom2.lokap.core.designsystem.theme.DarkContentUnderStatusBar
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
@@ -107,6 +109,7 @@ import vn.nhom2.lokap.core.navigation.openInPane
 import vn.nhom2.lokap.domain.model.*
 import vn.nhom2.lokap.data.location.ProvinceCatalog
 import vn.nhom2.lokap.feature.region.RegionAlbumRoute
+import vn.nhom2.lokap.feature.region.hasVisitedRegion
 enum class MapAudienceFilter(val label: String) {
     ALL("Tất cả"),
     FRIENDS("Bạn bè"),
@@ -131,6 +134,11 @@ data class MapUiState(
         centerLng = 108.2022,
         zoom = 6.2f
     ),
+    /**
+     * Khung cần thấy trọn sau khi chạm một cụm (LK-07); null = chỉ bay tới [camera]. Bản đồ tự chọn mức zoom và tâm
+     * để mọi bong bóng của cụm nằm ngoài header, thanh tab và cụm nút nổi, rồi báo camera thật qua OnCameraChanged.
+     */
+    val cameraFit: MapCameraFit? = null,
     val audienceFilter: MapAudienceFilter = MapAudienceFilter.ALL,
     /** Chỉ dùng khi lọc Bạn bè: null = mọi bạn bè, có giá trị = chỉ ảnh của người bạn đó. */
     val selectedFriendId: String? = null,
@@ -289,7 +297,8 @@ class MapViewModel @Inject constructor(
     fun onAction(action: MapAction) {
         when (action) {
             is MapAction.OnCameraChanged -> {
-                _uiState.update { it.copy(camera = action.camera) }
+                // Camera thật đã dừng (kể cả sau khi tự đóng khung một cụm): bỏ yêu cầu đóng khung
+                _uiState.update { it.copy(camera = action.camera, cameraFit = null) }
                 recalculateMapData()
             }
 
@@ -319,7 +328,8 @@ class MapViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             myLocation = here,
-                            camera = MapCameraState(centerLat = here.lat, centerLng = here.lng, zoom = 13f)
+                            camera = MapCameraState(centerLat = here.lat, centerLng = here.lng, zoom = 13f),
+                            cameraFit = null
                         )
                     }
                     recalculateMapData()
@@ -377,17 +387,8 @@ class MapViewModel @Inject constructor(
         when (bubble.type) {
             MapBubbleType.PROVINCE -> {
                 if (currentZoom < 8f) {
-
-                    _uiState.update {
-                        it.copy(
-                            camera = MapCameraState(
-                                centerLat = bubble.lat,
-                                centerLng = bubble.lng,
-                                zoom = 9f
-                            )
-                        )
-                    }
-                    recalculateMapData()
+                    // Phóng vào cụm tỉnh: không nhỏ hơn 8 (bong bóng tỉnh gom lại), không lớn hơn 9 như trước
+                    zoomIntoCluster(bubble, level = "PROVINCE", minZoom = 8f, maxZoom = 9f)
                 } else {
                     openRegionPreview(level = "PROVINCE", bubble = bubble)
                 }
@@ -398,16 +399,7 @@ class MapViewModel @Inject constructor(
 
             MapBubbleType.WARD -> {
                 if (currentZoom < 10.5f) {
-                    _uiState.update {
-                        it.copy(
-                            camera = MapCameraState(
-                                centerLat = bubble.lat,
-                                centerLng = bubble.lng,
-                                zoom = 11.2f
-                            )
-                        )
-                    }
-                    recalculateMapData()
+                    zoomIntoCluster(bubble, level = "WARD", minZoom = 10.5f, maxZoom = 11.2f)
                 } else {
                     openRegionPreview(level = "WARD", bubble = bubble)
                 }
@@ -430,6 +422,29 @@ class MapViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Chạm một cụm khi còn xa: bay tới tâm cụm ở [maxZoom] như trước, kèm khung các bong bóng sẽ hiện sau khi phóng
+     * (bong bóng của vùng + địa danh có ảnh trong vùng) để bản đồ lùi zoom / dời tâm cho mọi bong bóng nằm ngoài
+     * các nút nổi và không sát mép (LK-07).
+     */
+    private fun zoomIntoCluster(bubble: MapBubble, level: String, minZoom: Float, maxZoom: Float) {
+        val code = bubble.code ?: bubble.id
+        val inRegion = filterPostsForRegion(level = level, code = code)
+        val bubblePoints = mapBubblesFromPosts(inRegion, maxZoom, friendIds) { provinceCode ->
+            ProvinceCatalog.findByCode(provinceCode)?.let { it.lat to it.lng }
+        }.map { it.lat to it.lng }
+        val landmarkPoints = landmarksForMap(cachedLandmarks, inRegion, posts.now())
+            .filter { it.postCount > 0 }
+            .map { it.lat to it.lng }
+        _uiState.update {
+            it.copy(
+                camera = MapCameraState(centerLat = bubble.lat, centerLng = bubble.lng, zoom = maxZoom),
+                cameraFit = clusterCameraFit(bubblePoints + landmarkPoints, minZoom = minZoom, maxZoom = maxZoom)
+            )
+        }
+        recalculateMapData()
+    }
+
     private fun openRegionPreview(level: String, bubble: MapBubble) {
         val code = bubble.code ?: bubble.id
         val matchingPosts = filterPostsForRegion(level = level, code = code)
@@ -443,7 +458,8 @@ class MapViewModel @Inject constructor(
             regionName = bubble.label.removePrefix("Khắp ").trim(),
             photoUrls = photoUrls,
             postCount = bubble.postCount,
-            visited = bubble.hasFriendPosts || matchingPosts.isNotEmpty()
+            // ĐÃ ĐẾN = chính mình có bài ở vùng này (như Hồ sơ), không phải "vùng có ảnh của ai đó" (LK-38)
+            visited = hasVisitedRegion(cachedPosts, auth.currentUser.value?.id, level, code)
         )
         _uiState.update { it.copy(selectedRegionPreview = preview) }
     }
@@ -585,7 +601,8 @@ fun NavGraphBuilder.mapScreen(navController: NavController) {
                             MainTab.INBOX -> navController.navigateToTab(Route.Inbox)
                             MainTab.PROFILE -> navController.navigateToTab(Route.Profile())
                         }
-                    }
+                    },
+                    mapUnderStatusBar = albumKey == null
                 ) }
             }
 
@@ -648,6 +665,8 @@ fun MapRoute(
     onNavigateToLandmark: (landmarkId: String) -> Unit,
     onNavigateToPostDetail: (postId: String) -> Unit,
     onNavigateToTab: (MainTab) -> Unit = {},
+    /** false khi khung album (nền sáng) mở cạnh bản đồ ở màn rộng: thanh trạng thái không chỉ nằm trên bản đồ. */
+    mapUnderStatusBar: Boolean = true,
     viewModel: MapViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -672,6 +691,12 @@ fun MapRoute(
             }
         }
     }
+
+    // Nền bản đồ (style tối) nằm dưới thanh trạng thái: icon giờ, sóng, pin phải sáng cả ở giao diện sáng (LK-06).
+    // Đang tải / lỗi thì dưới thanh trạng thái là màu nền app nên giữ icon theo giao diện. Rời màn thì tự trả lại.
+    DarkContentUnderStatusBar(
+        enabled = mapUnderStatusBar && mapHasDarkBackground && !uiState.isLoading && uiState.errorMessage == null
+    )
 
     MapScreen(
         uiState = uiState,
@@ -702,6 +727,9 @@ fun MapScreen(
         LocalTabBarSpace.current
     // Cụm nút cạnh phải không lọt xuống dưới thanh tab
     val controlsBottomReservePx = with(density) { (bottomBarHeight + 8.dp).roundToPx() }
+    // Tai thỏ / thanh hệ thống ở hai cạnh (máy ngang): cụm nút nổi cũng đệm phần này
+    val layoutDirection = LocalLayoutDirection.current
+    val sideInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
 
     // Tâm hai nút kéo trong toạ độ của Box gốc: vòng lựa chọn vẽ quanh các điểm này
     var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -859,7 +887,12 @@ fun MapScreen(
                     onLandmarkClick = { onAction(MapAction.OnLandmarkClick(it)) },
                     modifier = Modifier.fillMaxSize(),
                     topInset = with(density) { headerHeightPx.toDp() },
-                    bottomInset = bottomBarHeight
+                    bottomInset = bottomBarHeight,
+                    // Tự đóng khung một cụm: chừa tai thỏ hai bên và cụm nút nổi bên phải (LK-07)
+                    cameraFit = uiState.cameraFit,
+                    leftInset = with(density) { sideInsets.getLeft(this, layoutDirection).toDp() },
+                    rightInset = with(density) { sideInsets.getRight(this, layoutDirection).toDp() } +
+                        spacing.lg + MapPickerRing.ButtonSize
                 )
             }
         }

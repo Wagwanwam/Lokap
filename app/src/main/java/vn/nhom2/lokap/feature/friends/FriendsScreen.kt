@@ -172,6 +172,28 @@ fun FriendsScreen(
                     }
                 }
 
+                uiState.isSearching && uiState.searchError != null -> {
+                    // Tìm lỗi: không giữ người của lần tìm trước, báo lỗi kèm Thử lại
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ErrorState(
+                            message = uiState.searchError,
+                            onRetry = { onAction(FriendsAction.RetrySearch) },
+                            modifier = Modifier.padding(LokapTheme.spacing.lg)
+                        )
+                    }
+                }
+
+                uiState.isSearching && uiState.isSearchLoading && uiState.searchResults.isEmpty() -> {
+                    FriendsLoadingList(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = LokapTheme.spacing.md)
+                    )
+                }
+
                 uiState.isSearching -> {
                     if (uiState.searchResults.isEmpty()) {
                         Box(
@@ -344,49 +366,22 @@ private fun FriendsTopBar(
             )
         }
 
+        // Một bộ đếm duy nhất (dòng dưới tiêu đề); đủ giới hạn thì đổi màu cảnh báo
+        val limitReached = friendCount >= maxFriends
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "Hội bạn thân",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = LokapTheme.colors.textPrimary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = "$friendCount/$maxFriends bạn",
                 style = MaterialTheme.typography.labelSmall,
-                color = LokapTheme.colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .padding(end = LokapTheme.spacing.sm)
-                .clip(LokapTheme.shapes.pill)
-                .background(
-                    if (friendCount >= maxFriends) {
-                        LokapTheme.colors.accentYellow.copy(alpha = 0.2f)
-                    } else {
-                        LokapTheme.colors.primarySoft
-                    }
-                )
-                .padding(
-                    horizontal = LokapTheme.spacing.sm,
-                    vertical = LokapTheme.spacing.xs
-                )
-        ) {
-            Text(
-                text = "$friendCount/$maxFriends",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = if (friendCount >= maxFriends) {
-                    LokapTheme.colors.accentYellowStrong
-                } else {
-                    LokapTheme.colors.onPrimarySoft
-                }
+                fontWeight = if (limitReached) FontWeight.Bold else null,
+                color = if (limitReached) LokapTheme.colors.accentYellowStrong else LokapTheme.colors.textSecondary
             )
         }
 

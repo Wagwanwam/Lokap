@@ -116,7 +116,9 @@ private class EmulatorSession(user: User) : AuthRepository {
     override suspend fun isEmailAvailable(email: String): Result<Boolean> = unsupported()
     override suspend fun isUsernameAvailable(username: String): Result<Boolean> = unsupported()
     override suspend fun completeProfile(draft: ProfileDraft): Result<User> = unsupported()
-    override suspend fun updateProfile(displayName: String, username: String, bio: String): Result<User> = unsupported()
+    override suspend fun updateProfile(
+        displayName: String, username: String, bio: String, avatarUrl: String?, updateAvatar: Boolean
+    ): Result<User> = unsupported()
     override suspend fun changePassword(currentPassword: String, newPassword: String): Result<Unit> = unsupported()
     override suspend fun resetPassword(email: String): Result<Unit> = unsupported()
     override suspend fun logout() = error("Do not change identities in a fixture")

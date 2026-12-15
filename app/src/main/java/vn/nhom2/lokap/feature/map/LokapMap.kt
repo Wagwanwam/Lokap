@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.feature.map
 
+import android.graphics.PointF
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -14,6 +15,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -115,8 +117,14 @@ fun LokapMap(
     /** Phần đáy bị thanh điều hướng hệ thống che (bong bóng không nằm dưới nút ◀ ● ■). */
     bottomInset: Dp = 0.dp,
     /** Vị trí của tôi (sau khi bấm nút định vị): vẽ chấm đỏ khi zoom ≥ 8, null = không vẽ. */
-    myLocation: DeviceLocation? = null
+    myLocation: DeviceLocation? = null,
+    /** Khung cần thấy trọn sau khi chạm một cụm; null = chỉ bay tới [camera]. */
+    cameraFit: MapCameraFit? = null,
+    /** Phần mép trái / phải bị che (tai thỏ, cụm nút nổi bên phải): chỉ dùng khi đóng khung [cameraFit]. */
+    leftInset: Dp = 0.dp,
+    rightInset: Dp = 0.dp
 ) {
+    val fitFrame = MapFitFrame(left = leftInset, top = topInset, right = rightInset, bottom = bottomInset)
     // Có key Tilemap của VietMap: bản đồ thật (VietMap SDK). Chưa có key / đang Preview: bản đồ vẽ tay như tuần 2.
     if (BuildConfig.VIETMAP_TILE_KEY.isNotBlank() && !LocalInspectionMode.current) {
         VietMapCanvas(
@@ -129,7 +137,9 @@ fun LokapMap(
             onLandmarkClick = onLandmarkClick,
             modifier = modifier,
             topInset = topInset,
-            bottomInset = bottomInset
+            bottomInset = bottomInset,
+            cameraFit = cameraFit,
+            fitFrame = fitFrame
         )
     } else {
         FakeMapCanvas(
@@ -142,10 +152,34 @@ fun LokapMap(
             onLandmarkClick = onLandmarkClick,
             modifier = modifier,
             topInset = topInset,
-            bottomInset = bottomInset
+            bottomInset = bottomInset,
+            cameraFit = cameraFit,
+            fitFrame = fitFrame
         )
     }
 }
+
+/** Bản đồ nền có màu tối cố định (style "dm" của VietMap) ở cả giao diện sáng; bản vẽ tay theo màu giao diện. */
+internal val mapHasDarkBackground: Boolean
+    get() = BuildConfig.VIETMAP_TILE_KEY.isNotBlank()
+
+/** Phần bị che quanh bản đồ khi đóng khung một cụm (dp). */
+private data class MapFitFrame(val left: Dp, val top: Dp, val right: Dp, val bottom: Dp)
+
+/**
+ * Nửa cỡ lớn nhất của một bong bóng (thẻ ảnh + nhãn tên tối đa 140dp): tâm bong bóng phải cách phần bị che chừng này
+ * thì cả nhãn mới không bị nút nổi đè hoặc bị cắt ở mép màn hình (LK-07).
+ */
+private val FitMarkerHalfWidth = 80.dp
+private val FitMarkerHalfHeight = 56.dp
+
+/** Khung (pixel) mà tâm các bong bóng phải nằm trong khi đóng khung. */
+private fun Density.fitFramePx(frame: MapFitFrame, widthPx: Float, heightPx: Float): FloatArray = floatArrayOf(
+    (frame.left + FitMarkerHalfWidth).toPx(),
+    (frame.top + FitMarkerHalfHeight).toPx(),
+    widthPx - (frame.right + FitMarkerHalfWidth).toPx(),
+    heightPx - (frame.bottom + FitMarkerHalfHeight).toPx()
+)
 
 /** Style tối của VietMap (app chỉ có giao diện tối). */
 private const val VIETMAP_DARK_STYLE = "https://maps.vietmap.vn/maps/styles/dm/style.json?apikey="
@@ -170,7 +204,9 @@ private fun VietMapCanvas(
     onLandmarkClick: (Landmark) -> Unit,
     modifier: Modifier = Modifier,
     topInset: Dp = 0.dp,
-    bottomInset: Dp = 0.dp
+    bottomInset: Dp = 0.dp,
+    cameraFit: MapCameraFit? = null,
+    fitFrame: MapFitFrame = MapFitFrame(0.dp, topInset, 0.dp, bottomInset)
 ) {
     // Tạo MapView trong frame đầu của animation chuyển màn (nhất là khi Back) làm animation giật:
     // đợi animation xong mới dựng bản đồ, trong lúc chờ chỉ vẽ nền cùng màu nền lúc bản đồ tải.
@@ -185,7 +221,9 @@ private fun VietMapCanvas(
             onLandmarkClick = onLandmarkClick,
             modifier = modifier,
             topInset = topInset,
-            bottomInset = bottomInset
+            bottomInset = bottomInset,
+            cameraFit = cameraFit,
+            fitFrame = fitFrame
         )
     } else {
         Box(modifier.fillMaxSize().background(MAP_LOADING_COLOR))
@@ -203,7 +241,9 @@ private fun VietMapCanvasContent(
     onLandmarkClick: (Landmark) -> Unit,
     modifier: Modifier = Modifier,
     topInset: Dp = 0.dp,
-    bottomInset: Dp = 0.dp
+    bottomInset: Dp = 0.dp,
+    cameraFit: MapCameraFit? = null,
+    fitFrame: MapFitFrame = MapFitFrame(0.dp, topInset, 0.dp, bottomInset)
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -284,8 +324,38 @@ private fun VietMapCanvasContent(
     }
 
     // ViewModel đổi camera (bấm bong bóng, nút vị trí của tôi) → bay tới; trùng vị trí hiện tại thì thôi
-    LaunchedEffect(map, camera) {
+    LaunchedEffect(map, camera, cameraFit) {
         val vietMap = map ?: return@LaunchedEffect
+        // Chạm một cụm: chọn zoom + tâm để mọi bong bóng của cụm nằm ngoài header, thanh tab, cụm nút nổi (LK-07).
+        // Camera dừng thì OnCameraChanged báo camera thật và ViewModel bỏ yêu cầu đóng khung.
+        val fit = cameraFit
+        val widthPx = mapView.width.toFloat()
+        val heightPx = mapView.height.toFloat()
+        if (fit != null && widthPx > 0f && heightPx > 0f) {
+            val projection = vietMap.projection
+            val southWest = projection.toScreenLocation(LatLng(fit.south, fit.west))
+            val northEast = projection.toScreenLocation(LatLng(fit.north, fit.east))
+            val (frameLeft, frameTop, frameRight, frameBottom) = density.fitFramePx(fitFrame, widthPx, heightPx)
+            val target = fitBoundsOnScreen(
+                boundsLeft = minOf(southWest.x, northEast.x),
+                boundsTop = minOf(southWest.y, northEast.y),
+                boundsRight = maxOf(southWest.x, northEast.x),
+                boundsBottom = maxOf(southWest.y, northEast.y),
+                currentZoom = vietMap.cameraPosition.zoom.toFloat(),
+                frameLeft = frameLeft,
+                frameTop = frameTop,
+                frameRight = frameRight,
+                frameBottom = frameBottom,
+                // Bản đồ có padding (0, top, 0, bottom): tâm camera nằm giữa phần còn lại
+                contentCenterX = widthPx / 2f,
+                contentCenterY = (topPx + heightPx - bottomPx) / 2f,
+                minZoom = fit.minZoom,
+                maxZoom = fit.maxZoom
+            )
+            val center = projection.fromScreenLocation(PointF(target.centerX, target.centerY))
+            vietMap.animateCamera(CameraUpdateFactory.newLatLngZoom(center, target.zoom.toDouble()), 600)
+            return@LaunchedEffect
+        }
         val current = vietMap.cameraPosition
         val target = current.target
         val moved = target == null ||
@@ -332,14 +402,59 @@ private fun FakeMapCanvas(
     onLandmarkClick: (Landmark) -> Unit,
     modifier: Modifier = Modifier,
     topInset: Dp = 0.dp,
-    bottomInset: Dp = 0.dp
+    bottomInset: Dp = 0.dp,
+    cameraFit: MapCameraFit? = null,
+    fitFrame: MapFitFrame = MapFitFrame(0.dp, topInset, 0.dp, bottomInset)
 ) {
     val colors = LokapTheme.colors
-    val density = LocalDensity.current.density
+    val composeDensity = LocalDensity.current
+    val density = composeDensity.density
     val topInsetPx = topInset.value * density
     val bottomInsetPx = bottomInset.value * density
     val currentCamera by rememberUpdatedState(camera)
     val currentOnCameraChange by rememberUpdatedState(onCameraChange)
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+
+    // Chạm một cụm: tính zoom + tâm như bản VietMap rồi báo camera mới (ViewModel bỏ yêu cầu đóng khung)
+    LaunchedEffect(cameraFit, canvasSize) {
+        val fit = cameraFit ?: return@LaunchedEffect
+        if (canvasSize.width == 0 || canvasSize.height == 0) return@LaunchedEffect
+        val cam = currentCamera
+        val w = canvasSize.width.toFloat()
+        val h = canvasSize.height.toFloat()
+        val southWest = projectLatLngToPixel(fit.south, fit.west, cam, w, h, density, topInsetPx, bottomInsetPx)
+        val northEast = projectLatLngToPixel(fit.north, fit.east, cam, w, h, density, topInsetPx, bottomInsetPx)
+        val (frameLeft, frameTop, frameRight, frameBottom) = composeDensity.fitFramePx(fitFrame, w, h)
+        val visibleTop = topInsetPx.coerceIn(0f, h)
+        val visibleBottom = (h - bottomInsetPx).coerceIn(visibleTop, h)
+        val centerX = w / 2f
+        val centerY = (visibleTop + visibleBottom) / 2f
+        val target = fitBoundsOnScreen(
+            boundsLeft = minOf(southWest.x, northEast.x),
+            boundsTop = minOf(southWest.y, northEast.y),
+            boundsRight = maxOf(southWest.x, northEast.x),
+            boundsBottom = maxOf(southWest.y, northEast.y),
+            currentZoom = cam.zoom,
+            frameLeft = frameLeft,
+            frameTop = frameTop,
+            frameRight = frameRight,
+            frameBottom = frameBottom,
+            contentCenterX = centerX,
+            contentCenterY = centerY,
+            minZoom = fit.minZoom,
+            maxZoom = fit.maxZoom
+        )
+        // Đổi ngược phép chiếu của projectLatLngToPixel ở camera hiện tại
+        val scale = mapScaleForZoom(cam.zoom, density)
+        val cosLat = cos(Math.toRadians(cam.centerLat.coerceIn(-75.0, 75.0))).toFloat()
+        currentOnCameraChange(
+            MapCameraState(
+                centerLat = cam.centerLat - (target.centerY - centerY) / scale,
+                centerLng = cam.centerLng + (target.centerX - centerX) / (scale * cosLat),
+                zoom = target.zoom
+            )
+        )
+    }
 
     fun scaleForZoom(zoom: Float): Float = mapScaleForZoom(zoom, density)
 
@@ -355,6 +470,7 @@ private fun FakeMapCanvas(
         modifier = modifier
             .fillMaxSize()
             .background(colors.surface)
+            .onSizeChanged { canvasSize = it }
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, zoomChange, _ ->
                     val oldCam = currentCamera

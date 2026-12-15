@@ -9,8 +9,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -22,8 +25,11 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -51,6 +57,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -194,13 +201,15 @@ fun SearchScreen(
                 value = uiState.query,
                 onValueChange = { onAction(SearchAction.QueryChanged(it)) },
                 placeholder = {
-                    // Một dòng: ô cao ~56dp, gợi ý xuống dòng sẽ lệch khỏi tâm ô
-                    Text(
+                    // Một dòng: ô cao ~56dp, gợi ý xuống dòng sẽ lệch khỏi tâm ô.
+                    // Chữ lớn (160%): thu nhỏ dần cho vừa thay vì cắt mất "địa danh" (phạm vi tìm của ô)
+                    BasicText(
                         text = "Tìm bạn bè, địa danh",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                        color = colors.textTertiary,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, color = colors.textTertiary),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 15.sp, stepSize = 0.5.sp)
                     )
                 },
                 leadingIcon = {
@@ -329,24 +338,16 @@ fun SearchScreen(
                 selected = uiState.selectedTab == SearchTab.PEOPLE,
                 onClick = { onAction(SearchAction.SelectTab(SearchTab.PEOPLE)) },
                 text = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.People,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Text(
-                            text = "Mọi người (${uiState.userResults.size})",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (uiState.selectedTab == SearchTab.PEOPLE) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    SearchTabLabel(
+                        icon = Icons.Rounded.People,
+                        label = "Mọi người",
+                        // Ô trống thì đếm gợi ý; đang tìm / lỗi thì chưa có số của truy vấn này
+                        count = uiState.userResults.size.takeIf {
+                            uiState.userPhase == SearchPhase.DONE || uiState.userResults.isNotEmpty()
+                        },
+                        hasError = uiState.userPhase == SearchPhase.ERROR,
+                        selected = uiState.selectedTab == SearchTab.PEOPLE
+                    )
                 }
             )
 
@@ -354,89 +355,153 @@ fun SearchScreen(
                 selected = uiState.selectedTab == SearchTab.PLACES,
                 onClick = { onAction(SearchAction.SelectTab(SearchTab.PLACES)) },
                 text = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Place,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Text(
-                            text = "Địa danh (${uiState.placeResults.size})",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (uiState.selectedTab == SearchTab.PLACES) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    SearchTabLabel(
+                        icon = Icons.Rounded.Place,
+                        label = "Địa danh",
+                        count = uiState.placeResults.size.takeIf { uiState.placePhase == SearchPhase.DONE },
+                        // Lỗi địa danh lúc đang xem Mọi người: tab Địa danh hiện dấu cảnh báo
+                        hasError = uiState.placePhase == SearchPhase.ERROR,
+                        selected = uiState.selectedTab == SearchTab.PLACES
+                    )
                 }
             )
         }
 
         when (uiState.selectedTab) {
-            SearchTab.PEOPLE -> {
-                if (uiState.userResults.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(spacing.xl),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        EmptyState(
-                            title = "Không tìm thấy"
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(spacing.md),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(uiState.userResults, key = { it.id }) { user ->
-                            val status = uiState.friendStatuses[user.id] ?: FriendStatus.NONE
+            SearchTab.PEOPLE -> SearchSectionContent(
+                phase = uiState.userPhase,
+                error = uiState.userError,
+                hasResults = uiState.userResults.isNotEmpty(),
+                notFound = uiState.showUsersNotFound,
+                hint = "Tìm theo tên hoặc @username",
+                onRetry = { onAction(SearchAction.Retry(SearchTab.PEOPLE)) }
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(uiState.userResults, key = { it.id }) { user ->
+                        val status = uiState.friendStatuses[user.id] ?: FriendStatus.NONE
 
-                            SearchUserItem(
-                                user = user,
-                                isOnline = false,
-                                friendStatus = status,
-                                onAuthorClick = { onAction(SearchAction.AuthorClicked(user.id)) },
-                                onToggleFriend = { onAction(SearchAction.ToggleFriendRequest(user.id)) }
-                            )
-                        }
+                        SearchUserItem(
+                            user = user,
+                            isOnline = false,
+                            friendStatus = status,
+                            onAuthorClick = { onAction(SearchAction.AuthorClicked(user.id)) },
+                            onToggleFriend = { onAction(SearchAction.ToggleFriendRequest(user.id)) }
+                        )
                     }
                 }
             }
 
-            SearchTab.PLACES -> {
-                if (uiState.placeResults.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(spacing.xl),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        EmptyState(
-                            title = "Không tìm thấy"
+            SearchTab.PLACES -> SearchSectionContent(
+                phase = uiState.placePhase,
+                error = uiState.placeError,
+                hasResults = uiState.placeResults.isNotEmpty(),
+                notFound = uiState.showPlacesNotFound,
+                hint = "Tìm theo tên địa danh",
+                onRetry = { onAction(SearchAction.Retry(SearchTab.PLACES)) }
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(uiState.placeResults, key = { it.id }) { place ->
+                        SearchPlaceItem(
+                            place = place,
+                            onClick = { onAction(SearchAction.PlaceClicked(place.id)) }
                         )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(spacing.md),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(uiState.placeResults, key = { it.id }) { place ->
-                            SearchPlaceItem(
-                                place = place,
-                                onClick = { onAction(SearchAction.PlaceClicked(place.id)) }
-                            )
-                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/** Nhãn tab: chữ lớn thì tên xuống dòng, số lượng tách riêng nên không bao giờ bị "…" che mất. */
+@Composable
+private fun SearchTabLabel(
+    icon: ImageVector,
+    label: String,
+    count: Int?,
+    hasError: Boolean,
+    selected: Boolean
+) {
+    val style = MaterialTheme.typography.labelMedium.copy(
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = if (hasError) Icons.Rounded.Warning else icon,
+            contentDescription = if (hasError) "Lỗi" else null,
+            tint = if (hasError) LokapTheme.colors.error else LocalContentColor.current,
+            modifier = Modifier.size(24.dp)
+        )
+        Text(
+            text = label,
+            style = style,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        if (count != null) {
+            Text(text = "($count)", style = style, maxLines = 1, softWrap = false)
+        }
+    }
+}
+
+/**
+ * Nội dung một tab theo trạng thái của đúng truy vấn đang gõ: kết quả, đang tìm, lỗi kèm Thử lại,
+ * "Không tìm thấy" (chỉ sau khi tìm xong chuỗi không trống) hoặc gợi ý khi ô còn trống.
+ */
+@Composable
+private fun SearchSectionContent(
+    phase: SearchPhase,
+    error: String?,
+    hasResults: Boolean,
+    notFound: Boolean,
+    hint: String,
+    onRetry: () -> Unit,
+    results: @Composable () -> Unit
+) {
+    when {
+        hasResults -> results()
+        phase == SearchPhase.LOADING -> SearchMessageBox {
+            CircularProgressIndicator(
+                color = LokapTheme.colors.primary,
+                modifier = Modifier
+                    .size(40.dp)
+                    .semantics { contentDescription = "Đang tìm" }
+            )
+        }
+        phase == SearchPhase.ERROR -> SearchMessageBox {
+            ErrorState(message = error ?: "Không tìm được, thử lại sau", onRetry = onRetry)
+        }
+        notFound -> SearchMessageBox { EmptyState(title = "Không tìm thấy") }
+        else -> SearchMessageBox { EmptyState(title = hint) }
+    }
+}
+
+/** Khung giữa màn cho trạng thái tải / lỗi / trống; cuộn được khi bàn phím mở và chữ lớn. */
+@Composable
+private fun SearchMessageBox(content: @Composable () -> Unit) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val minHeight = if (constraints.hasBoundedHeight) maxHeight else 0.dp
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = minHeight)
+                .padding(LokapTheme.spacing.xl),
+            contentAlignment = Alignment.Center
+        ) {
+            content()
         }
     }
 }
@@ -480,6 +545,7 @@ private fun SearchUserItem(
             }
 
             Column(modifier = Modifier.weight(1f)) {
+                // Chữ lớn: tên xuống dòng thay vì cắt, vẫn nhận ra đúng người
                 Text(
                     text = user.displayName,
                     style = MaterialTheme.typography.titleSmall.copy(
@@ -487,7 +553,7 @@ private fun SearchUserItem(
                         fontWeight = FontWeight.SemiBold
                     ),
                     color = colors.textPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -602,16 +668,19 @@ private fun SearchPlaceItem(
                         fontWeight = FontWeight.SemiBold
                     ),
                     color = colors.textPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = place.address,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                // Địa chỉ trống hoặc chỉ lặp lại tên (VietMap: "Thành phố Đà Nẵng" ở cả hai) thì bỏ dòng phụ
+                placeSubtitle(place)?.let { subtitle ->
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                        color = colors.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Icon(

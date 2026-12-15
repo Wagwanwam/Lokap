@@ -97,17 +97,30 @@ class FirestoreContentRepository @Inject constructor(
         val me = auth.currentUser.value?.takeIf { it.id == uid }
         val list = docs.map { d ->
             val created = d.getTimestamp("createdAt")?.asInstant() ?: Instant.now()
-            val replyTo = d.getString("replyTo.postId")?.let { photos[it] }?.let { original ->
+            val sender = d.getString("senderId").orEmpty()
+            val photo = d.getString("replyTo.postId")?.let { photos[it] }?.let { original ->
                 val authorId = original.getString(Fs.AUTHOR_ID)
                 val author = if (authorId == otherId) friend else me
                 if (author == null || authorId != author.id || authorId != d.getString("replyTo.authorId")) null
-                else photoReply(original, author)
+                else chatPhoto(original, author)
             }
-            Message(d.id, id, d.getString("senderId").orEmpty(), d.getString("body"), replyTo, null,
-                created, if (d.metadata.hasPendingWrites()) PostSendState.PENDING else PostSendState.SENT,
-                !created.isAfter(theirRead))
+            // Bản thân ảnh và lời trả lời ảnh dùng chung tham chiếu nhưng hiện theo hai cách khác nhau.
+            val direct = photo != null && photo.audience == Audience.DIRECT &&
+                sender == photo.author.id && d.id == directMessageId(photo.id)
+            val body = when {
+                direct -> null
+                d.id.startsWith(DIRECT_MESSAGE_PREFIX) && !d.contains("replyTo") -> "Ảnh không còn khả dụng"
+                else -> d.getString("body")
+            }
+            Message(
+                id = d.id, conversationId = id, senderId = sender, body = body,
+                replyToPost = if (direct) null else photo, attachedPost = if (direct) photo else null,
+                createdAt = created,
+                sendState = if (d.metadata.hasPendingWrites()) PostSendState.PENDING else PostSendState.SENT,
+                seen = !created.isAfter(theirRead)
+            )
         }
-        return ChatData(Conversation(id, friend, list.lastOrNull()?.body.orEmpty(),
+        return ChatData(Conversation(id, friend, docs.lastOrNull()?.getString("body").orEmpty(),
             list.lastOrNull()?.createdAt ?: conv.getTimestamp("createdAt")?.toDate()?.toInstant() ?: Instant.EPOCH,
             list.count { it.senderId != uid && it.createdAt.isAfter(myRead) },
             lastIncomingAt = list.lastOrNull { it.senderId != uid }?.createdAt), list)
@@ -163,37 +176,16 @@ class FirestoreContentRepository @Inject constructor(
         withTimeoutOrNull(WRITE_ACK_TIMEOUT_MS) { this@awaitOrQueued.await() }
     }
 
-    private fun DocumentSnapshot.requireMessagingPeer(uid: String): String {
-        val members = (get(Fs.PAIR_USERS) as? List<*>)?.filterIsInstance<String>().orEmpty()
-        val other = members.singleOrNull { it != uid }
-        if (getString(Fs.STATUS) != Fs.ACCEPTED || other == null || uid !in members ||
-            Fs.pairId(uid, other) != id
-        ) throw AppException("Không thể nhắn tin cho người này")
-        return other
-    }
-
     override suspend fun openConversation(userId: String): Result<String> = call {
-        val uid = me()
-        require(userId != uid) { "Hãy chọn một người bạn để nhắn tin" }
-        val id = Fs.pairId(uid, userId)
-        val ref = conversations().document(id)
-        db.runTransaction { tx ->
-            tx.get(friendship(id)).requireMessagingPeer(uid)
-            if (!tx.get(ref).exists()) tx.set(ref, mapOf("members" to listOf(uid, userId).sorted(),
-                "createdAt" to FieldValue.serverTimestamp(), "readAt" to emptyMap<String, Any>()))
-        }.await()
-        id
+        db.ensureConversation(me(), userId).id
     }
     override suspend fun send(id: String, body: String, replyTo: Post?): Result<Unit> = call {
         val uid = me(); val text = validText(body)
         val other = peerOf(id, uid)
         val reply = replyTo?.let { photoReplyData(it.id) }
         val ref = messages(id).document()
-        val data = mutableMapOf<String, Any?>("senderId" to uid, "body" to text,
-            "createdAt" to FieldValue.serverTimestamp(), "updatedAt" to FieldValue.serverTimestamp())
-        if (reply != null) data["replyTo"] = reply
         val commit = db.batch().apply {
-            set(ref, data)
+            set(ref, messageData(uid, text, reply))
             set(notices(other).document("message_" + ref.id), notificationData("NEW_MESSAGE", uid, conversationId = id, sourceId = ref.id))
         }.commit()
         // Push chỉ gọi khi máy chủ đã nhận tin, kể cả khi tin xếp hàng lúc mất mạng rồi mới gửi được
@@ -213,10 +205,11 @@ class FirestoreContentRepository @Inject constructor(
         return mapOf("postId" to postId, "authorId" to authorId)
     }
 
-    private fun photoReply(original: DocumentSnapshot, author: User): Post? {
+    private fun chatPhoto(original: DocumentSnapshot, author: User): Post? {
         val image = original.getString(Fs.IMAGE_URL) ?: return null
         return Post(id = original.id, author = author,
-            imageUrl = image, caption = original.getString(Fs.CAPTION), audience = Audience.FRIENDS,
+            imageUrl = image, caption = original.getString(Fs.CAPTION),
+            audience = if (original.getString(Fs.AUDIENCE) == "direct") Audience.DIRECT else Audience.FRIENDS,
             location = PostLocation(LocationLevel.COUNTRY, null, null, null, null, null, null, null, null),
             takenAt = original.getTimestamp(Fs.TAKEN_AT)?.asInstant() ?: Instant.EPOCH, publicVisibleAt = null,
             reactions = emptyList(), myReaction = null, sendState = PostSendState.SENT)
@@ -361,6 +354,67 @@ class FirestoreContentRepository @Inject constructor(
         /** Hộp thư đếm tối đa chừng này tin chưa đọc mỗi cuộc trò chuyện (đủ để hiện "99+"). */
         const val UNREAD_CAP = 100L
     }
+}
+
+private fun DocumentSnapshot.requireMessagingPeer(uid: String): String {
+    val members = (get(Fs.PAIR_USERS) as? List<*>)?.filterIsInstance<String>().orEmpty()
+    val other = members.singleOrNull { it != uid }
+    if (getString(Fs.STATUS) != Fs.ACCEPTED || other == null || uid !in members ||
+        Fs.pairId(uid, other) != id
+    ) throw AppException("Không thể nhắn tin cho người này")
+    return other
+}
+
+private suspend fun FirebaseFirestore.ensureConversation(
+    uid: String, userId: String, directPostId: String? = null
+): DocumentReference {
+    require(userId != uid) { "Hãy chọn một người bạn để nhắn tin" }
+    val id = Fs.pairId(uid, userId)
+    val ref = collection("conversations").document(id)
+    runTransaction { tx ->
+        val link = tx.get(collection(Fs.FRIENDSHIPS).document(id))
+        require(link.requireMessagingPeer(uid) == userId)
+        if (directPostId != null) {
+            // Khi thử lại sau khi huỷ và kết bạn lại, không gửi ảnh thuộc lần kết bạn cũ.
+            val post = tx.get(collection(Fs.POSTS).document(directPostId))
+            val since = link.getTimestamp(Fs.ACCEPTED_AT)
+            require(post.getString(Fs.AUTHOR_ID) == uid && post.getString(Fs.AUDIENCE) == "direct" &&
+                post.getString(Fs.RECIPIENT_ID) == userId && post.getString(Fs.STATUS) == Fs.ACTIVE &&
+                userId in (post.get(Fs.VIEWER_IDS) as? List<*>).orEmpty() &&
+                (since == null || requireNotNull(post.getTimestamp(Fs.CREATED_AT)) >= since))
+        }
+        if (!tx.get(ref).exists()) tx.set(ref, mapOf("members" to listOf(uid, userId).sorted(),
+            "createdAt" to FieldValue.serverTimestamp(), "readAt" to emptyMap<String, Any>()))
+    }.await()
+    return ref
+}
+
+private fun messageData(uid: String, body: String, reply: Map<String, String>?) = buildMap<String, Any> {
+    put("senderId", uid)
+    put("body", body)
+    put("createdAt", FieldValue.serverTimestamp())
+    put("updatedAt", FieldValue.serverTimestamp())
+    if (reply != null) put("replyTo", reply)
+}
+
+private const val DIRECT_MESSAGE_PREFIX = "direct_"
+private fun directMessageId(postId: String) = DIRECT_MESSAGE_PREFIX + postId
+
+/** Rules yêu cầu cả bài và hội thoại đã tồn tại trước khi tạo tin. Worker có thể chạy lại sau mỗi bước. */
+internal suspend fun FirebaseFirestore.sendDirectPhoto(
+    uid: String, recipientId: String, postId: String, push: PushTrigger
+) {
+    val chat = ensureConversation(uid, recipientId, postId)
+    val message = chat.collection("messages").document(directMessageId(postId))
+    val notice = collection(Fs.USERS).document(recipientId).collection("notifications").document("message_${message.id}")
+    val sent = runTransaction { tx ->
+        if (tx.get(message).exists()) return@runTransaction false
+        val reply = mapOf("postId" to postId, "authorId" to uid)
+        tx.set(message, messageData(uid, "Đã gửi một ảnh", reply))
+        tx.set(notice, notificationData("NEW_MESSAGE", uid, conversationId = chat.id, sourceId = message.id))
+        true
+    }.await()
+    if (sent) push.notify(uid, recipientId, notice.id)
 }
 
 internal fun notificationData(type: String, actorId: String, postId: String? = null, conversationId: String? = null, sourceId: String): Map<String, Any?> =

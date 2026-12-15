@@ -68,7 +68,9 @@ class SettingsFeedbackInstrumentedTest {
             // MainActivity already owns Compose content; replace it rather than call rule.setContent.
             compose.activity.setContent {
                 LokapTheme {
-                    SettingsRoute(onNavigateBack = {}, onNavigateToLogin = {}, viewModel = viewModel)
+                    SettingsRoute(
+                        onNavigateBack = {}, onNavigateToLogin = {}, onOpenTrip = {}, viewModel = viewModel
+                    )
                 }
             }
         }
@@ -132,7 +134,9 @@ class SettingsFeedbackInstrumentedTest {
         override suspend fun isEmailAvailable(email: String): Result<Boolean> = unexpected()
         override suspend fun isUsernameAvailable(username: String): Result<Boolean> = unexpected()
         override suspend fun completeProfile(draft: ProfileDraft): Result<User> = unexpected()
-        override suspend fun updateProfile(displayName: String, username: String, bio: String): Result<User> = unexpected()
+        override suspend fun updateProfile(
+            displayName: String, username: String, bio: String, avatarUrl: String?, updateAvatar: Boolean
+        ): Result<User> = unexpected()
         override suspend fun resetPassword(email: String): Result<Unit> = unexpected()
         override suspend fun logout(): Unit = unexpected()
         override suspend fun deleteAccount(): Result<Unit> = unexpected()

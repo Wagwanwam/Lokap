@@ -157,6 +157,34 @@ const discover = (db, before = Date.now() - 2 * 60_000) =>
     orderBy('publicVisibleAt', 'desc')
   ));
 
+describe('Bài đã lưu (users/{uid}/saved)', () => {
+  const saved = (extra = {}) => ({ createdAt: serverTimestamp(), ...extra });
+  test('chủ tài khoản lưu, liệt kê theo thời gian và bỏ lưu bài', async () => {
+    const ref = doc(as('bob'), 'users/bob/saved/publicNow');
+    await assertSucceeds(setDoc(ref, saved()));
+    await assertSucceeds(getDocs(query(collection(as('bob'), 'users/bob/saved'), orderBy('createdAt', 'desc'), limit(100))));
+    await assertSucceeds(deleteDoc(ref));
+  });
+  test('người khác và khách không đọc, ghi hay xoá danh sách đã lưu', async () => {
+    await setDoc(doc(as('bob'), 'users/bob/saved/publicNow'), saved());
+    for (const db of [as('alice'), env.unauthenticatedContext().firestore()]) {
+      await assertFails(getDoc(doc(db, 'users/bob/saved/publicNow')));
+      await assertFails(getDocs(collection(db, 'users/bob/saved')));
+      await assertFails(setDoc(doc(db, 'users/bob/saved/friends'), saved()));
+      await assertFails(deleteDoc(doc(db, 'users/bob/saved/publicNow')));
+    }
+  });
+  test('chỉ lưu bài đang có, đúng schema, giờ server, đã xác nhận email', async () => {
+    await assertFails(setDoc(doc(as('bob'), 'users/bob/saved/khong-co-bai'), saved()));
+    await assertFails(setDoc(doc(as('bob'), 'users/bob/saved/publicNow'), saved({ createdAt: ago(DAY) })));
+    await assertFails(setDoc(doc(as('bob'), 'users/bob/saved/publicNow'), saved({ note: 'x' })));
+    await assertFails(setDoc(doc(as('bob', false), 'users/bob/saved/publicNow'), saved()));
+    await setDoc(doc(as('bob'), 'users/bob/saved/publicNow'), saved());
+    await assertSucceeds(setDoc(doc(as('bob'), 'users/bob/saved/publicNow'), saved()));
+    await assertFails(updateDoc(doc(as('bob'), 'users/bob/saved/publicNow'), { createdAt: ago(DAY) }));
+  });
+});
+
 describe('Đăng ký nhận push theo tài khoản', () => {
   const registration = (extra = {}) => ({
     token: 'fcm-token-alice', platform: 'android', enabled: true, updatedAt: serverTimestamp(), ...extra
@@ -1202,6 +1230,16 @@ describe('Hồi quy 14/12 đợt 2 · spam thông báo, giữ tên, ảnh lạ, 
     }));
     await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'users/carol'), { avatarUrl: 'https://old.example/a.jpg' }));
     await assertSucceeds(updateDoc(doc(c, 'users/carol'), { bio: 'giữ ảnh cũ' }));
+  });
+
+  // LK-36 (kiểm thử 1.0.3): app đếm tiểu sử theo code point (emoji = 1 ký tự, tối đa 60);
+  // rules size() đếm UTF-16 nên nhận tới 120 đơn vị để 60 emoji không bị từ chối.
+  test('tiểu sử 60 emoji được nhận, quá 120 đơn vị UTF-16 bị từ chối', async () => {
+    const c = as('carol');
+    await assertSucceeds(updateDoc(doc(c, 'users/carol'), { bio: '😀'.repeat(31) }));
+    await assertSucceeds(updateDoc(doc(c, 'users/carol'), { bio: '😀'.repeat(60) }));
+    await assertFails(updateDoc(doc(c, 'users/carol'), { bio: '😀'.repeat(61) }));
+    await assertFails(updateDoc(doc(c, 'users/carol'), { bio: 'a'.repeat(121) }));
   });
 
   test('không lấy URL ảnh của bài khác (kể cả ảnh riêng của bạn) đăng thành bài của mình', async () => {

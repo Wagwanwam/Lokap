@@ -18,20 +18,16 @@ import vn.nhom2.lokap.feature.composer.ComposerScreen
 import vn.nhom2.lokap.feature.composer.ComposerUiState
 import vn.nhom2.lokap.feature.composer.DirectRecipient
 
-/** Mục 14: chip Hẹn giờ chỉ khi Công khai; chip Gửi riêng mở danh sách bạn. Chạy trên điện thoại. */
+/** Chỉ bài công khai có hẹn giờ. Chỉ ảnh chụp từ đoạn chat có người nhận riêng. */
 @RunWith(AndroidJUnit4::class)
 class ComposerChipsUiTest {
     @get:Rule val rule = createComposeRule()
 
-    private val state = mutableStateOf(
-        ComposerUiState(friendOptions = listOf(DirectRecipient("u_binh", "Bình")))
-    )
+    private val state = mutableStateOf(ComposerUiState(friendCount = 1))
 
     private fun reduce(s: ComposerUiState, a: ComposerAction): ComposerUiState = when (a) {
         is ComposerAction.OnSelectAudience -> s.copy(audience = a.audience)
         is ComposerAction.OnSelectPublishDelay -> s.copy(publishDelay = a.delay)
-        is ComposerAction.OnSelectDirectRecipient ->
-            s.copy(directRecipient = a.recipient, audience = if (a.recipient != null) Audience.DIRECT else Audience.FRIENDS)
         else -> s
     }
 
@@ -43,8 +39,10 @@ class ComposerChipsUiTest {
     fun delayChipOnlyForPublic() {
         show()
         rule.onNodeWithText("Bạn bè (1)").assertIsDisplayed()
+        rule.onNodeWithText("Gửi riêng").assertDoesNotExist()
         rule.onNodeWithContentDescription("Hẹn giờ").assertDoesNotExist()
         rule.onNodeWithText("Công khai").performClick()
+        rule.onNodeWithText("Gửi riêng").assertDoesNotExist()
         rule.onNodeWithContentDescription("Hẹn giờ").assertIsDisplayed().performClick()
         rule.onNodeWithText("3 ngày").performClick()
         rule.onNodeWithText("Công khai sau 3 ngày").assertIsDisplayed()
@@ -52,10 +50,27 @@ class ComposerChipsUiTest {
     }
 
     @Test
-    fun directChipOpensFriendList() {
+    fun chatPhotoHasOnlyItsOriginalRecipient() {
+        state.value = ComposerUiState(audience = Audience.DIRECT, directRecipient = DirectRecipient("u_binh", "Bình"))
         show()
-        rule.onNodeWithText("Gửi riêng").performClick()
-        rule.onNodeWithText("Bình").assertIsDisplayed().performClick()
         rule.onNodeWithText("Riêng: Bình").assertIsDisplayed()
+        rule.onNodeWithText("Bạn bè").assertDoesNotExist()
+        rule.onNodeWithText("Công khai").assertDoesNotExist()
+        rule.onNodeWithText("Gửi riêng").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Bỏ gửi riêng").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Hẹn giờ").assertDoesNotExist()
+    }
+
+    /** LK-26: tên dài không bị cắt và có username để phân biệt người trùng phần đầu tên. */
+    @Test
+    fun chatPhotoShowsFullRecipientNameAndUsername() {
+        state.value = ComposerUiState(
+            audience = Audience.DIRECT,
+            directRecipient = DirectRecipient("u_khoi", "Nguyễn Hoàng Khôi Nguyên"),
+            directRecipientUsername = "khoinguyen2026"
+        )
+        show()
+        rule.onNodeWithText("Riêng: Nguyễn Hoàng Khôi Nguyên").assertIsDisplayed()
+        rule.onNodeWithText("@khoinguyen2026").assertIsDisplayed()
     }
 }

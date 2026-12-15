@@ -31,10 +31,12 @@ import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.domain.collab.*
 
+/** [makeBook] false: người này chỉ xem được sách nhóm (xem [canMakeBook]), nút không mời "Làm sách". */
 @Composable
-internal fun BookActions(canSend: Boolean, pick: () -> Unit, camera: () -> Unit, studio: () -> Unit) {
+internal fun BookActions(canSend: Boolean, pick: () -> Unit, camera: () -> Unit, studio: () -> Unit, makeBook: Boolean = true) {
     val colors = LokapTheme.colors
     val compact = LokapTheme.windowClass.isShort || isLargeFont()
+    val bookLabel = bookActionLabel(makeBook)
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         if (canSend) {
@@ -48,11 +50,13 @@ internal fun BookActions(canSend: Boolean, pick: () -> Unit, camera: () -> Unit,
             }
         }
         TextButton(studio, Modifier.weight(1f), colors = ButtonDefaults.textButtonColors(contentColor = colors.primaryText)) {
-            Icon(Icons.Rounded.AutoStories, if (compact) "Làm sách" else null)
-            if (!compact) { Spacer(Modifier.width(8.dp)); Text("Làm sách") }
+            Icon(Icons.Rounded.AutoStories, if (compact) bookLabel else null)
+            if (!compact) { Spacer(Modifier.width(8.dp)); Text(bookLabel) }
         }
     }
 }
+
+internal fun bookActionLabel(makeBook: Boolean) = if (makeBook) "Làm sách" else "Xem sách"
 
 @Composable
 internal fun AlbumBook(
@@ -149,8 +153,7 @@ private fun AlbumFront(group: TripAlbum, horizontal: Boolean, swipe: Boolean) {
     val image: @Composable () -> Unit = {
         val frame = Modifier.fillMaxWidth().aspectRatio(if (horizontal) 1.7f else 1.12f)
             .clip(RoundedCornerShape(6.dp))
-        if (cover != null) PrivateImage(cover.url, frame)
-        else Landscape(group.info.id, frame)
+        CoverImage(cover?.url, frame)
     }
     val heading: @Composable () -> Unit = {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {

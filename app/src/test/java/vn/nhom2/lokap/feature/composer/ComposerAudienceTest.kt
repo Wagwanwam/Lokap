@@ -26,7 +26,7 @@ import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.domain.repository.SocialGraph
 import vn.nhom2.lokap.feature.LateGraphSocialRepository
 
-/** Mục 14: hẹn giờ công khai và gửi riêng ngay trên màn soạn. */
+/** Hẹn giờ bài công khai và giữ đúng người nhận khi mở từ đoạn chat. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ComposerAudienceTest {
 
@@ -75,24 +75,20 @@ class ComposerAudienceTest {
     }
 
     @Test
-    fun friendOptionsAreOnlyCurrentFriends() {
-        val vm = composer()
-        val friends = SampleSocialData.friendStatuses.value.filterValues { it == FriendStatus.FRIENDS }.keys
-        assertEquals(friends, vm.uiState.value.friendOptions.map { it.id }.toSet())
-        assertTrue(vm.uiState.value.friendOptions.any { it.id == friend.id && it.name == friend.displayName })
+    fun friendCountOnlyIncludesCurrentFriends() {
+        val friends = SampleSocialData.friendStatuses.value.values.count { it == FriendStatus.FRIENDS }
+        assertEquals(friends, composer().uiState.value.friendCount)
     }
 
     @Test
-    fun directRecipientSwitchesAudience() {
+    fun regularComposerCannotSelectDirect() {
         val vm = composer()
-        val option = vm.uiState.value.friendOptions.first { it.id == friend.id }
-        vm.onAction(ComposerAction.OnSelectDirectRecipient(option))
-        assertEquals(Audience.DIRECT, vm.uiState.value.audience)
-        assertEquals(option, vm.uiState.value.directRecipient)
-        assertTrue(vm.uiState.value.canSend)
-        vm.onAction(ComposerAction.OnSelectDirectRecipient(null))
-        assertEquals(Audience.FRIENDS, vm.uiState.value.audience)
-        assertNull(vm.uiState.value.directRecipient)
+        for (audience in listOf(Audience.FRIENDS, Audience.PUBLIC)) {
+            vm.onAction(ComposerAction.OnSelectAudience(audience))
+            vm.onAction(ComposerAction.OnSelectAudience(Audience.DIRECT))
+            assertEquals(audience, vm.uiState.value.audience)
+            assertNull(vm.uiState.value.directRecipient)
+        }
     }
 
     @Test
@@ -100,7 +96,7 @@ class ComposerAudienceTest {
         val vm = composer()
         vm.onAction(ComposerAction.OnSelectAudience(Audience.PUBLIC))
         vm.onAction(ComposerAction.OnSelectPublishDelay(PublishDelay.SEVEN_DAYS))
-        vm.onAction(ComposerAction.OnSelectDirectRecipient(vm.uiState.value.friendOptions.first { it.id == friend.id }))
+        vm.initDirectRecipient(DirectRecipient(friend.id, friend.displayName))
         vm.onAction(ComposerAction.OnSendClick)
         val draft = drafts.single()
         assertEquals(Audience.DIRECT, draft.audience)
@@ -112,23 +108,25 @@ class ComposerAudienceTest {
     fun recipientFromChatIsLocked() {
         val vm = composer()
         vm.initDirectRecipient(DirectRecipient(friend.id, friend.displayName))
-        vm.onAction(ComposerAction.OnSelectDirectRecipient(null))
+        vm.initDirectRecipient(DirectRecipient("other", "An"))
+        vm.onAction(ComposerAction.OnSelectAudience(Audience.PUBLIC))
         assertEquals(friend.id, vm.uiState.value.directRecipient?.id)
-        assertTrue(vm.uiState.value.isDirectLocked)
+        assertEquals(Audience.DIRECT, vm.uiState.value.audience)
+        assertTrue(vm.uiState.value.canSend)
     }
 
     @Test
-    fun strangerCannotBeChosen() {
+    fun landmarkCannotBecomeDirect() {
         val vm = composer()
-        val stranger = SampleSocialData.friendStatuses.value.entries.first { it.value != FriendStatus.FRIENDS }.key
-        vm.onAction(ComposerAction.OnSelectDirectRecipient(DirectRecipient(stranger, "Người lạ")))
+        vm.initLandmark("landmark")
+        vm.initDirectRecipient(DirectRecipient(friend.id, friend.displayName))
         assertNull(vm.uiState.value.directRecipient)
-        assertEquals(Audience.FRIENDS, vm.uiState.value.audience)
+        assertEquals(Audience.PUBLIC, vm.uiState.value.audience)
     }
 
     @Test
     fun audienceSummaryText() {
-        val state = ComposerUiState(friendOptions = List(12) { DirectRecipient("$it", "Bạn $it") })
+        val state = ComposerUiState(friendCount = 12)
         assertEquals("Bạn bè (12)", state.audienceSummary)
         assertEquals("Riêng: Bình", state.copy(
             audience = Audience.DIRECT, directRecipient = DirectRecipient("binh", "Bình")
@@ -159,12 +157,12 @@ class ComposerAudienceTest {
     @Test
     fun audienceSummaryDescribesChoice() {
         val vm = composer()
-        assertEquals("Bạn bè (${vm.uiState.value.friendOptions.size})", vm.uiState.value.audienceSummary)
+        assertEquals("Bạn bè (${vm.uiState.value.friendCount})", vm.uiState.value.audienceSummary)
         vm.onAction(ComposerAction.OnSelectAudience(Audience.PUBLIC))
         assertEquals("Công khai", vm.uiState.value.audienceSummary)
         vm.onAction(ComposerAction.OnSelectPublishDelay(PublishDelay.THREE_DAYS))
         assertEquals("Công khai sau 3 ngày", vm.uiState.value.audienceSummary)
-        vm.onAction(ComposerAction.OnSelectDirectRecipient(vm.uiState.value.friendOptions.first { it.id == friend.id }))
+        vm.initDirectRecipient(DirectRecipient(friend.id, friend.displayName))
         assertEquals("Riêng: ${friend.displayName}", vm.uiState.value.audienceSummary)
     }
 }

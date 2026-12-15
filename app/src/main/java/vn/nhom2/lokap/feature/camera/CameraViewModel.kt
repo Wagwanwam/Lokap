@@ -29,7 +29,7 @@ import vn.nhom2.lokap.domain.model.FriendStatus
 @HiltViewModel
 class CameraViewModel @Inject constructor(
     auth: AuthRepository,
-    social: SocialRepository,
+    private val social: SocialRepository,
     messages: MessagingRepository,
     private val imageProcessor: ImageProcessor,
     private val deviceSettings: DeviceSettingsRepository,
@@ -54,9 +54,16 @@ class CameraViewModel @Inject constructor(
         viewModelScope.launch {
             auth.currentUser.collect { me -> if (me != null) _uiState.update { it.copy(me = me) } }
         }
-        // Chip "Bạn bè": số bạn thật
+        // Chip "Bạn bè": số bạn thật; người nhận gửi riêng lấy username từ danh sách bạn khi danh sách tải xong
         viewModelScope.launch {
-            social.graph.collect { graph -> _uiState.update { it.copy(friendCount = graph.friendCount) } }
+            social.graph.collect { graph ->
+                _uiState.update { state ->
+                    state.copy(
+                        friendCount = graph.friendCount,
+                        directRecipient = state.directRecipient?.let { it.withProfile(graph.users[it.id]) }
+                    )
+                }
+            }
         }
         // Số tin chưa đọc từ các cuộc trò chuyện trên Firestore (bỏ người đã chặn / chặn mình, như hộp thư)
         viewModelScope.launch {
@@ -65,6 +72,23 @@ class CameraViewModel @Inject constructor(
                     .filterNot { c -> c.friend.id in graph.excludedUserIds || graph.statusOf(c.friend.id) == FriendStatus.BLOCKED }
                     .sumOf { c -> c.unreadCount }
             }.collect { unread -> _uiState.update { it.copy(unreadMessages = unread) } }
+        }
+    }
+
+    /**
+     * Camera mở từ đoạn chat: hiện người nhận ngay trên màn chụp. Username lấy từ danh sách bạn (người nhận luôn là bạn),
+     * chưa có thì đọc hồ sơ một lần.
+     */
+    fun initDirectRecipient(id: String, name: String) {
+        if (id.isBlank() || _uiState.value.directRecipient?.id == id) return
+        val recipient = CameraRecipient(id = id, name = name.trim()).withProfile(social.graph.value.users[id])
+        _uiState.update { it.copy(directRecipient = recipient) }
+        if (recipient.username.isNotBlank() && recipient.name.isNotBlank()) return
+        viewModelScope.launch {
+            val user = social.getUser(id).getOrNull() ?: return@launch
+            _uiState.update { state ->
+                state.copy(directRecipient = state.directRecipient?.withProfile(user))
+            }
         }
     }
 

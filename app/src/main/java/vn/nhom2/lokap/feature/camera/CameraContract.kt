@@ -21,6 +21,15 @@ enum class FlashMode {
     AUTO
 }
 
+/** Người nhận ảnh gửi riêng: tên từ đoạn chat, [username] để phân biệt người trùng tên (rỗng khi chưa biết). */
+@Immutable
+data class CameraRecipient(val id: String, val name: String, val username: String = "") {
+    /** Bổ sung tên/username còn thiếu từ hồ sơ [user] của đúng người này. */
+    fun withProfile(user: User?): CameraRecipient =
+        if (user == null || user.id != id) this
+        else copy(name = name.ifBlank { user.displayName }, username = username.ifBlank { user.username })
+}
+
 @Immutable
 data class CameraUiState(
     val permission: CameraPermissionState = CameraPermissionState.NOT_REQUESTED,
@@ -38,7 +47,9 @@ data class CameraUiState(
     /** Vòng bộ lọc đang mở (người dùng đang nhấn giữ nút chụp). */
     val isFilterPickerOpen: Boolean = false,
     /** Bộ lọc dưới ngón tay khi đang lướt trên vòng; null = ngón tay còn ở giữa. */
-    val hoveredFilter: PhotoColorFilter? = null
+    val hoveredFilter: PhotoColorFilter? = null,
+    /** Mở từ đoạn chat (chụp gửi riêng): người sẽ nhận ảnh, hiện ngay trên màn chụp; null ở tab Camera. */
+    val directRecipient: CameraRecipient? = null
 ) {
     /** Bộ lọc hiện trên khung xem trước: đang lướt thì xem thử bộ lọc dưới ngón tay. */
     val previewFilter: PhotoColorFilter

@@ -99,7 +99,7 @@ data class KeptPhoto(val trip: String, val photo: TripPhoto)
 data class TripHome(
     val albums: List<TripInfo> = emptyList(), val invites: List<TripInvite> = emptyList(),
     val notices: List<String> = emptyList(), val kept: List<KeptPhoto> = emptyList(),
-    /** Mã album → URL ảnh. Tải sau danh sách, album không có thì dùng hình vẽ. */
+    /** Mã album → URL ảnh. Tải sau danh sách, album không có thì dùng logo Lokap. */
     val covers: Map<String, String> = emptyMap()
 )
 data class HistoryRequest(val authorJoin: String, val recipientJoin: String, val stageId: String) {
@@ -114,6 +114,19 @@ data class TripAlbum(
     val asked: Set<HistoryRequest> = emptySet(), val shared: Set<TripGrant> = emptySet(),
     val offer: TripOffer? = null, val cover: TripCover? = null, val consent: UsageConsent? = null
 )
+
+/**
+ * Lời mời còn mở để chủ thu hồi: còn hạn, chưa thu hồi và người được mời đích danh chưa ở trong nhóm.
+ * Mã QR không gắn người nên giữ tới khi hết hạn. Mới nhất trước.
+ */
+fun TripAlbum.openInvites(now: Instant): List<TripInvite> {
+    val inside = members.filter { it.active }.map { it.uid }.toSet()
+    return invites.filter { it.validAt(now) && (it.target.isEmpty() || it.target !in inside) }
+        .sortedByDescending { it.created }
+}
+
+/** Làm sách nhóm: chủ album và chủ biên, khi album chưa đóng. Người góp chỉ xem sách và viết câu kể. */
+val TripAlbum.canMakeBook get() = me.canEdit && !info.closed
 
 /** Thành viên vừa đổi mà ảnh chưa tải lại: bỏ ngay ảnh của người đã rời. null khi người xem đã sang lần vào khác. */
 fun TripAlbum.withMembers(viewer: TripMember, all: List<TripMember>): TripAlbum? {

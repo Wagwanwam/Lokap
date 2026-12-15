@@ -19,6 +19,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
@@ -64,12 +66,6 @@ import vn.nhom2.lokap.core.navigation.TwinShotSessionRoute
 import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.popBackStackSafely
 import vn.nhom2.lokap.domain.model.*
-private enum class NotificationFilter(val label: String) {
-    ALL("Tất cả"),
-    UNREAD("Chưa đọc"),
-    FRIENDS("Bạn bè")
-}
-
 fun NavGraphBuilder.notificationsScreen(navController: NavController) {
     composable<Route.Notifications> {
         NotificationsRoute(
@@ -158,22 +154,11 @@ fun NotificationsScreen(
     val currentFilter = NotificationFilter.valueOf(currentFilterName)
 
     val filteredUnread = remember(uiState.unreadNotifications, currentFilter) {
-        when (currentFilter) {
-            NotificationFilter.ALL, NotificationFilter.UNREAD -> uiState.unreadNotifications
-            NotificationFilter.FRIENDS -> uiState.unreadNotifications.filter {
-                it.type == NotificationType.FRIEND_REQUEST || it.type == NotificationType.FRIEND_ACCEPTED
-            }
-        }
+        uiState.unreadIn(currentFilter)
     }
 
     val filteredEarlier = remember(uiState.earlierNotifications, currentFilter) {
-        when (currentFilter) {
-            NotificationFilter.ALL -> uiState.earlierNotifications
-            NotificationFilter.UNREAD -> emptyList()
-            NotificationFilter.FRIENDS -> uiState.earlierNotifications.filter {
-                it.type == NotificationType.FRIEND_REQUEST || it.type == NotificationType.FRIEND_ACCEPTED
-            }
-        }
+        uiState.earlierIn(currentFilter)
     }
 
     val isListEmpty = filteredUnread.isEmpty() && filteredEarlier.isEmpty()
@@ -185,15 +170,18 @@ fun NotificationsScreen(
             .safeDrawingPadding()
             .centeredMaxWidth(ListMaxWidth)
     ) {
+        // LK-22: nút chỉ hiện khi bộ lọc đang xem còn mục chưa đọc, và chỉ đánh dấu các mục đó
         NotificationsTopBar(
-            hasUnread = uiState.hasUnread,
+            hasUnread = filteredUnread.isNotEmpty(),
+            markAllLabel = if (currentFilter == NotificationFilter.FRIENDS) "Đọc tất cả thông báo Bạn bè" else "Đọc tất cả",
             onBackClick = { onAction(NotificationsAction.NavigateBack) },
-            onMarkAllReadClick = { onAction(NotificationsAction.MarkAllAsRead) }
+            onMarkAllReadClick = { onAction(NotificationsAction.MarkAllAsRead(currentFilter)) }
         )
 
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
+                .selectableGroup()
                 .padding(vertical = spacing.xs),
             contentPadding = PaddingValues(horizontal = spacing.lg),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -207,9 +195,14 @@ fun NotificationsScreen(
                         1.dp,
                         if (isSelected) colors.primary.copy(alpha = 0.4f) else colors.outline.copy(alpha = 0.15f)
                     ),
+                    // LK-50: báo trạng thái đang chọn cho trợ năng, không chỉ đổi màu
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable { currentFilterName = filter.name }
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.Tab,
+                            onClick = { currentFilterName = filter.name }
+                        )
                 ) {
                     Text(
                         text = filter.label,
@@ -341,6 +334,7 @@ fun NotificationsScreen(
 @Composable
 private fun NotificationsTopBar(
     hasUnread: Boolean,
+    markAllLabel: String,
     onBackClick: () -> Unit,
     onMarkAllReadClick: () -> Unit
 ) {
@@ -397,7 +391,7 @@ private fun NotificationsTopBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DoneAll,
-                    contentDescription = "Đọc tất cả",
+                    contentDescription = markAllLabel,
                     tint = colors.primary,
                     modifier = Modifier.size(26.dp)
                 )

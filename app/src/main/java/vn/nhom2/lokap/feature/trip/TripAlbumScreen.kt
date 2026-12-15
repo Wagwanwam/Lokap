@@ -137,7 +137,7 @@ internal fun AlbumContent(
                 if (canSend) pick else null, { action(TripAction.More) })
             if (info.locked) Text(if (info.closed) "Album đã đóng" else "Đã dừng nhận ảnh",
                 Modifier.align(Alignment.CenterHorizontally), color = colors.textSecondary)
-            BookActions(canSend, pick, camera, studio)
+            BookActions(canSend, pick, camera, studio, group.canMakeBook)
         }
     }
     if (tasks && pending > 0 && !choosing) ModalBottomSheet(onDismissRequest = { tasks = false }) {
@@ -165,12 +165,13 @@ internal fun AlbumContent(
 
 @Composable
 internal fun PrivateImage(
-    path: String, modifier: Modifier, label: String = "Ảnh chuyến đi", contentScale: ContentScale = ContentScale.Crop
+    path: String, modifier: Modifier, label: String = "Ảnh chuyến đi", contentScale: ContentScale = ContentScale.Crop,
+    onLoaded: () -> Unit = {}
 ) {
     val model = if (path.startsWith("/")) java.io.File(path) else path
     AsyncImage(model=ImageRequest.Builder(LocalContext.current).data(model)
         .diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.ENABLED).build(),
-        contentDescription=label,contentScale=contentScale,modifier=modifier)
+        contentDescription=label, contentScale=contentScale, modifier=modifier, onSuccess = { onLoaded() })
 }
 
 private fun TripAlbum.author(photo: TripPhoto) = members.find { it.uid==photo.author }?.name ?: "Đã rời nhóm"
@@ -295,7 +296,8 @@ private fun Members(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) 
             kotlinx.coroutines.delay(java.time.Duration.between(now, next).toMillis().coerceAtLeast(1))
         }
     }
-    val invites = group.invites.filter { it.validAt(now) }.sortedByDescending { it.created }
+    // Người được mời đã vào nhóm thì lời mời không còn để thu hồi.
+    val invites = group.openInvites(now)
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (manage) {
             if (group.requests.isNotEmpty()) item { Text("Xin vào nhóm", style = MaterialTheme.typography.titleMedium) }

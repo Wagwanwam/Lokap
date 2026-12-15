@@ -21,13 +21,12 @@ data class ComposerUiState(
     val openedAt: java.time.Instant = java.time.Instant.now(),
     val caption: String = "",
     val audience: Audience = Audience.FRIENDS,
+    /** Chỉ luồng chụp từ đoạn chat mới có người nhận cố định. */
     val directRecipient: DirectRecipient? = null,
-    /** Người nhận đến từ màn Chat (ảnh gửi riêng): không đổi được trên màn soạn. */
-    val isDirectLocked: Boolean = false,
-    /** Bạn bè hiện tại để chọn "Gửi riêng" (mục 14). */
-    val friendOptions: List<DirectRecipient> = emptyList(),
-    /** Danh sách bạn đã tải xong: lúc này [friendOptions] rỗng mới có nghĩa là không có bạn nào. */
-    val friendsLoaded: Boolean = false,
+    /** Username của người nhận riêng (phân biệt hai người trùng phần đầu tên); null khi chưa biết. */
+    val directRecipientUsername: String? = null,
+    /** null khi chưa biết số bạn bè. */
+    val friendCount: Int? = null,
     val locationLevel: LocationLevel = LocationLevel.PROVINCE,
     val locationStatus: LocationAcquisitionState = LocationAcquisitionState.READY,
     val currentProvinceCode: String = "",
@@ -105,8 +104,8 @@ data class ComposerUiState(
             directRecipient != null -> "Riêng: ${directRecipient.name}"
             audience == Audience.PUBLIC && publishDelay != PublishDelay.NOW -> "Công khai sau ${publishDelay.days} ngày"
             audience == Audience.PUBLIC -> "Công khai"
-            friendOptions.isEmpty() && !friendsLoaded -> "Bạn bè"
-            else -> "Bạn bè (${friendOptions.size})"
+            friendCount == null -> "Bạn bè"
+            else -> "Bạn bè ($friendCount)"
         }
 
     /** Tên vị trí sẽ gắn vào bài, đúng mức đang chọn (mặc định: tỉnh). */
@@ -131,8 +130,6 @@ sealed interface ComposerAction {
     data class OnSelectStamp(val stamp: PhotoWatermarkStamp) : ComposerAction
     data object OnOpenPlaceSheet : ComposerAction
     data object OnOpenLevelMenu : ComposerAction
-    /** Chọn một bạn để gửi riêng; null = bỏ gửi riêng, về Bạn bè. */
-    data class OnSelectDirectRecipient(val recipient: DirectRecipient?) : ComposerAction
     data object OnDismissLevelMenu : ComposerAction
     data object OnDismissPlaceSheet : ComposerAction
     data class OnPlaceSearchQueryChange(val query: String) : ComposerAction

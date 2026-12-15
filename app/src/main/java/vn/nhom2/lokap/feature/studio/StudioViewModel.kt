@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import vn.nhom2.lokap.domain.collab.TripAlbum
 import vn.nhom2.lokap.domain.collab.TripRepository
+import vn.nhom2.lokap.domain.collab.canMakeBook
 import vn.nhom2.lokap.domain.model.ConsentState
+import vn.nhom2.lokap.domain.repository.AppException
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.studio.*
 import vn.nhom2.lokap.domain.twinshot.TwinJournalReader
@@ -34,10 +36,41 @@ data class StudioUi(
     val mine: String = "",
     val created: String? = null,
     val busy: Boolean = false,
-    val notice: String? = null
+    val notice: String? = null,
+    /** Mẫu Yêu xa: các buổi hẹn trong Nhật ký đôi. null là chưa kiểm. */
+    val twin: TwinReadiness? = null
 ) {
-    val canCreate get() = trip == null || (album != null && album.me.canEdit && !album.info.closed)
+    val canCreate get() = trip == null || album?.canMakeBook == true
     val canWrite get() = album != null && album.me.canSend && !album.info.closed
+    /** Vì sao người này không làm sách mới được. null khi làm được hoặc album chưa tải. */
+    val createBlocked: String? get() = when {
+        canCreate || album == null -> null
+        album.info.closed -> "Album đã đóng nên không làm sách mới được."
+        else -> "Chỉ chủ album và chủ biên làm sách. Sách làm xong sẽ hiện ở đây để bạn xem." +
+            if (canWrite) " Bạn có thể viết câu kể để đưa vào sách." else ""
+    }
+}
+
+internal const val TWIN_CONSENT = "Cả hai cần đồng ý in hoặc xuất PDF trong Nhật ký đôi"
+
+/**
+ * Mẫu Yêu xa lấy trang đôi từ các buổi hẹn đã hoàn tất, ảnh máy không bắt buộc (làm bìa, xếp thêm).
+ * [total] là số buổi đã xong, [usable] là số buổi cả hai đã cho in hoặc xuất PDF.
+ */
+data class TwinReadiness(val loading: Boolean = true, val total: Int = 0, val usable: Int = 0, val error: String? = null) {
+    /** Tạo sách ngay từ các cặp ảnh, không cần chọn ảnh máy. */
+    val fromPairs get() = !loading && error == null && usable > 0
+    /** Chưa có buổi nào: chỉ còn cách chọn ảnh máy rồi tự xếp vào trang đôi, như trước khi có TwinShot. */
+    val photosOnly get() = !loading && error == null && total == 0
+    /** Có buổi hẹn nhưng chưa buổi nào dùng được, tạo sách sẽ bị từ chối. */
+    val blocked get() = !loading && error == null && total > 0 && usable == 0
+    val message: String get() = when {
+        loading -> "Đang tìm buổi hẹn trong Nhật ký đôi…"
+        error != null -> error
+        total == 0 -> "Chưa có buổi hẹn nào hoàn tất trong Nhật ký đôi. Bạn vẫn có thể chọn ảnh từ máy và tự xếp vào trang đôi."
+        usable == 0 -> TWIN_CONSENT
+        else -> "$usable cặp ảnh từ buổi hẹn đã hoàn tất sẽ thành trang đôi. Ảnh từ máy không bắt buộc."
+    }
 }
 
 internal fun denied(e: Throwable) =
@@ -65,6 +98,7 @@ class StudioViewModel @Inject constructor(
     private var watch: Job? = null
     private var follower: Job? = null
     private var fetching: Job? = null
+    private var twinCheck: Job? = null
 
     init {
         viewModelScope.launch {
@@ -74,7 +108,7 @@ class StudioViewModel @Inject constructor(
         }
     }
 
-    private fun stop() = listOf(watch, follower, fetching).forEach { it?.cancel() }
+    private fun stop() = listOf(watch, follower, fetching, twinCheck).forEach { it?.cancel() }
 
     private suspend fun guard(block: suspend () -> Unit) = try {
         block()
@@ -170,7 +204,7 @@ class StudioViewModel @Inject constructor(
             val pairs = if (template != Template.DISTANCE) emptyList() else {
                 val entries = twin.entries(uid!!).getOrThrow()
                 val eligible = entries.filter { it.shareable() }
-                check(entries.isEmpty() || eligible.isNotEmpty()) { "Cả hai cần đồng ý in hoặc xuất PDF trong Nhật ký đôi" }
+                check(entries.isEmpty() || eligible.isNotEmpty()) { TWIN_CONSENT }
                 eligible.sortedBy { it.day }.map { it.toPair() }
             }
             val shots = paths.mapNotNull { path ->
@@ -190,6 +224,26 @@ class StudioViewModel @Inject constructor(
             group.shelf(uid!!, ui.trip, ui.album.me).create(id, draftBook(template, name, paper, source))
         }
         state.update { it.copy(created = id) }
+    }
+
+    /** Đọc lại Nhật ký đôi khi mở form mẫu Yêu xa, để form nói trước có bao nhiêu cặp ảnh. */
+    fun checkTwin() {
+        val me = uid ?: return
+        if (auth.currentUser.value?.id != me) return
+        twinCheck?.cancel()
+        state.update { it.copy(twin = TwinReadiness()) }
+        twinCheck = viewModelScope.launch {
+            val found = try {
+                val entries = twin.entries(me).getOrThrow()
+                TwinReadiness(loading = false, total = entries.size, usable = entries.count { it.shareable() })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Lỗi đọc nhật ký đã có câu tiếng Việt (ví dụ "Mất mạng").
+                TwinReadiness(loading = false, error = (e as? AppException)?.message?.takeIf { it.isNotBlank() } ?: studioError(e))
+            }
+            state.update { it.copy(twin = found) }
+        }
     }
 
     fun opened() = state.update { it.copy(created = null) }

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -13,7 +14,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -91,8 +95,20 @@ class ProfileViewModel @Inject constructor(
 
     private var loadJob: Job? = null
 
+    private data class Photos(val items: List<Post>, val refresh: Result<Unit>?)
+
+    // Hiện ngay ảnh đã có từ bảng tin. Khi tải xong, đọc lại Room trước khi kết luận hồ sơ trống:
+    // refreshUserPosts có thể trả về trước khi Room phát thay đổi cho lượt quan sát ban đầu.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun profilePhotos(userId: String) = flow<Result<Unit>?> {
+        emit(null)
+        emit(posts.refreshUserPosts(userId))
+    }.flatMapLatest { result ->
+        posts.observeUserPosts(userId).map { Photos(it, result) }
+    }
+
     private data class Snapshot(
-        val userPosts: List<Post>,
+        val photos: Photos,
         val graph: SocialGraph,
         val user: User?,
         val saved: List<Post>,
@@ -134,31 +150,35 @@ class ProfileViewModel @Inject constructor(
                 otherFriendCount = social.getFriendCount(targetId).getOrDefault(0)
             }
 
-            // Bài trên server: làm mới nền; lỗi mạng chỉ bật cờ offline, vẫn hiện bài đã có trong máy
-            launch {
-                posts.refreshUserPosts(targetId).onFailure { e -> _uiState.update { it.copy(isOffline = e.isOffline) } }
-            }
-
             launch { landmarks.refresh(force = false) }
             val userFlow: Flow<User?> = if (isMe) auth.currentUser else flowOf(otherUser)
             combine(
-                posts.observeUserPosts(targetId),
+                profilePhotos(targetId),
                 social.graph,
                 userFlow,
-                posts.savedPosts,
+                // "Đã lưu" là danh sách riêng của chính mình: không nghe khi xem hồ sơ người khác
+                if (isMe) posts.savedPosts else flowOf(emptyList()),
                 // Ảnh đăng lại đến từ listener server: phát rỗng trước để hồ sơ hiện ngay, không chờ lần trả lời đầu
                 posts.observeRepostedPosts(targetId).onStart { emit(emptyList()) }
-            ) { userPosts, graph, user, saved, reposted ->
-                Snapshot(userPosts, graph, user, saved, reposted)
+            ) { photos, graph, user, saved, reposted ->
+                Snapshot(photos, graph, user, saved, reposted)
             }.combine(landmarks.landmarks) { snap, active -> snap to active }.collect { (snap, active) ->
                 val user = snap.user ?: return@collect // đã đăng xuất
                 val provinces = ProvinceCatalog.allProvinces
                 val provinceByCode = provinces.associateBy { it.code }
 
                 val status = if (isMe) FriendStatus.NONE else snap.graph.statusOf(user.id)
+                val userPosts = snap.photos.items
+                val photoError = snap.photos.refresh?.exceptionOrNull()
+                val photoStatus = when {
+                    userPosts.isNotEmpty() -> ProfilePhotoStatus.READY
+                    photoError != null -> ProfilePhotoStatus.ERROR
+                    snap.photos.refresh == null || (!isMe && !snap.graph.isLoaded) -> ProfilePhotoStatus.LOADING
+                    else -> ProfilePhotoStatus.READY
+                }
                 val showFootprints = isMe || status == FriendStatus.FRIENDS
                 // Dấu chân: chỉ bài đã gửi, không tính bài gửi riêng; người lạ không thấy
-                val published = if (showFootprints) snap.userPosts.filter {
+                val published = if (showFootprints) userPosts.filter {
                     it.sendState == PostSendState.SENT && it.audience != Audience.DIRECT
                 } else emptyList()
                 val now = posts.now()
@@ -186,21 +206,24 @@ class ProfileViewModel @Inject constructor(
                 _uiState.update { prev ->
                     prev.copy(
                         isLoading = false,
+                        isOffline = photoError?.isOffline == true,
                         errorMessage = null,
                         isUserNotFound = false,
                         isMe = isMe,
                         user = user,
                         friendStatus = status,
                         showFootprints = showFootprints,
-                        selectedTab = if (!showFootprints && prev.selectedTab == ProfileTab.FOOTPRINTS)
-                            ProfileTab.PHOTOS else prev.selectedTab,
+                        selectedTab = if ((!showFootprints && prev.selectedTab == ProfileTab.FOOTPRINTS) ||
+                            (!isMe && prev.selectedTab == ProfileTab.SAVED)
+                        ) ProfileTab.PHOTOS else prev.selectedTab,
                         visitedProvincesCount = visitedProvinces.size,
                         totalProvincesCount = provinces.size,
-                        postCount = snap.userPosts.size,
+                        postCount = userPosts.size,
                         friendCount = if (isMe) snap.graph.friendCount else otherFriendCount,
                         isFriendLimitReached = snap.graph.friendCount >= social.maxFriends,
                         bio = user.bio,
-                        visiblePosts = snap.userPosts,
+                        photoStatus = photoStatus,
+                        visiblePosts = userPosts,
                         savedPosts = snap.saved,
                         repostedPosts = snap.reposted,
                         visitedProvinces = visitedProvinces,
@@ -253,7 +276,9 @@ class ProfileViewModel @Inject constructor(
 
             is ProfileAction.SelectTab -> {
                 _uiState.update {
-                    if (action.tab == ProfileTab.FOOTPRINTS && !it.showFootprints) it
+                    if ((action.tab == ProfileTab.FOOTPRINTS && !it.showFootprints) ||
+                        (action.tab == ProfileTab.SAVED && !it.isMe)
+                    ) it
                     else it.copy(selectedTab = action.tab)
                 }
             }
@@ -324,9 +349,10 @@ class ProfileViewModel @Inject constructor(
             }
 
             is ProfileAction.ChangeEditBio -> {
-                // Cùng giới hạn với màn Thiết lập hồ sơ và ràng buộc profiles_bio_length (≤ 60)
+                // Cùng giới hạn với màn Thiết lập hồ sơ và ràng buộc bio.size() <= 60 trong rules:
+                // đếm theo code point, không cắt đôi emoji như take(60)
                 _uiState.update {
-                    it.copy(editBioInput = action.value.take(60))
+                    it.copy(editBioInput = AuthValidators.limitBio(action.value))
                 }
             }
 

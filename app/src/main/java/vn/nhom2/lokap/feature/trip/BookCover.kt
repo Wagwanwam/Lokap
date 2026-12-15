@@ -1,6 +1,5 @@
 package vn.nhom2.lokap.feature.trip
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -9,18 +8,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
+import vn.nhom2.lokap.core.designsystem.component.LokapLogo
+import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.domain.collab.TripDateRules
 import vn.nhom2.lokap.domain.collab.TripInfo
 import vn.nhom2.lokap.domain.collab.tripThumbnail
@@ -42,8 +44,7 @@ internal fun BookCover(info: TripInfo, photo: String?, open: () -> Unit) {
             listOf(spine, lerp(spine, Color.White, .22f), spine))))
         Column(Modifier.weight(1f)) {
             Box(if (large) Modifier.fillMaxWidth().aspectRatio(1.4f) else Modifier.fillMaxWidth().weight(1f)) {
-                Landscape(info.id, Modifier.matchParentSize())
-                if (photo != null) PrivateImage(tripThumbnail(photo), Modifier.matchParentSize())
+                CoverImage(photo?.let(::tripThumbnail), Modifier.matchParentSize(), thumbnail = true)
                 val status = remember(info) { runCatching { TripDateRules.status(info, info.today()) }.getOrNull() }
                 if (status != null && !info.closed) StatusPill(status, Modifier.align(Alignment.TopStart).padding(8.dp))
                 if (info.closed) Icon(Icons.Rounded.Lock, "Đã đóng", tint = AlbumPaper,
@@ -60,55 +61,19 @@ internal fun BookCover(info: TripInfo, photo: String?, open: () -> Unit) {
     }
 }
 
+/** Giữ logo trên nền trung tính khi album trống, đang tải hoặc ảnh bìa không còn đọc được. */
 @Composable
-internal fun Landscape(id: String, modifier: Modifier) {
-    val index = coverIndex(id)
-    val ink = spines[index]
-    val sky = listOf(0xFFFFDBDA, 0xFFCCEBD9, 0xFFFFDFB9, 0xFFDAD9FF)[index]
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val u = size.minDimension
-        drawRect(Color(sky))
-        drawCircle(if (index == 3) AlbumPaper else Color(0xFFFFF1B5), u * .157f,
-            Offset(w * (if (index % 2 == 0) .71f else .28f), h * .30f))
-        fun ridge(y: Float, slope: Float, fill: Color) {
-            drawPath(Path().apply {
-                moveTo(0f, h*y)
-                cubicTo(w*.34f, h*(y-slope), w*.7f, h*(y+slope), w, h*(y-.09f))
-                lineTo(w, h); lineTo(0f, h); close()
-            }, fill)
+internal fun CoverImage(url: String?, modifier: Modifier, thumbnail: Boolean = false) {
+    var loaded by remember(url) { mutableStateOf(false) }
+    Box(modifier.background(LokapTheme.colors.surfaceHigh), contentAlignment = Alignment.Center) {
+        if (!loaded) {
+            LokapLogo(
+                modifier = if (thumbnail) Modifier.padding(top = 24.dp) else Modifier,
+                size = if (thumbnail) 64.dp else 88.dp
+            )
         }
-        ridge(.57f, .44f, lerp(ink, Color(sky), .66f))
-        ridge(.68f, -.34f, lerp(ink, Color(sky), .32f))
-        when (index) {
-            0 -> { // Cầu vòm
-                drawLine(ink, Offset(0f,h*.62f), Offset(w,h*.62f), u*.035f)
-                repeat(4) { i ->
-                    drawArc(ink, 180f, 180f, false, Offset(w*i/4, h*.52f), Size(w/4,h*.2f),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(u*.02f))
-                    drawRect(ink,Offset(w*i/4,h*.62f),Size(u*.02f,h*.22f))
-                }
-            }
-            1 -> for (i in 0..5) {
-                val x = w*(.38f+i*.11f)
-                val y = h*(.30f+(i%3)*.09f)
-                drawPath(Path().apply { moveTo(x,y); lineTo(x-u*.12f,h*.84f); lineTo(x+u*.12f,h*.84f); close() }, ink)
-            }
-            2 -> for (i in 0..4) {
-                val x=w*i/5
-                val y=h*(.54f+(i%2)*.09f)
-                drawRect(ink, Offset(x,y), Size(.2f*w,h*.34f))
-                drawPath(Path().apply { moveTo(x,y); lineTo(x+w*.1f,y-h*.16f); lineTo(x+w*.2f,y); close() }, ink)
-                drawRect(AlbumPaper, Offset(x+.08f*w,y+h*.05f), Size(w*.04f,h*.07f))
-            }
-            else -> {
-                drawPath(Path().apply { moveTo(w*.63f,h*.35f); lineTo(w*.63f,h*.72f); lineTo(w*.83f,h*.72f); close() }, AlbumPaper)
-                drawPath(Path().apply { moveTo(w*.60f,h*.44f); lineTo(w*.60f,h*.72f); lineTo(w*.46f,h*.72f); close() }, ink)
-                drawLine(ink,Offset(w*.44f,h*.76f),Offset(w*.86f,h*.76f),u*.05f,StrokeCap.Round)
-            }
+        if (!url.isNullOrBlank()) {
+            PrivateImage(url, Modifier.fillMaxSize(), onLoaded = { loaded = true })
         }
-        ridge(.87f,.16f,ink)
     }
 }
-

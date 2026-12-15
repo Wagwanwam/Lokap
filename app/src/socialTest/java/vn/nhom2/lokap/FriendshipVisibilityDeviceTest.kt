@@ -20,6 +20,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.tasks.await
@@ -33,6 +35,8 @@ import vn.nhom2.lokap.core.image.ImageProcessor
 import vn.nhom2.lokap.core.notifications.PushTrigger
 import vn.nhom2.lokap.data.local.LocalCache
 import vn.nhom2.lokap.data.local.LokapDatabase
+import vn.nhom2.lokap.data.local.PostDao
+import vn.nhom2.lokap.data.local.PostEntity
 import vn.nhom2.lokap.data.local.RefreshThrottles
 import vn.nhom2.lokap.data.remote.CloudinaryUploader
 import vn.nhom2.lokap.data.local.ReportedPostStore
@@ -41,11 +45,96 @@ import vn.nhom2.lokap.data.remote.Fs
 import vn.nhom2.lokap.data.remote.toAuthorMap
 import vn.nhom2.lokap.data.repository.FirestorePostRepository
 import vn.nhom2.lokap.data.repository.FirestoreSocialRepository
+import vn.nhom2.lokap.data.repository.UploadOutcome
+import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.FriendStatus
 
 /** Run separately after tools/seed_social_emulator.py, with -e socialEmulator true. */
 @RunWith(AndroidJUnit4::class)
 class FriendshipVisibilityDeviceTest {
+    /** Chạy riêng với -e directPhotoEmulator true sau khi seed lại hai tài khoản chưa có hội thoại. */
+    @Test
+    fun directUploadDeliversOnceToChatAndInbox() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("directPhotoEmulator") == "true")
+        check(BuildConfig.BUILD_TYPE == "qa" && BuildConfig.FIREBASE_EMULATOR_HOST == "127.0.0.1")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val a = Client(context, SocialEmulatorFixture.open(context, true))
+        val b = Client(context, SocialEmulatorFixture.open(context, false))
+        try {
+            withTimeout(60_000) {
+                a.social.sendFriendRequest(b.uid).getOrThrow()
+                b.social.acceptFriendRequest(a.uid).getOrThrow()
+                val pair = Fs.pairId(a.uid, b.uid)
+                val chat = a.fixture.db.document("conversations/$pair")
+                val notices = b.fixture.db.collection("users/${b.uid}/notifications")
+                a.publish(b.uid, "chat")
+                a.posts.refreshUserPosts(a.uid).getOrThrow()
+                val postId = "${a.uid}-chat-direct"
+                val photo = checkNotNull(a.dao.getById(postId))
+                val waiting = photo.copy(sendState = "PENDING", pendingRecipientId = b.uid)
+                check(!chat.get(Source.SERVER).await().exists())
+                // Worker bị ngắt sau khi đã ghi bài, rồi bị ngắt sau khi đã ghi tin nhưng chưa cập nhật Room.
+                repeat(2) {
+                    a.dao.upsert(waiting)
+                    check(a.posts.upload(postId) == UploadOutcome.DONE)
+                    check(a.dao.getById(postId)?.sendState == "SENT")
+                }
+                check(chat.get(Source.SERVER).await().exists()) { "Missing conversation after direct upload" }
+                val message = chat.collection("messages").get(Source.SERVER).await().documents.single()
+                check(message.get("replyTo") == mapOf("postId" to postId, "authorId" to a.uid))
+                check(message.getString("body") != photo.caption)
+                val alerts = notices.get(Source.SERVER).await().documents.filter {
+                    it.getString("type") in setOf("NEW_POST", "NEW_MESSAGE")
+                }
+                check(alerts.single().getString("conversationId") == pair)
+                for (client in listOf(a, b)) {
+                    val received = client.fixture.content.observeChat(pair).first {
+                        it.getOrThrow().messages.singleOrNull()?.attachedPost?.id == postId
+                    }.getOrThrow().messages.single()
+                    check(received.replyToPost == null && received.body == null)
+                    check(received.attachedPost?.imageUrl == photo.remoteImageUrl)
+                    check(received.attachedPost?.caption == photo.caption)
+                    check(received.attachedPost?.audience == Audience.DIRECT)
+                }
+                b.fixture.content.observeInbox().first {
+                    it.getOrThrow().singleOrNull()?.let { c ->
+                        c.id == pair && c.unreadCount == 1 && c.lastMessagePreview == message.getString("body")
+                    } == true
+                }
+                b.fixture.content.send(pair, "Trả lời ảnh", checkNotNull(a.posts.observePost(postId).first())).getOrThrow()
+                a.fixture.content.observeChat(pair).first {
+                    it.getOrThrow().messages.lastOrNull()?.replyToPost?.id == postId
+                }
+                a.fixture.content.delete(pair, message.id).getOrThrow()
+                check(a.posts.upload(postId) == UploadOutcome.DONE)
+                check(!message.reference.get(Source.SERVER).await().exists())
+                check(!notices.document(alerts.single().id).get(Source.SERVER).await().exists())
+                passed("direct photo, retry, both chat views, unread inbox, reply and deletion")
+
+                // Gửi chiều ngược lại khi người nhận đang ở trong chat, lần này không có chú thích.
+                val openChat = a.fixture.content.observeChat(pair).produceIn(this)
+                try {
+                    openChat.receive().getOrThrow()
+                    b.publish(a.uid, "chat")
+                    b.posts.refreshUserPosts(b.uid).getOrThrow()
+                    val other = checkNotNull(b.dao.getById("${b.uid}-chat-direct"))
+                    b.dao.upsert(other.copy(caption = null, sendState = "PENDING", pendingRecipientId = a.uid))
+                    check(b.posts.upload(other.id) == UploadOutcome.DONE)
+                    val incoming = openChat.receiveAsFlow().first {
+                        it.getOrThrow().messages.lastOrNull()?.attachedPost?.id == other.id
+                    }.getOrThrow().messages.last()
+                    check(incoming.attachedPost?.caption == null && incoming.body == null)
+                    check(incoming.senderId == b.uid)
+                    passed("second sender, no caption, live update in an existing conversation")
+                } finally {
+                    openChat.cancel()
+                }
+            }
+        } finally {
+            withContext(NonCancellable) { b.close(); a.close() }
+        }
+    }
+
     @Test
     fun unfriendBlockAndUnblockWithBothFeedsOpen() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("socialEmulator") == "true")
@@ -91,6 +180,7 @@ class FriendshipVisibilityDeviceTest {
                                 "${other.uid}-$round-public" in view.public &&
                                 (round != "new" || view.reposts.size == 2)
                         }
+                        client.checkProfile(other.uid, round)
                     }
                 }
 
@@ -175,12 +265,12 @@ class FriendshipVisibilityDeviceTest {
         private val job = Job()
         private val scope = CoroutineScope(job + Dispatchers.Default)
         private val room = Room.inMemoryDatabaseBuilder(context, LokapDatabase::class.java).build()
-        private val dao = room.postDao()
+        val dao = room.postDao()
         private val throttles = RefreshThrottles()
         private val worker = Provider<WorkManager> { error("No uploads in this test") }
         private val push = PushTrigger(Lazy { worker.get() })
-        private fun repository(session: SocialEmulatorFixture) = FirestorePostRepository(
-            Lazy { session.db }, dao, session.session, session.graph,
+        private fun repository(session: SocialEmulatorFixture, storage: PostDao = dao) = FirestorePostRepository(
+            Lazy { session.db }, storage, session.session, session.graph,
             CloudinaryUploader(RelayClient(Lazy { session.firebaseAuth })), LocalCache(dao, worker, context, throttles), worker,
             ImageProcessor(), throttles, push, ReportedPostStore(context)
         )
@@ -224,6 +314,33 @@ class FriendshipVisibilityDeviceTest {
         }.stateIn(scope, SharingStarted.Eagerly, null)
 
         suspend fun refresh() = posts.refreshFeeds(force = true).getOrThrow()
+
+        suspend fun checkProfile(author: String, round: String) {
+            val expected = setOf("$author-$round-friends", "$author-$round-public")
+            suspend fun verify() {
+                val grid = posts.observeUserPosts(author).first().map { it.id }.toSet()
+                check(grid.containsAll(expected) && grid.none { it.endsWith("-direct") })
+                if (round == "new") check("$author-old-friends" !in grid)
+            }
+            verify() // Vừa mở hồ sơ từ bảng tin.
+            // Bảng tin ghi một ảnh mới sau khi hồ sơ đã nhận kết quả truy vấn của tác giả.
+            val photo = checkNotNull(dao.getById("$author-$round-friends"))
+            val old = photo.copy(id = "stale")
+            val incoming = photo.copy(id = "incoming")
+            dao.upsert(old)
+            val concurrent = repository(fixture, object : PostDao by dao {
+                override suspend fun cacheServerPosts(items: List<PostEntity>) {
+                    dao.cacheServerPosts(items)
+                    if (items.any { it.id == photo.id }) dao.upsert(incoming)
+                }
+            })
+            concurrent.refreshUserPosts(author).getOrThrow()
+            check(dao.getById(old.id) == null)
+            check(posts.observeUserPosts(author).first().any { it.id == incoming.id })
+            dao.deleteById(incoming.id)
+            verify()
+            check(posts.friendFeed.first().any { it.id == "$author-$round-direct" })
+        }
 
         suspend fun expect(phase: String, matches: (Feed) -> Boolean) {
             val result = withTimeoutOrNull(10_000) {

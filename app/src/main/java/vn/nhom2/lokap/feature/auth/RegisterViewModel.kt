@@ -74,6 +74,11 @@ class RegisterViewModel @Inject constructor(
                 }
             }
 
+            // Chỉ mở/đóng bản đọc, không tự đổi trạng thái đồng ý
+            RegisterAction.OpenTermsClicked -> _uiState.update { it.copy(isTermsDialogOpen = true) }
+
+            RegisterAction.DismissTerms -> _uiState.update { it.copy(isTermsDialogOpen = false) }
+
             RegisterAction.EmailFocusLost -> {
                 _uiState.update { state ->
                     state.copy(

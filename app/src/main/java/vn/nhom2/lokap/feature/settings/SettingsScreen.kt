@@ -2,7 +2,7 @@ package vn.nhom2.lokap.feature.settings
 
 import kotlinx.coroutines.launch
 import androidx.compose.material3.CircularProgressIndicator
-import vn.nhom2.lokap.feature.city.CityPlaceSuggestionSwitch
+import vn.nhom2.lokap.feature.city.CitySettingsViewModel
 import vn.nhom2.lokap.feature.auth.rememberGoogleSignInLauncher
 import vn.nhom2.lokap.feature.auth.GoogleSignInResult
 import vn.nhom2.lokap.domain.repository.ReauthMethod
@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -80,6 +81,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -252,6 +254,7 @@ fun SettingsScreen(
                         tint = colors.textPrimary
                     )
                 }
+                // LK-53: chữ lớn thì xuống dòng thay vì cắt còn "quyền riêng…"
                 Text(
                     text = "Cài đặt và quyền riêng tư",
                     style = MaterialTheme.typography.titleMedium.copy(
@@ -259,8 +262,9 @@ fun SettingsScreen(
                         fontSize = 17.5.sp
                     ),
                     color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
             }
         }
@@ -297,6 +301,7 @@ fun SettingsScreen(
                             displayName = user.displayName,
                             size = 46.dp
                         )
+                        // LK-32: chữ lớn thì tên được 2 dòng, username xuống dòng chứ không cắt (≤ 21 ký tự)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = user.displayName,
@@ -305,15 +310,13 @@ fun SettingsScreen(
                                     fontSize = 14.5.sp
                                 ),
                                 color = colors.textPrimary,
-                                maxLines = 1,
+                                maxLines = if (isLargeFont()) 2 else 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "@${user.username}",
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                color = colors.textTertiary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = colors.textTertiary
                             )
                         }
                         Surface(
@@ -390,38 +393,18 @@ fun SettingsScreen(
                         onClick = { onAction(SettingsAction.OpenThemeDialog) }
                     )
 
-                    SettingsItemRow(
+                    SettingsSwitchRow(
                         icon = Icons.Rounded.DataSaverOn,
                         title = "Tiết kiệm dữ liệu",
-                        trailingContent = {
-                            Switch(
-                                checked = uiState.dataSaverEnabled,
-                                onCheckedChange = { onAction(SettingsAction.ToggleDataSaver(it)) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = colors.primary,
-                                    uncheckedThumbColor = colors.textSecondary,
-                                    uncheckedTrackColor = colors.surfaceHigh
-                                )
-                            )
-                        }
+                        checked = uiState.dataSaverEnabled,
+                        onCheckedChange = { onAction(SettingsAction.ToggleDataSaver(it)) }
                     )
 
-                    SettingsItemRow(
+                    SettingsSwitchRow(
                         icon = Icons.Rounded.SaveAlt,
                         title = "Lưu ảnh vào máy",
-                        trailingContent = {
-                            Switch(
-                                checked = uiState.autoSaveToGallery,
-                                onCheckedChange = { onAction(SettingsAction.ToggleAutoSave(it)) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = colors.primary,
-                                    uncheckedThumbColor = colors.textSecondary,
-                                    uncheckedTrackColor = colors.surfaceHigh
-                                )
-                            )
-                        },
+                        checked = uiState.autoSaveToGallery,
+                        onCheckedChange = { onAction(SettingsAction.ToggleAutoSave(it)) },
                         showDivider = false
                     )
                 }
@@ -437,11 +420,7 @@ fun SettingsScreen(
                     )
 
                     // Đợt 4b: thẻ gợi ý địa danh sau khi chụp (lưu trên máy)
-                    SettingsItemRow(
-                        icon = Icons.Rounded.Place,
-                        title = "Gợi ý địa danh",
-                        trailingContent = { CityPlaceSuggestionSwitch() }
-                    )
+                    PlaceSuggestionSwitchRow()
 
                     // "Hiện Online" đã ẩn: app chưa có trạng thái online ở đâu nên công tắc không có tác dụng
                     // (giữ trường showOnline trong dữ liệu để không vỡ rules/test)
@@ -1135,7 +1114,10 @@ private fun SettingsItemRow(
     iconTint: Color = LokapTheme.colors.textPrimary,
     titleColor: Color = LokapTheme.colors.textPrimary,
     onClick: (() -> Unit)? = null,
-    showDivider: Boolean = true
+    showDivider: Boolean = true,
+    /** Có giá trị thì cả dòng là một công tắc (xem [SettingsSwitchRow]). */
+    checked: Boolean? = null,
+    onCheckedChange: ((Boolean) -> Unit)? = null
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
@@ -1149,7 +1131,16 @@ private fun SettingsItemRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+                    when {
+                        // Gộp tên mục với trạng thái bật/tắt thành một nút Switch cho trợ năng (LK-17)
+                        checked != null && onCheckedChange != null -> Modifier.toggleable(
+                            value = checked,
+                            role = Role.Switch,
+                            onValueChange = onCheckedChange
+                        )
+                        onClick != null -> Modifier.clickable(onClick = onClick)
+                        else -> Modifier
+                    }
                 )
                 .padding(horizontal = spacing.md, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1221,6 +1212,57 @@ private fun SettingsItemRow(
             )
         }
     }
+}
+
+/**
+ * LK-17: cả dòng là một công tắc mang tên mục (Role.Switch), bấm chỗ nào trên dòng cũng đổi.
+ * Switch bên phải chỉ để nhìn (onCheckedChange = null) nên không thành nút riêng không có tên.
+ */
+@Composable
+private fun SettingsSwitchRow(
+    icon: ImageVector,
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    showDivider: Boolean = true
+) {
+    val colors = LokapTheme.colors
+    SettingsItemRow(
+        icon = icon,
+        title = title,
+        trailingContent = {
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = colors.primary,
+                    uncheckedThumbColor = colors.textSecondary,
+                    uncheckedTrackColor = colors.surfaceHigh
+                )
+            )
+        },
+        showDivider = showDivider,
+        checked = checked,
+        onCheckedChange = onCheckedChange
+    )
+}
+
+/** "Gợi ý địa danh" lưu trên máy (CitySettingsViewModel của feature/city), cùng kiểu dòng công tắc. */
+@Composable
+private fun PlaceSuggestionSwitchRow() {
+    if (LocalInspectionMode.current) {
+        SettingsSwitchRow(icon = Icons.Rounded.Place, title = "Gợi ý địa danh", checked = true, onCheckedChange = {})
+        return
+    }
+    val vm: CitySettingsViewModel = hiltViewModel()
+    val enabled by vm.suggestPlaces.collectAsStateWithLifecycle()
+    SettingsSwitchRow(
+        icon = Icons.Rounded.Place,
+        title = "Gợi ý địa danh",
+        checked = enabled,
+        onCheckedChange = { vm.set(it) }
+    )
 }
 
 @Composable
