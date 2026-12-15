@@ -84,6 +84,23 @@ jobs:
             echo "type=debug" >> "$GITHUB_OUTPUT"
           fi
 
+      # Runner mới thì Gradle tự sinh khoá debug mới, APK bản sau không cài đè được bản trước.
+      - name: Restore shared debug keystore
+        if: steps.variant.outputs.type == 'debug'
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::error::Thiếu GitHub Secret DEBUG_KEYSTORE_BASE64 (khoá debug chung). Hãy thêm trong Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null || {
+            echo "::error::DEBUG_KEYSTORE_BASE64 không phải khoá debug hợp lệ."
+            exit 1
+          }
+
       - name: Build APK
         env:
           APP_VERSION_CODE: ${{ github.run_number }}
@@ -100,6 +117,17 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew ":app:${{ steps.variant.outputs.task }}" --no-daemon
+
+      - name: Check debug APK uses the shared key
+        if: steps.variant.outputs.type == 'debug'
+        run: |
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          WANT=$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
+          GOT=$("$APKSIGNER" verify --print-certs "${{ steps.variant.outputs.apk_path }}" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          if [ -z "$GOT" ] || [ "$WANT" != "$GOT" ]; then
+            echo "::error::APK không ký bằng khoá debug chung, dừng lại để không phát hành bản không cập nhật được."
+            exit 1
+          fi
 
       - name: Rename APK for direct download
         run: |
