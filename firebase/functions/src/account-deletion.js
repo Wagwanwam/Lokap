@@ -6,6 +6,22 @@ export const REACTION_EMOJIS = Object.freeze(['😍', '😂', '🔥', '😮', '�
 export const PAGE_SIZE = 200;
 /** Posts deleted in parallel per page; each one lists and deletes its own subcollections. */
 export const POST_PAGE_SIZE = 20;
+/** Bounded parallelism for independent per-conversation, per-trip, and per-friendship cleanups. */
+const CLEANUP_CONCURRENCY = 8;
+
+async function runPool(items, concurrency, worker) {
+  if (!items.length) return [];
+  const results = new Array(items.length);
+  let next = 0;
+  async function loop() {
+    while (next < items.length) {
+      const idx = next++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, loop));
+  return results;
+}
 /** Report ballots stay under a deleted post by policy (same as the app's deletePostTree). */
 export const KEPT_POST_COLLECTIONS = Object.freeze(['reports']);
 
@@ -110,25 +126,28 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
   // Reservations are written by the relay only, so their uid proves who uploaded. The folder is shared:
   // never delete trip images by prefix.
   async function collectTripImageIds(uid) {
-    const ids = [];
-    for (const trip of (await tripIndex(uid).select().get()).docs) {
+    const trips = (await tripIndex(uid).select().get()).docs;
+    const perTrip = await runPool(trips, CLEANUP_CONCURRENCY, async (trip) => {
       const uploads = await db.collection('trips').doc(trip.id).collection('uploads')
         .where('uid', '==', uid).select().get();
-      for (const upload of uploads.docs) ids.push(`lokap/trips/${trip.id}/${upload.id}`);
-    }
-    return ids;
+      return uploads.docs.map((upload) => `lokap/trips/${trip.id}/${upload.id}`);
+    });
+    return perTrip.flat();
   }
 
   async function deleteCloudinaryImages(uid, counts) {
     if (!cloudinary) return 'skipped_not_configured';
     try {
-      const ids = await collectImageIds(uid);
+      const [ids, tripIds] = await Promise.all([collectImageIds(uid), collectTripImageIds(uid)]);
       const owned = ids.filter((id) => ownedPublicId(uid, id));
       counts.imagesSkipped = ids.length - owned.length;
-      counts.images += await cloudinary.deleteByPublicIds([...owned, ...await collectTripImageIds(uid)]);
-      for (const prefix of userImagePrefixes(uid)) counts.images += await cloudinary.deleteByPrefix(prefix);
-      // Voice kèm ảnh: cùng folder bài, loại "video" của Cloudinary.
-      counts.audio = await cloudinary.deleteByPrefix(`lokap/posts/${uid}/`, 'video');
+      const [byIds, prefixCounts, audioCount] = await Promise.all([
+        cloudinary.deleteByPublicIds([...owned, ...tripIds]),
+        Promise.all(userImagePrefixes(uid).map((prefix) => cloudinary.deleteByPrefix(prefix))),
+        cloudinary.deleteByPrefix(`lokap/posts/${uid}/`, 'video')
+      ]);
+      counts.images += byIds + prefixCounts.reduce((sum, n) => sum + n, 0);
+      counts.audio = audioCount;
       return 'deleted';
     } catch (error) {
       warn('Cloudinary cleanup failed, Firestore deletion continues:', reason(error));
@@ -155,30 +174,8 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     }
   }
 
-  async function deleteSentMessages(uid) {
-    const conversations = await db.collection('conversations').where('members', 'array-contains', uid).select().get();
-    let count = 0;
-    for (const conversation of conversations.docs) {
-      const messages = conversation.ref.collection('messages');
-      count += await deleteMatching(messages.where('senderId', '==', uid));
-      // A reply belongs to the other person. Preserve its text and remove the reference
-      // including imageUrl/caption snapshots stored by old clients, even for a post already gone.
-      const replies = messages.where('replyTo.authorId', '==', uid).select().limit(PAGE_SIZE);
-      for (;;) {
-        const { docs } = await replies.get();
-        if (!docs.length) break;
-        const batch = db.batch();
-        for (const doc of docs) batch.update(doc.ref, 'replyTo', FieldValue.delete());
-        await batch.commit();
-        if (docs.length < PAGE_SIZE) break;
-      }
-    }
-    return count;
-  }
-
-  async function removeReactions(uid) {
-    const field = new FieldPath('reactions', uid);
-    const page = db.collection('posts').where(field, 'in', [...REACTION_EMOJIS]).select().limit(PAGE_SIZE);
+  async function deleteFieldMatching(query, field) {
+    const page = query.select().limit(PAGE_SIZE);
     let count = 0;
     for (;;) {
       const { docs } = await page.get();
@@ -192,12 +189,28 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     }
   }
 
+  async function deleteSentMessages(uid) {
+    const conversations = await db.collection('conversations').where('members', 'array-contains', uid).select().get();
+    const counts = await runPool(conversations.docs, CLEANUP_CONCURRENCY, async (conversation) => {
+      const messages = conversation.ref.collection('messages');
+      const deletedCount = await deleteMatching(messages.where('senderId', '==', uid));
+      // Run after deleteMatching so self-replies are already deleted and never hit NOT_FOUND on update.
+      await deleteFieldMatching(messages.where('replyTo.authorId', '==', uid), 'replyTo');
+      return deletedCount;
+    });
+    return counts.reduce((sum, n) => sum + n, 0);
+  }
+
+  async function removeReactions(uid) {
+    const field = new FieldPath('reactions', uid);
+    return deleteFieldMatching(db.collection('posts').where(field, 'in', [...REACTION_EMOJIS]), field);
+  }
+
   // Re-read inside the transaction: the friend may unfriend or accept concurrently.
   async function deleteFriendships(uid) {
     const links = await db.collection('friendships').where('users', 'array-contains', uid).select().get();
-    let count = 0;
-    for (const link of links.docs) {
-      const deleted = await db.runTransaction(async (tx) => {
+    const results = await runPool(links.docs, CLEANUP_CONCURRENCY, (link) =>
+      db.runTransaction(async (tx) => {
         const pair = await tx.get(link.ref);
         if (!pair.exists) return false;
         const users = pair.get('users');
@@ -210,10 +223,9 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
         }
         tx.delete(pair.ref);
         return true;
-      });
-      if (deleted) count++;
-    }
-    return count;
+      })
+    );
+    return results.filter(Boolean).length;
   }
 
   // The trip itself, its stages and everything other members added stay.

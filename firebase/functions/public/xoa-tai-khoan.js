@@ -5,13 +5,20 @@ import {
   GoogleAuthProvider, browserPopupRedirectResolver, browserSessionPersistence, initializeAuth,
   onAuthStateChanged, signInWithEmailAndPassword, signInWithPopup, signOut
 } from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js';
-import { doc, getDoc, getFirestore } from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore-lite.js';
+
+const FIRESTORE_LITE_URL = 'https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore-lite.js';
+const configPromise = fetch('/api/web-config');
 
 const $ = (id) => document.getElementById(id);
 const STEPS = ['step-signin', 'step-confirm', 'step-done'];
 
+let app = null;
 let auth = null;
-let db = null;
+let firestorePromise = null;
+const loadFirestore = () => (firestorePromise ??= import(FIRESTORE_LITE_URL).catch((err) => {
+  firestorePromise = null;
+  throw err;
+}));
 let username = null;
 let deleting = false;
 let finished = false;
@@ -84,7 +91,8 @@ async function showConfirm(user, focus) {
   setStatus('Đã đăng nhập. Đọc kỹ danh sách ở trên rồi xác nhận.');
   show('step-confirm', focus);
   try {
-    const profile = await getDoc(doc(db, 'users', user.uid));
+    const { doc, getDoc, getFirestore } = await loadFirestore();
+    const profile = await getDoc(doc(getFirestore(app), 'users', user.uid));
     const name = profile.exists() ? profile.get('username') : null;
     if (typeof name === 'string' && name && auth.currentUser?.uid === user.uid) {
       username = name;
@@ -214,7 +222,7 @@ function wireEvents() {
 async function start() {
   let config;
   try {
-    const response = await fetch('/api/web-config', { headers: { Accept: 'application/json' } });
+    const response = await configPromise;
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     config = await response.json();
   } catch {
@@ -222,10 +230,9 @@ async function start() {
     setError('Trang xoá tài khoản chưa sẵn sàng (chưa cấu hình hoặc mất mạng). Tải lại trang hoặc báo nhóm Lokap.');
     return;
   }
-  const app = initializeApp(config);
+  app = initializeApp(config);
   auth = initializeAuth(app, { persistence: browserSessionPersistence, popupRedirectResolver: browserPopupRedirectResolver });
   auth.languageCode = 'vi';
-  db = getFirestore(app);
   wireEvents();
   let first = true;
   onAuthStateChanged(auth, (user) => {
