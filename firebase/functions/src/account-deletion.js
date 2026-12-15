@@ -252,7 +252,9 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
         const { docs } = await (last ? sessions.startAfter(last) : sessions).get();
         if (docs.length) {
           const shots = docs.map((session) => session.ref.collection('shots').doc(uid));
-          const found = await Promise.all(shots.map((shot) => shot.get()));
+          const found = typeof db.getAll === 'function'
+            ? await db.getAll(...shots)
+            : await Promise.all(shots.map((shot) => shot.get()));
           const batch = db.batch();
           for (const shot of shots) batch.delete(shot);
           await batch.commit();

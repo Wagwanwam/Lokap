@@ -172,6 +172,10 @@ export function createFakeFirestore(seed = {}) {
       apply(tx.ops);
       return result;
     },
+    async getAll(...refs) {
+      if (!refs.length) throw new Error('getAll requires at least one document reference');
+      return Promise.all(refs.map((ref) => ref.get()));
+    },
     async recursiveDelete(ref) {
       const ops = [...documents.keys()]
         .filter((path) => path === ref.path || path.startsWith(`${ref.path}/`))
