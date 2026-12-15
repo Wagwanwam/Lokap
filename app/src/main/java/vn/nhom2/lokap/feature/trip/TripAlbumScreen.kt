@@ -364,7 +364,9 @@ private fun Members(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) 
             }
         }
     }
-    if (manage && inviting) ModalBottomSheet(onDismissRequest = { inviting = false }) {
+    // Mở hết ngay: mở nửa màn thì nút Tạo mã QR nằm dưới thanh điều hướng.
+    if (manage && inviting) ModalBottomSheet(onDismissRequest = { inviting = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Mời bạn", style = MaterialTheme.typography.titleLarge)
