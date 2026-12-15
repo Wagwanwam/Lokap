@@ -12,7 +12,7 @@ const successful = (tokens) => ({ responses: tokens.map(() => ({ success: true }
 test('all existing preference toggles suppress the matching notifications', () => {
   for (const [key, types] of Object.entries({
     notifyNewPhotos: ['NEW_POST'], notifyReactions: ['REACTION', 'COMMENT'],
-    notifyMessages: ['NEW_MESSAGE'], notifyFriendRequests: ['FRIEND_REQUEST', 'FRIEND_ACCEPTED']
+    notifyMessages: ['NEW_MESSAGE', 'TWINSHOT_INVITE', 'TWINSHOT_SCHEDULE', 'TWINSHOT_READY'], notifyFriendRequests: ['FRIEND_REQUEST', 'FRIEND_ACCEPTED']
   })) {
     for (const type of types) {
       assert.equal(notificationEnabled(type), true);
@@ -34,6 +34,22 @@ test('payload contains only strings and safe preview copy, never private message
     notification: { ...notice, body: 'secret password', text: 'untrusted text' }, actorName: '\nAlice\u202e' });
   assert.equal(payload.body, data.body);
   assert.ok(Object.values(payload).every((value) => typeof value === 'string'));
+});
+
+test('TwinShot pushes carry fixed copy only: no actor name, activity, mode, message or routing ids', () => {
+  const sessionId = '0123456789abcdef0123456789abcdef_2026-12-19';
+  for (const [type, notificationId, sourceId, body] of [
+    ['TWINSHOT_INVITE', 'twin_invite_alice_bob_1', 'alice_bob', 'Bạn có lời mời TwinShot'],
+    ['TWINSHOT_SCHEDULE', 'twin_sched_0123456789abcdef0123456789abcdef_2', '0123456789abcdef0123456789abcdef',
+      'Lịch TwinShot vừa đổi'],
+    ['TWINSHOT_READY', `twin_ready_${sessionId}`, sessionId, 'Bạn cùng hẹn đã sẵn sàng']
+  ]) {
+    const payload = buildPushData({ recipientId: 'bob', notificationId, actorName: 'Alice',
+      notification: { type, actorId: 'alice', sourceId, postId: null, conversationId: null,
+        activity: 'Ngắm hoàng hôn', mode: 'secret', message: 'hẹn nhé' } });
+    assert.deepEqual(payload, { recipientId: 'bob', notificationId, type, title: 'TwinShot', body }, type);
+    assert.ok(!JSON.stringify(payload).includes('Alice'), type);
+  }
 });
 
 test('missing routing IDs and unsupported types are rejected before sending', () => {

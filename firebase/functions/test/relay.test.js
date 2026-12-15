@@ -130,6 +130,28 @@ test('blocked, disabled, read, deleted and malformed notifications are skipped w
   assert.equal(sent.length, 0);
 });
 
+test('a TwinShot ready notice pushes once with fixed copy and follows notifyMessages and blocks', async () => {
+  const notificationId = 'twin_ready_0123456789abcdef0123456789abcdef_2026-12-19';
+  const ready = { [`users/bob/notifications/${notificationId}`]: {
+    type: 'TWINSHOT_READY', actorId: 'alice', sourceId: '0123456789abcdef0123456789abcdef_2026-12-19',
+    postId: null, conversationId: null, createdAt: stamp(Date.now()), isRead: false
+  } };
+  const items = [{ recipientId: 'bob', notificationId }];
+  const { call, sent } = harness(seed(ready));
+  assert.equal(await call('alice-token', items), 204);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].tokens, ['bob-phone']);
+  assert.deepEqual(sent[0].data, { recipientId: 'bob', notificationId, type: 'TWINSHOT_READY',
+    title: 'TwinShot', body: 'Bạn cùng hẹn đã sẵn sàng' });
+  for (const extra of [{ 'users/bob/private/profile': { notifyMessages: false } },
+    { 'blocks/bob_alice': { blockerId: 'bob', blockedId: 'alice' } },
+    { 'blocks/alice_bob': { blockerId: 'alice', blockedId: 'bob' } }]) {
+    const skipped = harness(seed({ ...ready, ...extra }));
+    assert.equal(await skipped.call('alice-token', items), 204);
+    assert.equal(skipped.sent.length, 0, JSON.stringify(extra));
+  }
+});
+
 test('a retryable FCM failure answers 503 and the retry sends only the unfinished device', async () => {
   const documents = seed({ 'users/bob/devices/tablet': { token: 'bob-tablet', platform: 'android', enabled: true } });
   const { call, sent } = harness(documents, (token, attempt) =>

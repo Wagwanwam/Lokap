@@ -95,10 +95,13 @@ command line), then redeploy: variables only reach new deployments. Without the 
 
 ### `POST /api/sign-upload`
 
-Request: `Authorization: Bearer <Firebase ID token>`, JSON `{"kind":"post"|"avatar","publicId":"..."}`.
+Request: `Authorization: Bearer <Firebase ID token>`, JSON
+`{"kind":"post"|"avatar"|"history"|"reshoot"|"twinshot","publicId":"..."}`.
 `post` needs `publicId` matching `^[A-Za-z0-9_-]{1,64}$` (the post id), `avatar` needs
-`^avatar_[0-9]{1,20}$`. The folder comes from the verified uid: `lokap/posts/<uid>` or
-`lokap/avatars/<uid>` (what `CloudinaryUploader` uses today); anything else in the body is ignored.
+`^avatar_[0-9]{1,20}$`; `history`, `reshoot` and `twinshot` need `^[0-9a-f]{32}$` (a UUID without
+dashes, lowercase). The folder comes from the verified uid: `lokap/posts/<uid>`, `lokap/avatars/<uid>`,
+`lokap/history/<uid>`, `lokap/reshoot/<uid>` or `lokap/twinshot/<uid>` (what `CloudinaryUploader`
+uses); anything else in the body is ignored.
 
 | Status | Body | When |
 | --- | --- | --- |
@@ -144,7 +147,7 @@ the job, and a call after full success changes nothing (`auth/user-not-found` is
 
 | Status | Body |
 | --- | --- |
-| 200 | `{"ok":true,"cloudinary":"deleted"\|"skipped_not_configured"\|"failed","images","imagesSkipped","posts","comments","reposts","messages","notifications","reactions","friendships","blocks","feedExclusions","trips"}` (numbers) |
+| 200 | `{"ok":true,"cloudinary":"deleted"\|"skipped_not_configured"\|"failed","images","imagesSkipped","posts","comments","reposts","messages","notifications","reactions","friendships","blocks","feedExclusions","trips","twinPairs","twinShots"}` (numbers) |
 | 401 | `{"error":"requires_recent_login"}` (sign in again) or `{"error":"unauthenticated"}` |
 | 409 | `{"error":"owns_trips"}`: transfer or close the owned trips first; nothing was deleted |
 | 405 / 429 | `method_not_allowed` / `rate_limited` (over 5 calls a minute) |
@@ -191,6 +194,16 @@ collection-group single-field indexes on `comments.authorId`, `notifications.act
 and `historyReports.reporterId`; the existing composite `reposts (uid ASC, createdAt DESC)` collection
 group; everything else (including the `historyReports` pass by name) uses automatic
 single-field indexes. Until they are deployed those steps fail with 503 `incomplete`.
+
+**TwinShot (Đợt 5)** runs between `friendships` and `blocks` (step `twinShot`). Shots
+(`twinPairs/<p>/sessions/<s>/shots/<uid>`) have no owner field, so they are found through `twinPairs` with
+`members` array-contains uid (automatic index): every session (paged) gets `shots/<uid>` deleted
+(`twinShots` counts those that existed). A pair still `invited` or `active` is ended in a transaction
+(`status: ended`, `endedAt` server time, `endedBy` uid, `endReason: unfriended`, as after an unfriend);
+the partner's `twinActive` lock is deleted only while it still points at that pair and generation.
+Then `twinActive/<uid>` and `twinClock/<uid>`. Step 1 also deletes everything under
+`lokap/twinshot/<uid>/` (counted in `images`). Kept: the partner's shots, sessions, and `journal/*`
+entries (references only; closed with the pair).
 
 A large account may not finish within 60 s; the page then shows "Chưa xoá xong" and the next click
 resumes. Each run costs roughly one read and one write per deleted document (Spark: 50,000 reads and
@@ -290,8 +303,10 @@ project's Firebase BoM 34.x / legacy `onMessageReceived` integration.
 
 Message previews use generic Vietnamese copy; private message/comment contents
 are never copied into FCM. `COMMENT` follows `notifyReactions`, `FRIEND_ACCEPTED`
-follows `notifyFriendRequests`, and `POST_HIDDEN` stays enabled. Other types use
-their corresponding existing preference. Deleted, read, expired and blocked-user
+follows `notifyFriendRequests`, and `POST_HIDDEN` stays enabled. `TWINSHOT_INVITE`,
+`TWINSHOT_SCHEDULE` and `TWINSHOT_READY` follow `notifyMessages` and, like `POST_HIDDEN`,
+carry a fixed body with no sender name (no activity, mode, message or image), title `TwinShot`.
+Other types use their corresponding existing preference. Deleted, read, expired and blocked-user
 notifications are skipped. Only enabled Android registrations refreshed within the
 last 60 days receive pushes.
 

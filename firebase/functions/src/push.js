@@ -10,7 +10,10 @@ const preferenceKeys = {
   NEW_MESSAGE: 'notifyMessages',
   FRIEND_REQUEST: 'notifyFriendRequests',
   FRIEND_ACCEPTED: 'notifyFriendRequests',
-  POST_HIDDEN: null
+  POST_HIDDEN: null,
+  TWINSHOT_INVITE: 'notifyMessages',
+  TWINSHOT_SCHEDULE: 'notifyMessages',
+  TWINSHOT_READY: 'notifyMessages'
 };
 const copy = {
   NEW_POST: ['Ảnh mới', 'đã chia sẻ một ảnh mới.'],
@@ -19,8 +22,13 @@ const copy = {
   NEW_MESSAGE: ['Tin nhắn mới', 'đã gửi bạn một tin nhắn.'],
   FRIEND_REQUEST: ['Lời mời kết bạn', 'đã gửi bạn lời mời kết bạn.'],
   FRIEND_ACCEPTED: ['Đã kết bạn', 'đã chấp nhận lời mời kết bạn của bạn.'],
-  POST_HIDDEN: ['Thông báo Lokap', 'Một bài viết của bạn đã bị ẩn.']
+  POST_HIDDEN: ['Thông báo Lokap', 'Một bài viết của bạn đã bị ẩn.'],
+  TWINSHOT_INVITE: ['TwinShot', 'Bạn có lời mời TwinShot'],
+  TWINSHOT_SCHEDULE: ['TwinShot', 'Lịch TwinShot vừa đổi'],
+  TWINSHOT_READY: ['TwinShot', 'Bạn cùng hẹn đã sẵn sàng']
 };
+/** Fixed body, no actor name: POST_HIDDEN and TwinShot (no activity, mode, message or image, plan 3.8). */
+const FIXED_BODY = new Set(['POST_HIDDEN', 'TWINSHOT_INVITE', 'TWINSHOT_SCHEDULE', 'TWINSHOT_READY']);
 
 export const tokenKey = (token) => createHash('sha256').update(token).digest('hex');
 
@@ -47,7 +55,7 @@ export function buildPushData({ recipientId, notificationId, notification, actor
   const [title, text] = copy[type];
   return {
     recipientId, notificationId, type, title,
-    body: type === 'POST_HIDDEN' ? text : `${actor} ${text}`,
+    body: FIXED_BODY.has(type) ? text : `${actor} ${text}`,
     ...(postId ? { postId } : {}),
     ...(conversationId ? { conversationId } : {})
   };

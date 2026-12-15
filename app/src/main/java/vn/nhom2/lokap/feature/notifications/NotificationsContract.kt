@@ -71,6 +71,7 @@ sealed interface NotificationsEffect {
     data object NavigateToFriends : NotificationsEffect
     data object NavigateToInbox : NotificationsEffect
     data class NavigateToChat(val conversationId: String) : NotificationsEffect
+    data class NavigateToTwinShot(val sessionId: String?) : NotificationsEffect
     data object NavigateBack : NotificationsEffect
     /** Thao tác (chấp nhận lời mời, đánh dấu đã đọc…) lỗi: báo bằng snackbar, không thay cả danh sách bằng màn lỗi. */
     data class ShowMessage(val message: String, val retryFriendStatuses: Boolean = false) : NotificationsEffect
