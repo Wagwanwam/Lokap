@@ -184,8 +184,8 @@ test('deletes everything the account owns or caused, keeps landmarks and reports
   const result = await deleteAccount('alice');
 
   assert.deepEqual(result, {
-    cloudinary: 'deleted', images: 4, imagesSkipped: 1, audio: 1, posts: 3, comments: 1, reposts: 1, messages: 1,
-    notifications: 2, reactions: 2, friendships: 3, blocks: 2, feedExclusions: 2, trips: 0
+    cloudinary: 'deleted', images: 5, imagesSkipped: 1, audio: 1, posts: 3, comments: 1, reposts: 1, messages: 1,
+    notifications: 2, reactions: 2, friendships: 3, blocks: 2, feedExclusions: 2, trips: 0, twinPairs: 0, twinShots: 0
   });
   assert.deepEqual([...documents.keys()].sort(), [...KEPT].sort());
   assert.deepEqual(documents.get('users/bob'), { username: 'bob', friendCount: 0 }, 'accepted friend: count − 1');
@@ -201,7 +201,8 @@ test('deletes everything the account owns or caused, keeps landmarks and reports
     ['prefix', 'lokap/posts/alice/'],
     ['prefix', 'lokap/avatars/alice/'],
     // Voice kèm ảnh nằm cùng folder bài nhưng ở loại video của Cloudinary
-    ['prefix', 'lokap/posts/alice/', 'video']
+    ['prefix', 'lokap/posts/alice/', 'video'],
+    ['prefix', 'lokap/twinshot/alice/']
   ]);
 });
 
@@ -218,6 +219,7 @@ test('queries only need the indexes listed in the README', async () => {
     { scope: 'collection:conversations/messages', filters: ['senderId =='], orders: [] },
     { scope: 'collection:conversations/messages', filters: ['replyTo.authorId =='], orders: [] },
     { scope: 'collection:friendships', filters: ['users array-contains'], orders: [] },
+    { scope: 'collection:twinPairs', filters: ['members array-contains'], orders: [] },
     { scope: 'collection:blocks', filters: ['blockerId =='], orders: [] },
     { scope: 'collection:blocks', filters: ['blockedId =='], orders: [] },
     { scope: 'collection:feedExclusions', filters: ['users array-contains'], orders: [] },
@@ -271,7 +273,7 @@ test('a failed step throws, and running again finishes the job', async () => {
   const third = await deleteAccount('alice');
   assert.deepEqual({ ...third, images: 0, audio: 0 }, {
     cloudinary: 'deleted', images: 0, imagesSkipped: 0, audio: 0, posts: 0, comments: 0, reposts: 0, messages: 0,
-    notifications: 0, reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0
+    notifications: 0, reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0, twinPairs: 0, twinShots: 0
   });
   assert.equal(documents.get('users/bob').friendCount, 0, 'the friend is not decremented twice');
 });
@@ -322,6 +324,126 @@ test('only images in the user\'s own folders or the old flat layout count as the
   assert.equal(ownedPublicId('alice', 'lokap/posts/alicex/p1'), false);
   assert.equal(ownedPublicId('alice', 'samples/landscape'), false);
   assert.equal(ownedPublicId('alice', null), false);
+});
+
+// TwinShot (Đợt 5). alice is paired with bob (active, generation 2) and was paired with carol (ended).
+// bob and carol are paired with each other in a pair alice is not part of.
+const twin = () => ({
+  'twinPairs/alice_bob': { members: ['alice', 'bob'], inviterId: 'alice', status: 'active', generation: 2,
+    endedAt: null, endedBy: null, endReason: null },
+  'twinPairs/alice_bob/sessions/s1_2026-12-19': { status: 'done', submitted: { alice: true, bob: true } },
+  'twinPairs/alice_bob/sessions/s1_2026-12-19/shots/alice': { imagePublicId: `lokap/twinshot/alice/${'a'.repeat(32)}` },
+  'twinPairs/alice_bob/sessions/s1_2026-12-19/shots/bob': { imagePublicId: `lokap/twinshot/bob/${'b'.repeat(32)}` },
+  'twinPairs/alice_bob/sessions/s1_2026-12-20': { status: 'armed', submitted: { bob: true } },
+  'twinPairs/alice_bob/sessions/s1_2026-12-20/shots/bob': { imagePublicId: `lokap/twinshot/bob/${'c'.repeat(32)}` },
+  'twinPairs/alice_bob/journal/s1_2026-12-19': { members: ['alice', 'bob'], generation: 2, exportConsent: {} },
+  'twinPairs/alice_carol': { members: ['alice', 'carol'], status: 'ended', generation: 1, endReason: 'stopped',
+    endedBy: 'carol', endedAt: 1 },
+  'twinPairs/alice_carol/sessions/s2_2026-11-01': { status: 'done', submitted: { alice: true } },
+  'twinPairs/alice_carol/sessions/s2_2026-11-01/shots/alice': { imagePublicId: `lokap/twinshot/alice/${'d'.repeat(32)}` },
+  'twinPairs/bob_carol': { members: ['bob', 'carol'], status: 'active', generation: 1 },
+  'twinPairs/bob_carol/sessions/s3_2026-12-01': { status: 'waiting', submitted: { bob: true } },
+  'twinPairs/bob_carol/sessions/s3_2026-12-01/shots/bob': { imagePublicId: `lokap/twinshot/bob/${'e'.repeat(32)}` },
+  'twinActive/alice': { pairId: 'alice_bob', generation: 2 },
+  'twinActive/bob': { pairId: 'alice_bob', generation: 2 },
+  'twinActive/carol': { pairId: 'bob_carol', generation: 1 },
+  'twinClock/alice': { at: 1 },
+  'twinClock/bob': { at: 2 }
+});
+
+test('Y-D1 TwinShot: deletes the user\'s shots, ends open pairs and frees both locks', async () => {
+  const { deleteAccount, documents, queries } = harness({ documents: { ...seed(), ...twin() } });
+  const result = await deleteAccount('alice');
+  assert.equal(result.twinPairs, 1, 'only alice_bob was still open');
+  assert.equal(result.twinShots, 2);
+  assert.ok(!documents.has('twinPairs/alice_bob/sessions/s1_2026-12-19/shots/alice'));
+  assert.ok(!documents.has('twinPairs/alice_carol/sessions/s2_2026-11-01/shots/alice'), 'ended pairs too');
+  for (const kept of ['twinPairs/alice_bob/sessions/s1_2026-12-19/shots/bob', 'twinPairs/alice_bob/sessions/s1_2026-12-20/shots/bob',
+    'twinPairs/bob_carol/sessions/s3_2026-12-01/shots/bob', 'twinPairs/alice_bob/journal/s1_2026-12-19',
+    'twinPairs/alice_bob/sessions/s1_2026-12-19', 'twinActive/carol', 'twinClock/bob']) {
+    assert.ok(documents.has(kept), kept);
+  }
+  const ended = documents.get('twinPairs/alice_bob');
+  assert.equal(ended.status, 'ended');
+  assert.equal(ended.endedBy, 'alice');
+  assert.equal(ended.endReason, 'unfriended');
+  assert.equal(typeof ended.endedAt, 'symbol', 'server timestamp');
+  assert.equal(ended.generation, 2);
+  assert.equal(ended.inviterId, 'alice');
+  assert.ok(!documents.has('twinActive/alice'));
+  assert.ok(!documents.has('twinActive/bob'), 'the partner\'s lock pointed at this pair and generation');
+  assert.ok(!documents.has('twinClock/alice'));
+  assert.deepEqual(documents.get('twinPairs/alice_carol'), twin()['twinPairs/alice_carol'], 'already ended: unchanged');
+  assert.deepEqual(documents.get('twinPairs/bob_carol'), twin()['twinPairs/bob_carol']);
+  const shapes = new Set(queries.map((shape) => JSON.stringify(shape)));
+  assert.ok(shapes.has(JSON.stringify({ scope: 'collection:twinPairs/sessions', filters: [], orders: [] })));
+});
+
+test('Y-D2 TwinShot: a partner lock for another pair or generation is kept; invited pairs end too', async () => {
+  const documents = {
+    ...seed(),
+    'twinPairs/alice_bob': { members: ['alice', 'bob'], inviterId: 'bob', status: 'active', generation: 3 },
+    'twinPairs/alice_carol': { members: ['alice', 'carol'], inviterId: 'alice', status: 'invited', generation: 1 },
+    'twinActive/bob': { pairId: 'alice_bob', generation: 2 }, // stale generation
+    'twinActive/carol': { pairId: 'carol_dave', generation: 1 } // another pair
+  };
+  const { deleteAccount, documents: stored } = harness({ documents });
+  const result = await deleteAccount('alice');
+  assert.equal(result.twinPairs, 2);
+  assert.equal(result.twinShots, 0);
+  assert.deepEqual(stored.get('twinActive/bob'), { pairId: 'alice_bob', generation: 2 });
+  assert.deepEqual(stored.get('twinActive/carol'), { pairId: 'carol_dave', generation: 1 });
+  for (const id of ['alice_bob', 'alice_carol']) {
+    assert.equal(stored.get(`twinPairs/${id}`).status, 'ended', id);
+    assert.equal(stored.get(`twinPairs/${id}`).endReason, 'unfriended', id);
+  }
+});
+
+test('Y-D3 TwinShot: a failed shot delete stops at twinShot, and running again finishes', async () => {
+  const { deleteAccount, documents, auth, hooks } = harness({ documents: { ...seed(), ...twin() } });
+  let failures = 1;
+  hooks.beforeWrite = (op) => {
+    if (op.type === 'delete' && op.ref.path.endsWith('/shots/alice') && failures-- > 0) {
+      throw Object.assign(new Error('deadline exceeded'), { code: 4 });
+    }
+  };
+  await assert.rejects(deleteAccount('alice'), (error) =>
+    error instanceof AccountDeletionError && error.step === 'twinShot' && error.code === 4);
+  assert.ok(!documents.has('friendships/alice_bob'), 'friendships go first');
+  assert.equal(documents.get('twinPairs/alice_bob').status, 'active', 'nothing ended yet');
+  assert.ok(documents.has('twinActive/alice'));
+  assert.ok(documents.has('blocks/alice_eve'), 'later steps did not run');
+  assert.deepEqual(auth.deleted, []);
+
+  const second = await deleteAccount('alice');
+  assert.equal(second.twinPairs, 1);
+  assert.equal(second.twinShots, 2);
+  assert.equal(documents.get('twinPairs/alice_bob').status, 'ended');
+  for (const gone of ['twinPairs/alice_bob/sessions/s1_2026-12-19/shots/alice',
+    'twinPairs/alice_carol/sessions/s2_2026-11-01/shots/alice', 'twinActive/alice', 'twinActive/bob', 'twinClock/alice']) {
+    assert.ok(!documents.has(gone), gone);
+  }
+  assert.deepEqual(auth.deleted, ['alice']);
+
+  const third = await deleteAccount('alice');
+  assert.equal(third.twinPairs, 0, 'an ended pair is not ended again');
+  assert.equal(third.twinShots, 0);
+});
+
+test('TwinShot sessions are paged', async () => {
+  const documents = { 'users/alice': { username: 'alice', friendCount: 0 }, 'usernames/alice': { uid: 'alice' },
+    'twinPairs/alice_bob': { members: ['alice', 'bob'], status: 'ended', generation: 1 } };
+  for (let index = 0; index < PAGE_SIZE + 3; index++) {
+    const session = `twinPairs/alice_bob/sessions/${'f'.repeat(32)}_${String(index).padStart(4, '0')}`;
+    documents[session] = { status: 'done' };
+    documents[`${session}/shots/alice`] = {};
+    documents[`${session}/shots/bob`] = {};
+  }
+  const { deleteAccount, documents: stored } = harness({ documents });
+  const result = await deleteAccount('alice');
+  assert.equal(result.twinShots, PAGE_SIZE + 3);
+  assert.equal([...stored.keys()].filter((path) => path.endsWith('/shots/alice')).length, 0);
+  assert.equal([...stored.keys()].filter((path) => path.endsWith('/shots/bob')).length, PAGE_SIZE + 3);
 });
 
 test('A4 rejects trip media, unknown folders and malformed paths even on an owned post', async () => {

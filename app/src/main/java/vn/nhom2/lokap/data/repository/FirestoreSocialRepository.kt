@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.data.repository
 
+import vn.nhom2.lokap.domain.twinshot.TwinPairCloser
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldPath
@@ -46,7 +47,9 @@ class FirestoreSocialRepository @Inject constructor(
     // Lazy: chỉ cần khi huỷ kết bạn / chặn, tránh vòng phụ thuộc khi khởi tạo
     private val postsLazy: dagger.Lazy<PostRepository>,
     @ApplicationScope private val appScope: CoroutineScope,
-    private val push: PushTrigger
+    private val push: PushTrigger,
+    // Đợt 5: huỷ bạn / chặn thì đóng liên kết TwinShot (Lazy: tránh vòng phụ thuộc lúc khởi tạo)
+    private val twinCloser: dagger.Lazy<TwinPairCloser> = dagger.Lazy { TwinPairCloser.None }
 ) : SocialRepository {
 
     private val db: FirebaseFirestore get() = dbLazy.get()
@@ -265,6 +268,7 @@ class FirestoreSocialRepository @Inject constructor(
         }.await()
         setStatus(userId, FriendStatus.BLOCKED)
         revokeAccess(me, userId)
+        twinCloser.get().closeLater(userId)
     }
 
     override suspend fun unblock(userId: String): Result<Unit> = mutate(userId) { me ->
@@ -293,6 +297,7 @@ class FirestoreSocialRepository @Inject constructor(
         // Hết là bạn: hai bên không còn thấy bài bạn bè của nhau.
         if (expected == FriendStatus.FRIENDS) {
             revokeAccess(me, userId)
+            twinCloser.get().closeLater(userId)
         }
     }
 

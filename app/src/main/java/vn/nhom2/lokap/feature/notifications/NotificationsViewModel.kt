@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import vn.nhom2.lokap.domain.model.*
 import vn.nhom2.lokap.domain.repository.*
+import vn.nhom2.lokap.domain.twinshot.TwinNoticeIds
+import vn.nhom2.lokap.domain.twinshot.TwinNoticeTarget
 @HiltViewModel
 class NotificationsViewModel @Inject constructor(
     private val notifications: NotificationRepository,
@@ -120,6 +122,10 @@ class NotificationsViewModel @Inject constructor(
                 when(n.type) {
                     NotificationType.NEW_MESSAGE -> _effects.trySend(n.conversationId?.let { NotificationsEffect.NavigateToChat(it) } ?: NotificationsEffect.NavigateToInbox)
                     NotificationType.FRIEND_REQUEST, NotificationType.FRIEND_ACCEPTED -> _effects.trySend(NotificationsEffect.NavigateToFriends)
+                    NotificationType.TWINSHOT_INVITE, NotificationType.TWINSHOT_SCHEDULE, NotificationType.TWINSHOT_READY -> {
+                        val session = TwinNoticeIds.target(n.id) as? TwinNoticeTarget.Session
+                        _effects.trySend(NotificationsEffect.NavigateToTwinShot(session?.sessionId))
+                    }
                     else -> n.postId?.let { _effects.trySend(NotificationsEffect.NavigateToPostDetail(it)) }
                 }
             }

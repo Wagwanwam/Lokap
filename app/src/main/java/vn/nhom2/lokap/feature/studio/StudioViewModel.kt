@@ -17,6 +17,9 @@ import vn.nhom2.lokap.domain.collab.TripRepository
 import vn.nhom2.lokap.domain.model.ConsentState
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.studio.*
+import vn.nhom2.lokap.domain.twinshot.TwinJournalReader
+import vn.nhom2.lokap.domain.twinshot.shareable
+import vn.nhom2.lokap.domain.twinshot.toPair
 
 const val MAX_WORDS = 280
 
@@ -51,7 +54,9 @@ internal fun studioError(e: Throwable): String = when {
 @HiltViewModel
 class StudioViewModel @Inject constructor(
     private val auth: AuthRepository, private val mine: MyStudio, private val group: GroupStudio,
-    private val trips: TripRepository
+    private val trips: TripRepository,
+    /** Nhật ký TwinShot cho mẫu 05. None = không có buổi nào, Studio chạy như cũ. */
+    private val twin: TwinJournalReader = TwinJournalReader.None
 ) : ViewModel() {
     private val uid = auth.currentUser.value?.id
     private val state = MutableStateFlow(StudioUi())
@@ -161,6 +166,13 @@ class StudioViewModel @Inject constructor(
         check(ui.canCreate) { "Chỉ chủ và chủ biên làm sách được" }
         val id = newId()
         if (ui.trip == null) {
+            // Hỏi trước khi nhập ảnh máy để lỗi mạng không để lại ảnh trong một cuốn chưa được tạo.
+            val pairs = if (template != Template.DISTANCE) emptyList() else {
+                val entries = twin.entries(uid!!).getOrThrow()
+                val eligible = entries.filter { it.shareable() }
+                check(entries.isEmpty() || eligible.isNotEmpty()) { "Cả hai cần đồng ý in hoặc xuất PDF trong Nhật ký đôi" }
+                eligible.sortedBy { it.day }.map { it.toPair() }
+            }
             val shots = paths.mapNotNull { path ->
                 try {
                     mine.import(uid!!, id, path).shot
@@ -170,7 +182,7 @@ class StudioViewModel @Inject constructor(
                     null
                 }
             }.sortedBy { it.at ?: Long.MAX_VALUE }
-            mine.shelf(uid!!).create(id, draftBook(template, name, paper, Source(shots = shots)))
+            mine.shelf(uid!!).create(id, draftBook(template, name, paper, Source(shots = shots, pairs = pairs)))
             if (shots.size < paths.size) state.update { it.copy(notice = "${paths.size - shots.size} ảnh không đọc được") }
         } else {
             check(template.forGroup) { "Mẫu này chỉ dùng cho sách riêng" }

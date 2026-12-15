@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.data.repository
 
+import vn.nhom2.lokap.domain.twinshot.TwinPairCloser
 import android.content.Context
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
@@ -81,7 +82,9 @@ class FirebaseAuthRepository @Inject constructor(
     private val imageProcessor: ImageProcessor,
     private val relay: RelayClient,
     private val reportedPosts: ReportedPostStore,
-    private val trips: dagger.Lazy<TripAccount>
+    private val trips: dagger.Lazy<TripAccount>,
+    // Đợt 5: đóng liên kết TwinShot + dọn dữ liệu TwinShot khi xoá tài khoản
+    private val twin: dagger.Lazy<TwinPairCloser> = dagger.Lazy { TwinPairCloser.None }
 ) : AuthRepository {
 
     private val firebaseAuth: FirebaseAuth get() = firebaseAuthLazy.get()
@@ -400,6 +403,7 @@ class FirebaseAuthRepository @Inject constructor(
         } catch (e: Exception) {
             Log.w(TAG, "Chưa dọn hết nháp Chuyến đi trên máy", e)
         }
+        twin.get().forget(user.uid)
         clearGoogleCredentialState()
         sessionLock.withLock { setSignedOut() }
         // Tài khoản đã xoá cùng mọi bài: không giữ hàng chờ xoá của tài khoản này trên máy
@@ -478,7 +482,9 @@ class FirebaseAuthRepository @Inject constructor(
             val members = relationship.get(Fs.PAIR_USERS) as List<*>
             val other = members.filterIsInstance<String>().single { it != uid }
             removeFriendship(db, uid, other)
+            twin.get().end(other)
         }
+        twin.get().purgeOwnData(uid)
         db.collection(Fs.BLOCKS).whereEqualTo(Fs.BLOCKER, uid).get(Source.SERVER).await()
             .documents.forEach { block -> db.removeBlock(uid, requireNotNull(block.getString(Fs.BLOCKED))) }
         // Bình luận và lượt đăng lại trên bài của người khác (bài của mình đã xoá cả cây ở trên)

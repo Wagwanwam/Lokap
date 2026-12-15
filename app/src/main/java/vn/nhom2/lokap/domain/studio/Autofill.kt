@@ -6,8 +6,11 @@ import java.time.YearMonth
 /** [day] là ngày chụp theo giờ địa phương, yyyy-MM-dd. null = không rõ, không được tự gán ngày. [at] là giây. */
 data class Shot(val ref: PhotoRef, val author: String, val day: String?, val leg: String = "", val at: Long? = null)
 data class Leg(val id: String, val name: String, val day: String, val place: String = "")
-/** Một buổi TwinShot đã hoàn tất và cả hai đã duyệt. Phần TwinShot nối vào đây. */
-data class TwinPair(val activity: String, val mine: PhotoRef, val theirs: PhotoRef, val myTime: String, val theirTime: String)
+/** Một buổi TwinShot đã hoàn tất và cả hai đã duyệt. Phần TwinShot nối vào đây. [myNote]/[theirNote] là hai lời nhắn. */
+data class TwinPair(
+    val activity: String, val mine: PhotoRef, val theirs: PhotoRef, val myTime: String, val theirTime: String,
+    val myNote: String = "", val theirNote: String = ""
+)
 
 data class Source(
     val legs: List<Leg> = emptyList(), val shots: List<Shot> = emptyList(),
@@ -87,8 +90,13 @@ private fun months(source: Source): List<Page> {
 private fun highlight(shots: List<Shot>) =
     listOfNotNull(shots.firstOrNull { it.day != null }?.let { Page(newId(), Layout.SOLO, listOf(it.ref).slots(), lines(it.day.orEmpty())) })
 
-private fun twin(pair: TwinPair) = Page(newId(), Layout.TWIN, listOf(pair.mine, pair.theirs).slots(),
-    lines(pair.myTime, pair.theirTime, pair.activity))
+private fun twin(pair: TwinPair): Page {
+    // Giữ nguồn của lời nhắn để Studio vẫn hỏi quyền nếu cả hai ảnh được đưa về khay.
+    val text = lines(pair.myTime, pair.theirTime, pair.activity, pair.myNote, pair.theirNote).mapValues { (i, line) ->
+        if (i >= 3 && pair.mine.join.isNotEmpty()) line.copy(word = "${pair.mine.join}:$i") else line
+    }
+    return Page(newId(), Layout.TWIN, listOf(pair.mine, pair.theirs).slots(), text)
+}
 
 private fun parallel(shots: List<Shot>): List<Page> {
     val anchor = shots.firstOrNull() ?: return emptyList()

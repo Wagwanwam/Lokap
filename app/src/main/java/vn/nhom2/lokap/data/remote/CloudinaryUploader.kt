@@ -116,6 +116,10 @@ class CloudinaryUploader @Inject constructor(private val relay: RelayClient) {
     suspend fun uploadReshootImage(file: File, uid: String, requestId: String): UploadedImage =
         upload(file, kind = "reshoot", folder = "lokap/reshoot/$uid", publicId = requestId)
 
+    /** Đợt 5 · TwinShot: public_id = requestId (32 hex, D25) sinh một lần khi xếp hàng, thư mục riêng của người chụp. */
+    suspend fun uploadTwinShotImage(file: File, uid: String, imageId: String): UploadedImage =
+        upload(file, kind = "twinshot", folder = "lokap/twinshot/$uid", publicId = imageId)
+
     suspend fun uploadAvatar(file: File, userId: String): UploadedImage =
         upload(file, kind = "avatar", folder = "lokap/avatars/$userId", publicId = "avatar_${System.currentTimeMillis()}")
 

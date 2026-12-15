@@ -42,6 +42,23 @@ class MessagingLogicTest {
   val n=AppNotification("n",NotificationType.NEW_MESSAGE,conv.friend,null,"message",Instant.now(),false,conv.id);content.notices.value=Result.success(listOf(n))
   val vm=NotificationsViewModel(content,FakeSocialRepository(),FakeAuthRepository());vm.onAction(NotificationsAction.ClickNotification(n));assertEquals(NotificationsEffect.NavigateToChat(conv.id),vm.effects.first());assertTrue(content.notices.value.getOrThrow().single().isRead)
  }
+ @Test fun `TwinShot notices open home or the ready session after marking read`() = runTest(dispatcher) {
+  val schedule = "a".repeat(32)
+  val sid = "${schedule}_2026-12-19"
+  val vm = NotificationsViewModel(content, FakeSocialRepository(), FakeAuthRepository())
+  for ((type, id, target) in listOf(
+   Triple(NotificationType.TWINSHOT_INVITE, "twin_invite_an_binh_1", null),
+   Triple(NotificationType.TWINSHOT_SCHEDULE, "twin_sched_${schedule}_1", null),
+   Triple(NotificationType.TWINSHOT_READY, "twin_ready_$sid", sid),
+   Triple(NotificationType.TWINSHOT_READY, "twin_ready_invalid", null)
+  )) {
+   val notice = AppNotification(id, type, conv.friend, null, "TwinShot", Instant.now(), false)
+   content.notices.value = Result.success(listOf(notice))
+   vm.onAction(NotificationsAction.ClickNotification(notice))
+   assertEquals(NotificationsEffect.NavigateToTwinShot(target), vm.effects.first())
+   assertTrue(content.notices.value.getOrThrow().single().isRead)
+  }
+ }
  @Test fun `friend request from someone already a friend shows as accepted, not pending`() {
   val friend=AppNotification("f",NotificationType.FRIEND_REQUEST,conv.friend,null,"lời mời",Instant.now(),false,null)
   val stranger=User(id="u_la",username="nguoila",displayName="Người lạ",avatarUrl=null)

@@ -485,12 +485,16 @@ service cloud.firestore {
     }
     match /users/{userId}/notifications/{notificationId} {
       function validSource(d) {
-        return (d.type == 'NEW_MESSAGE' && newMessage(d))
-          || (d.type == 'COMMENT' && newComment(d))
-          || (d.type == 'FRIEND_REQUEST' && friendRequest(d))
-          || (d.type == 'FRIEND_ACCEPTED' && friendAccepted(d))
-          || (d.type == 'REACTION' && reaction(d))
-          || (d.type == 'NEW_POST' && newPost(d));
+        // FRIEND_ACCEPTED không cố định id. Các loại khác có tiền tố riêng, chỉ xét đúng nhóm.
+        let twin = notificationId.matches('^twin_.*');
+        return (d.type == 'FRIEND_ACCEPTED' && friendAccepted(d))
+          || (twin && twinNotice(d, userId, notificationId))
+          || (!twin && (
+            (d.type == 'NEW_MESSAGE' && newMessage(d))
+            || (d.type == 'COMMENT' && newComment(d))
+            || (d.type == 'FRIEND_REQUEST' && friendRequest(d))
+            || (d.type == 'REACTION' && reaction(d))
+            || (d.type == 'NEW_POST' && newPost(d))));
       }
       // Bài / địa danh vừa bị ẩn do đủ phiếu: người bỏ phiếu cuối ghi thông báo cho tác giả trong cùng
       // transaction (reportUpdate bắt buộc). actorId = null để tác giả không biết ai báo cáo.
@@ -1631,5 +1635,483 @@ service cloud.firestore {
       }
     }
     // ===== HẾT KHU THÀNH PHỐ =====
+
+    // ===== BẮT ĐẦU KHU TWINSHOT (bạn A: twinActive, twinPairs, schedules, overrides, sessions, shots, journal, twinClock) =====
+    // Test: tests/twinshot.rules.test.js. Không có trường vị trí nào (keys().hasOnly + hasAll).
+    // Đợt 1 (5a): khoá một liên kết, cặp, lịch hẹn, "Chỉ lần này", thông báo TWINSHOT_INVITE / TWINSHOT_SCHEDULE.
+    // Đợt 2 (5b): phòng hẹn (sessions), lượt chụp (shots), nhật ký (journal), twinClock, thông báo TWINSHOT_READY.
+
+    function twinPairId(a, b) { return a < b ? a + '_' + b : b + '_' + a; }
+    function twinPairPath(p) { return /databases/$(database)/documents/twinPairs/$(p); }
+    function twinLockPath(u) { return /databases/$(database)/documents/twinActive/$(u); }
+    function twinSchedulePath(p, s) { return /databases/$(database)/documents/twinPairs/$(p)/schedules/$(s); }
+    function twinOverridePath(p, s, day) { return /databases/$(database)/documents/twinPairs/$(p)/schedules/$(s)/overrides/$(day); }
+    function twinSessionPath(p, sid) { return /databases/$(database)/documents/twinPairs/$(p)/sessions/$(sid); }
+    function twinShotPath(p, sid, u) { return /databases/$(database)/documents/twinPairs/$(p)/sessions/$(sid)/shots/$(u); }
+    function twinJournalPath(p, sid) { return /databases/$(database)/documents/twinPairs/$(p)/journal/$(sid); }
+
+    function twinValidPairId(p) { return p.matches('^[A-Za-z0-9]+_[A-Za-z0-9]+$') && p.split('_')[0] < p.split('_')[1]; }
+    function twinMember(p) { return signedIn() && twinValidPairId(p) && uid() in p.split('_'); }
+    function twinOther(p) { return p.split('_')[0] == uid() ? p.split('_')[1] : p.split('_')[0]; }
+    function twinPair(p) { return get(twinPairPath(p)).data; }
+    // friendOk: quan hệ bạn còn accepted với đúng acceptedAt lúc mời (dữ liệu cũ có thể thiếu acceptedAt → null == null)
+    function twinFriendOk(p, pair) {
+      let f = docPath('friendships', p);
+      return exists(f) && get(f).data.status == 'accepted' && get(f).data.get('acceptedAt', null) == pair.friendSince;
+    }
+    // pairOpen: cặp active và còn là bạn như lúc mời. Chặn = xoá friendships nên cũng đóng.
+    function twinOpen(p) { let pair = twinPair(p); return pair.status == 'active' && twinFriendOk(p, pair); }
+    function twinLockAfter(u, p, g) {
+      let path = twinLockPath(u);
+      return existsAfter(path) && getAfter(path).data.pairId == p && getAfter(path).data.generation == g;
+    }
+    function twinOnlyMine(field) {   // trường map: lệnh này chỉ đổi khoá của chính người ghi
+      return request.resource.data[field].diff(resource.data[field]).affectedKeys().hasOnly([uid()]);
+    }
+    function twinText(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function twinInt(v, min, max) { return v is int && v >= min && v <= max; }
+    function twinDay(v) { return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
+    function twinLocal(v) { return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$'); }
+    function twinMode(v) { return v in ['simultaneous', 'secret', 'relay']; }
+    function twinStamped() { return request.resource.data.updatedAt == request.time && request.resource.data.updatedBy == uid(); }
+
+    // ---- ngày và giờ (day = yyyy-MM-dd)
+    function twinDayMs(day) { let d = day.split('-'); return timestamp.date(int(d[0]), int(d[1]), int(d[2])).toMillis(); }
+    function twinFirstDay(sc) { return sc.startLocal.split('T')[0]; }
+    function twinK(sc, day) { return (twinDayMs(day) - twinDayMs(twinFirstDay(sc))) / 86400000; }   // số ngày từ lần đầu
+    function twinOccurs(sc, day) {
+      return twinDay(day) && day >= twinFirstDay(sc) && (sc.endDay == null || day < sc.endDay)
+        && ((sc.repeat == 'none' && day == twinFirstDay(sc)) || sc.repeat == 'daily'
+          || (sc.repeat == 'weekly' && twinK(sc, day) % 7 == 0));
+    }
+    // startAt nằm trong ngày địa phương `day` ở một múi giờ UTC-12..UTC+14 (cộng 1 giờ mùa hè): [-14h, +37h) quanh 00:00 UTC.
+    function twinNear(day, t) { let ms = t.toMillis() - twinDayMs(day); return ms >= -50400000 && ms < 133200000; }
+    // Lần lặp: cách startAt của lịch đúng k ngày, cho lệch ±1 giờ vì giờ mùa hè (rules không đổi được giờ địa phương).
+    function twinBaseStart(sc, day, t) {
+      return sc.repeat == 'none' ? t == sc.startAt
+        : math.abs(t.toMillis() - sc.startAt.toMillis() - twinK(sc, day) * 86400000) <= 3600000;
+    }
+    // Hạn chót: Tiếp nối = startAt + relayHours giờ; Đồng thời, Bí mật = startAt + durationMin phút.
+    function twinDeadline(d) {
+      return d.startAt + (d.mode == 'relay' ? duration.value(d.relayHours, 'h') : duration.value(d.durationMin, 'm'));
+    }
+
+    // ---- thông báo (gọi từ validSource của notifications; userId, notificationId truyền vào).
+    // validSource chỉ gọi khi id bắt đầu bằng twin_ để thông báo loại khác không tốn thêm biểu thức.
+    function twinNotice(d, to, id) {
+      return (id.matches('^twin_invite_.*') && d.type == 'TWINSHOT_INVITE' && twinInviteNotice(d, to, id))
+        || (id.matches('^twin_ready_.*') && d.type == 'TWINSHOT_READY' && twinReadyNotice(d, to, id))
+        || (id.matches('^twin_(sched|over)_.*') && d.type == 'TWINSHOT_SCHEDULE' && twinScheduleNotice(d, to, id));
+    }
+    function twinInviteNotice(d, to, id) {
+      let p = twinPairId(uid(), to);
+      let pr = getAfter(twinPairPath(p)).data;
+      return d.postId == null && d.conversationId == null && d.sourceId == p
+        && pr.status == 'invited' && pr.inviterId == uid() && pr.invitedAt == request.time   // chỉ cùng lệnh mời
+        && id == 'twin_invite_' + p + '_' + string(pr.generation);
+    }
+    function twinScheduleNotice(d, to, id) {
+      return d.postId == null && d.conversationId == null
+        && ((id.matches('^twin_sched_.*') && twinSchedNotice(d, to, id)) || (id.matches('^twin_over_.*') && twinOverNotice(d, to, id)));
+    }
+    function twinSchedNotice(d, to, id) {
+      let sc = getAfter(twinSchedulePath(twinPairId(uid(), to), d.sourceId)).data;
+      return d.sourceId.matches('^[0-9a-f]{32}$') && id == 'twin_sched_' + d.sourceId + '_' + string(sc.version)
+        && sc.updatedAt == request.time && sc.updatedBy == uid()
+        && ((sc.status == 'proposed' && sc.proposedBy == uid() && sc.awaiting == to)                 // đề xuất → người được chờ
+          || (sc.status in ['agreed', 'declined'] && sc.awaiting == uid() && sc.proposedBy == to));   // trả lời → người đề xuất
+    }
+    function twinOverNotice(d, to, id) {
+      let k = d.sourceId.split('_');
+      let ov = getAfter(twinOverridePath(twinPairId(uid(), to), k[0], k[1])).data;
+      return d.sourceId.matches('^[0-9a-f]{32}_[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && id == 'twin_over_' + d.sourceId + '_' + string(ov.version)
+        && ov.updatedAt == request.time && ov.updatedBy == uid()
+        && ((ov.proposedBy == uid() && ov.awaiting == to && (ov.status == 'proposed' || ov.cancelled == true))
+          || (ov.status in ['agreed', 'declined'] && ov.awaiting == uid() && ov.proposedBy == to));
+    }
+    // "Bạn ấy đã sẵn sàng": ghi riêng sau nhịp sẵn sàng đầu tiên; ready của mình còn mới (≤ 60 giây), id một lần mỗi buổi.
+    function twinReadyNotice(d, to, id) {
+      let p = twinPairId(uid(), to);
+      let ss = get(twinSessionPath(p, d.sourceId)).data;
+      return d.postId == null && d.conversationId == null
+        && d.sourceId.matches('^[0-9a-f]{32}_[0-9]{4}-[0-9]{2}-[0-9]{2}$') && id == 'twin_ready_' + d.sourceId
+        && twinOpen(p) && ss.generation == twinPair(p).generation && ss.status in ['waiting', 'armed']
+        && ss.ready.get(uid(), null) != null && ss.ready.get(uid(), null) > request.time - duration.value(60, 's');
+    }
+
+    // ---- khoá "một liên kết" mỗi người
+    match /twinActive/{owner} {
+      function shapeOk(d) {
+        return d.keys().hasOnly(['pairId', 'generation']) && d.keys().hasAll(['pairId', 'generation'])
+          && d.pairId is string && twinValidPairId(d.pairId) && owner in d.pairId.split('_') && d.generation is int;
+      }
+      // Khoá mới phải khớp cặp vừa mời (người mời) hoặc vừa nhận lời (người được mời) trong cùng lệnh ghi.
+      function backed(d) {
+        let pa = getAfter(twinPairPath(d.pairId)).data;
+        return pa.generation == d.generation
+          && ((pa.status == 'invited' && pa.inviterId == owner && pa.invitedAt == request.time)
+            || (pa.status == 'active' && pa.inviterId != owner && pa.acceptedAt == request.time));
+      }
+      // Khoá cũ: cặp nó trỏ tới không còn, đã ended, hoặc đã sang generation khác.
+      function stale(d) {
+        let path = twinPairPath(d.pairId);
+        return !exists(path) || get(path).data.status == 'ended' || get(path).data.generation != d.generation;
+      }
+      function releasedAfter(d) {
+        let path = twinPairPath(d.pairId);
+        return !existsAfter(path) || getAfter(path).data.status == 'ended' || getAfter(path).data.generation != d.generation;
+      }
+      allow get: if signedIn() && (owner == uid() || (resource != null && uid() in resource.data.pairId.split('_')));
+      allow create: if verified() && owner == uid() && shapeOk(request.resource.data) && backed(request.resource.data);
+      allow update: if verified() && owner == uid() && stale(resource.data)
+        && shapeOk(request.resource.data) && backed(request.resource.data);
+      allow delete: if signedIn() && (resource == null
+        || (owner == uid() && releasedAfter(resource.data))
+        // người kia chỉ xoá khi khoá còn trỏ ĐÚNG cặp này và ĐÚNG generation vừa kết thúc
+        || (owner != uid() && uid() in resource.data.pairId.split('_')
+            && getAfter(twinPairPath(resource.data.pairId)).data.status == 'ended'
+            && getAfter(twinPairPath(resource.data.pairId)).data.generation == resource.data.generation));
+    }
+
+    // ---- cặp TwinShot (id = id friendships)
+    match /twinPairs/{p} {
+      function pairKeys() {
+        return ['members', 'inviterId', 'status', 'generation', 'friendSince', 'scopeVersion',
+                'invitedAt', 'acceptedAt', 'endedAt', 'endedBy', 'endReason'];
+      }
+      function friendNow() { return exists(docPath('friendships', p)) && get(docPath('friendships', p)).data.status == 'accepted'; }
+      function friendSinceNow() { return get(docPath('friendships', p)).data.get('acceptedAt', null); }
+      function fresh(n, g) {   // lời mời mới / mời lại
+        return n.inviterId == uid() && n.status == 'invited' && n.generation == g && n.scopeVersion == 1
+          && n.invitedAt == request.time && n.acceptedAt == null && n.endedAt == null && n.endedBy == null && n.endReason == null
+          && friendNow() && n.friendSince == friendSinceNow() && !blockedEitherWay(uid(), twinOther(p))
+          && twinLockAfter(uid(), p, g);
+      }
+      function acceptPair(old, n) {
+        return old.status == 'invited' && old.inviterId != uid() && changedKeys().hasOnly(['status', 'acceptedAt'])
+          && n.acceptedAt == request.time && twinFriendOk(p, old) && !blockedEitherWay(uid(), twinOther(p))
+          && twinLockAfter(uid(), p, old.generation);
+      }
+      function endPair(old, n) {
+        let invited = old.status == 'invited';
+        let g = old.generation;
+        return changedKeys().hasOnly(['status', 'endedAt', 'endedBy', 'endReason'])
+          && n.endedAt == request.time && n.endedBy == uid() && (
+            // Từ chối và thu hồi đều phải gỡ đúng khoá của người mời.
+            (invited && ((n.endReason == 'revoked' && old.inviterId == uid())
+                || (n.endReason == 'declined' && old.inviterId != uid()))
+              && !twinLockAfter(old.inviterId, p, g))
+            || (((old.status == 'active' && n.endReason == 'stopped')
+                || (old.status in ['invited', 'active'] && n.endReason == 'unfriended' && !twinFriendOk(p, old)))
+              && !twinLockAfter(p.split('_')[0], p, g) && !twinLockAfter(p.split('_')[1], p, g)));
+      }
+      function changePair(old, n) {
+        return n.members == old.members && (
+          (n.status == 'active' && acceptPair(old, n))
+          || (n.status == 'ended' && endPair(old, n))
+          || (old.status == 'ended'
+            && changedKeys().hasOnly(['inviterId', 'status', 'generation', 'friendSince', 'scopeVersion',
+                                      'invitedAt', 'acceptedAt', 'endedAt', 'endedBy', 'endReason'])
+            && fresh(n, old.generation + 1)));
+      }
+
+      allow get: if twinMember(p);                                         // kể cả khi chưa có (giao dịch mời đọc trước)
+      allow list: if signedIn() && uid() in resource.data.members;          // whereArrayContains("members", me)
+      allow create: if verified() && twinMember(p)
+        && request.resource.data.keys().hasOnly(pairKeys()) && request.resource.data.keys().hasAll(pairKeys())
+        && request.resource.data.members == p.split('_') && fresh(request.resource.data, 1);
+      allow update: if verified() && twinMember(p) && changePair(resource.data, request.resource.data);
+      // không có delete
+
+      // ---- lịch hẹn
+      match /schedules/{s} {
+        function scheduleKeys() {
+          return ['generation', 'activity', 'title', 'prompt', 'mode', 'startLocal', 'zoneId', 'startAt', 'durationMin',
+                  'relayHours', 'repeat', 'version', 'proposedBy', 'awaiting', 'acceptedVersion', 'status',
+                  'replaces', 'fromDay', 'endDay', 'replacedBy', 'createdAt', 'updatedAt', 'updatedBy'];
+        }
+        function termKeys() {
+          return ['activity', 'title', 'prompt', 'mode', 'startLocal', 'zoneId', 'startAt', 'durationMin', 'relayHours', 'repeat'];
+        }
+        function termsOk(d) {
+          return d.activity in ['dinner', 'study', 'sky', 'coffee', 'draw'] && twinText(d.title, 1, 60) && twinText(d.prompt, 0, 200)
+            && twinMode(d.mode) && twinLocal(d.startLocal)
+            && d.zoneId is string && d.zoneId.matches('^[A-Za-z0-9_+:/-]{1,64}$')
+            && d.startAt is timestamp && twinNear(twinFirstDay(d), d.startAt)
+            && twinInt(d.durationMin, 5, 180) && twinInt(d.relayHours, 1, 72) && d.repeat in ['none', 'daily', 'weekly']
+            && (d.replaces == null || twinFirstDay(d) >= d.fromDay);
+        }
+        function replaceable(old) {
+          let o = get(twinSchedulePath(p, old)).data;
+          return o.status == 'agreed' && o.endDay == null && o.generation == twinPair(p).generation;
+        }
+        function current() { return resource.data.generation == twinPair(p).generation; }
+        function newSchedule(d) {
+          return d.keys().hasOnly(scheduleKeys()) && d.keys().hasAll(scheduleKeys())
+            && d.generation == twinPair(p).generation && termsOk(d)
+            && d.version == 1 && d.proposedBy == uid() && d.awaiting == twinOther(p) && d.acceptedVersion == null
+            && d.status == 'proposed' && d.endDay == null && d.replacedBy == null
+            && d.createdAt == request.time && twinStamped()
+            && ((d.replaces == null && d.fromDay == null)
+              || (d.replaces is string && d.replaces != s && twinDay(d.fromDay) && replaceable(d.replaces)));
+        }
+
+        allow get: if twinMember(p) && twinOpen(p) && (resource == null || current());
+        allow list: if twinMember(p) && twinOpen(p) && current();          // app: whereEqualTo("generation", g)
+        allow create: if verified() && twinMember(p) && s.matches('^[0-9a-f]{32}$') && twinOpen(p) && newSchedule(request.resource.data);
+        allow update: if verified() && twinMember(p) && twinOpen(p) && current() && twinStamped() && (
+          // đề xuất lại (chỉ khi còn proposed, chỉ người đang được chờ) — phiên bản mới
+          (resource.data.status == 'proposed' && resource.data.awaiting == uid()
+            && changedKeys().hasOnly(termKeys().concat(['version', 'proposedBy', 'awaiting', 'updatedAt', 'updatedBy']))
+            && request.resource.data.version == resource.data.version + 1
+            && request.resource.data.proposedBy == uid() && request.resource.data.awaiting == twinOther(p)
+            && termsOk(request.resource.data))
+          // đồng ý ĐÚNG phiên bản hiện tại; lịch thay thế phải kết thúc lịch cũ cùng lệnh
+          || (resource.data.status == 'proposed' && resource.data.awaiting == uid() && resource.data.proposedBy != uid()
+            && changedKeys().hasOnly(['status', 'acceptedVersion', 'updatedAt', 'updatedBy'])
+            && request.resource.data.status == 'agreed' && request.resource.data.acceptedVersion == resource.data.version
+            && (resource.data.replaces == null
+              || (getAfter(twinSchedulePath(p, resource.data.replaces)).data.endDay == resource.data.fromDay
+                && getAfter(twinSchedulePath(p, resource.data.replaces)).data.replacedBy == s)))
+          // từ chối
+          || (resource.data.status == 'proposed' && resource.data.awaiting == uid()
+            && changedKeys().hasOnly(['status', 'updatedAt', 'updatedBy']) && request.resource.data.status == 'declined')
+          // huỷ: lịch đã hẹn (ai cũng được) hoặc đề xuất của chính mình
+          || ((resource.data.status == 'agreed' || (resource.data.status == 'proposed' && resource.data.proposedBy == uid()))
+            && changedKeys().hasOnly(['status', 'updatedAt', 'updatedBy']) && request.resource.data.status == 'cancelled')
+          // "Từ hôm nay": lịch cũ nhận endDay trong lệnh đồng ý lịch mới
+          || (resource.data.status == 'agreed' && resource.data.endDay == null
+            && changedKeys().hasOnly(['endDay', 'replacedBy', 'updatedAt', 'updatedBy'])
+            && twinDay(request.resource.data.endDay) && request.resource.data.replacedBy is string
+            && getAfter(twinSchedulePath(p, request.resource.data.replacedBy)).data.replaces == s
+            && getAfter(twinSchedulePath(p, request.resource.data.replacedBy)).data.status == 'agreed'
+            && getAfter(twinSchedulePath(p, request.resource.data.replacedBy)).data.fromDay == request.resource.data.endDay
+            && getAfter(twinSchedulePath(p, request.resource.data.replacedBy)).data.generation == resource.data.generation));
+        // không có delete
+
+        // ---- "Chỉ lần này" / "Huỷ lần này" cho một ngày của lịch
+        match /overrides/{day} {
+          function ovKeys() {
+            return ['startLocal', 'startAt', 'cancelled', 'version', 'proposedBy', 'awaiting', 'acceptedVersion', 'status',
+                    'updatedAt', 'updatedBy'];
+          }
+          // ngày phải là một lần của lịch đã hẹn, cùng generation, và chưa có buổi hẹn cho ngày đó
+          function target() {
+            let sc = get(twinSchedulePath(p, s)).data;
+            return twinDay(day) && sc.status == 'agreed' && sc.generation == twinPair(p).generation && twinOccurs(sc, day)
+              && !exists(twinSessionPath(p, s + '_' + day));
+          }
+          function shapeOk(d, v) {
+            return d.keys().hasOnly(ovKeys()) && d.keys().hasAll(ovKeys()) && d.version == v
+              && d.proposedBy == uid() && d.awaiting == twinOther(p) && twinStamped();
+          }
+          function proposal(d, v) {
+            return shapeOk(d, v) && d.cancelled == false && twinLocal(d.startLocal) && d.startAt is timestamp
+              && d.startAt > request.time && d.acceptedVersion == null && d.status == 'proposed';
+          }
+          function cancellation(d, v) {   // huỷ một lần không cần đồng ý
+            return shapeOk(d, v) && d.cancelled == true && d.startLocal == null && d.startAt == null
+              && d.acceptedVersion == v && d.status == 'agreed';
+          }
+          allow get, list: if twinMember(p) && twinOpen(p) && get(twinSchedulePath(p, s)).data.generation == twinPair(p).generation;
+          allow create: if verified() && twinMember(p) && twinOpen(p) && target()
+            && (proposal(request.resource.data, 1) || cancellation(request.resource.data, 1));
+          allow update: if verified() && twinMember(p) && twinOpen(p) && target() && (
+            ((resource.data.status == 'declined' || (resource.data.status == 'proposed' && resource.data.awaiting == uid()))
+              && proposal(request.resource.data, resource.data.version + 1))
+            || cancellation(request.resource.data, resource.data.version + 1)
+            || (resource.data.status == 'proposed' && resource.data.awaiting == uid() && twinStamped()
+              && changedKeys().hasOnly(['status', 'acceptedVersion', 'updatedAt', 'updatedBy'])
+              && ((request.resource.data.status == 'agreed' && request.resource.data.acceptedVersion == resource.data.version)
+                || (request.resource.data.status == 'declined' && request.resource.data.acceptedVersion == null))));
+        }
+      }   // hết schedules
+
+      // ---- phòng hẹn: một buổi cho mỗi lịch mỗi ngày (sid = scheduleId_yyyy-MM-dd)
+      match /sessions/{sid} {
+        function sessionKeys() {
+          return ['generation', 'scheduleVersion', 'activity', 'title', 'mode', 'windowSec', 'startAt', 'durationMin',
+                  'relayHours', 'deadline', 'ready', 'armedAt', 'submitted', 'withdrawn', 'switchVotes', 'status', 'createdAt'];
+        }
+        function sched() { return get(twinSchedulePath(p, sid.split('_')[0])).data; }
+        // có ngoại lệ đã đồng ý thì theo ngoại lệ (huỷ thì cấm tạo), không thì theo lịch
+        function startOk(sc, day, t) {
+          let ov = twinOverridePath(p, sid.split('_')[0], day);
+          return (exists(ov) && get(ov).data.status == 'agreed')
+            ? (get(ov).data.cancelled == false && t == get(ov).data.startAt)
+            : twinBaseStart(sc, day, t);
+        }
+        // Người mở phòng không tự quyết luật chơi: mọi điều khoản chép đúng lịch đã đồng ý.
+        function validNew(d) {
+          let sc = sched();
+          let day = sid.split('_')[1];
+          return d.keys().hasOnly(sessionKeys()) && d.keys().hasAll(sessionKeys())
+            && sc.status == 'agreed' && sc.generation == twinPair(p).generation && twinOccurs(sc, day)
+            && d.generation == sc.generation && d.scheduleVersion == sc.acceptedVersion
+            && d.activity == sc.activity && d.title == sc.title && d.mode == sc.mode && d.windowSec == 30
+            && d.durationMin == sc.durationMin && d.relayHours == sc.relayHours
+            && d.startAt is timestamp && startOk(sc, day, d.startAt) && d.deadline == twinDeadline(d)
+            && d.ready == {} && d.armedAt == null && d.submitted == {} && d.withdrawn == {} && d.switchVotes == {}
+            && d.status == 'waiting' && d.createdAt == request.time
+            && request.time >= d.startAt - duration.value(60, 'm') && request.time <= d.deadline;
+        }
+        function current() { return resource.data.generation == twinPair(p).generation; }
+        function live() { return resource.data.status in ['waiting', 'armed']; }
+        function inWindow() {
+          return request.time >= resource.data.startAt - duration.value(10, 'm') && request.time <= resource.data.deadline;
+        }
+        // nhịp "Sẵn sàng": giờ server của chính mình
+        function readyBeat() {
+          return changedKeys().hasOnly(['ready']) && twinOnlyMine('ready')
+            && request.resource.data.ready.get(uid(), null) == request.time && live() && inWindow();
+        }
+        // rời phòng: bỏ khoá ready của mình (được cả khi liên kết đã đóng)
+        function leave() {
+          return changedKeys().hasOnly(['ready']) && twinOnlyMine('ready') && !(uid() in request.resource.data.ready);
+        }
+        // mốc chung: một lần, bằng giờ server, cùng lệnh làm mới ready của mình, ready bên kia còn trong 60 giây
+        function arm() {
+          let theirs = resource.data.ready.get(twinOther(p), null);
+          return changedKeys().hasOnly(['ready', 'armedAt', 'status']) && twinOnlyMine('ready')
+            && resource.data.status == 'waiting' && resource.data.armedAt == null
+            && request.resource.data.status == 'armed' && request.resource.data.armedAt == request.time
+            && request.resource.data.ready.get(uid(), null) == request.time
+            && theirs != null && theirs >= request.time - duration.value(60, 's') && inWindow();
+        }
+        // submitted.{mình} chỉ thêm cùng lệnh tạo lượt; bên kia đã gửi thì buổi thành done và nhật ký phải có cùng lệnh
+        function submit() {
+          let otherDone = resource.data.submitted.get(twinOther(p), false) == true;
+          let mine = twinShotPath(p, sid, uid());
+          return changedKeys().hasOnly(['submitted', 'status']) && twinOnlyMine('submitted')
+            && !(uid() in resource.data.submitted) && request.resource.data.submitted.get(uid(), false) == true
+            && live() && !exists(mine) && existsAfter(mine)
+            && request.resource.data.status == (otherDone ? 'done' : resource.data.status)
+            && (!otherDone || existsAfter(twinJournalPath(p, sid)));
+        }
+        // phiếu đổi kiểu chụp (null = rút phiếu); buổi Đồng thời đã xong chỉ được bỏ phiếu Tiếp nối (đổi nhãn)
+        function vote() {
+          let v = request.resource.data.switchVotes.get(uid(), null);
+          return changedKeys().hasOnly(['switchVotes']) && twinOnlyMine('switchVotes')
+            && (v == null || (twinMode(v) && v != resource.data.mode
+              && ((live() && request.time <= resource.data.deadline)
+                || (resource.data.status == 'done' && resource.data.mode == 'simultaneous' && v == 'relay'))));
+        }
+        // đổi chế độ: phiếu của bên kia + chính lệnh ghi này = đủ hai người; hạn tính lại như lúc tạo
+        function applyMode() {
+          let m = request.resource.data.mode;
+          return changedKeys().hasOnly(['mode', 'deadline', 'switchVotes']) && live()
+            && request.time <= resource.data.deadline && twinMode(m) && m != resource.data.mode
+            && resource.data.switchVotes.get(twinOther(p), null) == m
+            && request.resource.data.switchVotes == {}
+            && request.resource.data.deadline == twinDeadline(request.resource.data)
+            && request.resource.data.deadline > request.time
+            && (m != 'simultaneous' || resource.data.submitted.size() == 0);
+        }
+        // rút ảnh: xoá lượt của mình cùng lệnh; buổi thành withdrawn (không nhận lượt mới)
+        function withdraw() {
+          let mine = twinShotPath(p, sid, uid());
+          return changedKeys().hasOnly(['withdrawn', 'status']) && twinOnlyMine('withdrawn')
+            && request.resource.data.withdrawn.get(uid(), false) == true
+            && resource.data.submitted.get(uid(), false) == true
+            && request.resource.data.status == 'withdrawn' && exists(mine) && !existsAfter(mine);
+        }
+
+        allow get: if twinMember(p) && twinOpen(p) && (resource == null || current());
+        allow list: if twinMember(p) && twinOpen(p) && current();          // app: whereEqualTo("generation", g)
+        allow create: if verified() && twinMember(p) && sid.matches('^[0-9a-f]{32}_[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && twinOpen(p) && validNew(request.resource.data);
+        allow update: if verified() && twinMember(p) && (leave()
+          || (twinOpen(p) && current() && (readyBeat() || arm() || submit() || vote() || applyMode() || withdraw())));
+        // không có delete
+
+        // ---- lượt chụp: id = uid tác giả, tạo một lần, không sửa
+        match /shots/{u} {
+          function shotKeys() {
+            return ['imageUrl', 'imagePublicId', 'capturedAtDevice', 'clockOffsetMs', 'utcOffsetMin', 'submittedAt', 'message', 'cityLabel'];
+          }
+          function sess() { return get(twinSessionPath(p, sid)).data; }
+          function validShot(d) {
+            return d.keys().hasOnly(shotKeys()) && d.keys().hasAll(shotKeys())
+              && d.imagePublicId is string && d.imagePublicId.matches('lokap/twinshot/' + uid() + '/[0-9a-f]{32}')
+              && d.imageUrl is string
+              && d.imageUrl.matches('^https://res[.]cloudinary[.]com/[A-Za-z0-9_-]+/image/upload/(v[0-9]+/)?' + d.imagePublicId + '[.]jpg$')
+              && d.capturedAtDevice is timestamp
+              && (d.clockOffsetMs == null || twinInt(d.clockOffsetMs, -86400000, 86400000))
+              && twinInt(d.utcOffsetMin, -720, 840)
+              && d.submittedAt == request.time && twinText(d.message, 0, 300)
+              && (d.cityLabel == null || twinText(d.cityLabel, 1, 40));
+          }
+          function canSubmit(ss) {
+            return ss.generation == twinPair(p).generation && ss.status in ['waiting', 'armed']
+              && request.time <= ss.deadline && request.time >= ss.startAt - duration.value(10, 'm')
+              && (ss.mode != 'simultaneous' || ss.armedAt != null)                                    // Đồng thời: sau mốc chung
+              && getAfter(twinSessionPath(p, sid)).data.submitted.get(uid(), false) == true;
+          }
+          // Tác giả luôn đọc lượt của mình (kể cả sau khi liên kết kết thúc). Lượt của bên kia: cần pairOpen, cùng
+          // generation, và nếu Bí mật thì mình phải đã có lượt (tức là đủ hai lượt). Không có list.
+          allow get: if twinMember(p) && (u == uid()
+            || (twinOpen(p) && sess().generation == twinPair(p).generation
+                && (sess().mode != 'secret' || exists(twinShotPath(p, sid, uid())))));
+          allow create: if verified() && twinMember(p) && u == uid() && twinOpen(p)
+            && validShot(request.resource.data) && canSubmit(sess());
+          allow delete: if signedIn() && twinMember(p) && u == uid() && (
+            // rút ảnh: còn mở, buổi thành withdrawn cùng lệnh, nhật ký không còn sau lệnh
+            (twinOpen(p) && getAfter(twinSessionPath(p, sid)).data.withdrawn.get(uid(), false) == true
+              && getAfter(twinSessionPath(p, sid)).data.status == 'withdrawn'
+              && !existsAfter(twinJournalPath(p, sid)))
+            // dọn khi xoá tài khoản: liên kết đã đóng
+            || !twinOpen(p));
+          // không có update, không có list
+        }
+      }
+
+      // ---- nhật ký: chỉ tham chiếu (không URL, không lời nhắn); ảnh luôn đọc từ shots
+      match /journal/{sid} {
+        function journalKeys() { return ['generation', 'day', 'activity', 'title', 'members', 'createdAt', 'exportConsent']; }
+        function current() { return resource.data.generation == twinPair(p).generation; }
+        // tạo cùng lệnh với lượt thứ hai: buổi done, đủ hai lượt sau lệnh
+        function validNew(d) {
+          let ss = getAfter(twinSessionPath(p, sid)).data;
+          let m = p.split('_');
+          return d.keys().hasOnly(journalKeys()) && d.keys().hasAll(journalKeys())
+            && ss.status == 'done' && ss.submitted.get(m[0], false) == true && ss.submitted.get(m[1], false) == true
+            && existsAfter(twinShotPath(p, sid, m[0])) && existsAfter(twinShotPath(p, sid, m[1]))
+            && ss.generation == twinPair(p).generation && d.generation == ss.generation
+            && d.day == sid.split('_')[1] && d.activity == ss.activity && d.title == ss.title && d.members == m
+            && d.createdAt == request.time && d.exportConsent == {};
+        }
+        function consentOk(c) {
+          return c is map && c.keys().hasOnly(['state', 'scopeVersion', 'updatedAt']) && c.keys().hasAll(['state', 'scopeVersion', 'updatedAt'])
+            && c.state in ['GRANTED', 'DECLINED'] && c.scopeVersion == 1 && c.updatedAt == request.time;
+        }
+        // mỗi người chỉ ghi nhánh của mình, mỗi lần một mục đích
+        function consentWrite() {
+          let after = request.resource.data.exportConsent.get(uid(), {});
+          let ch = after.diff(resource.data.exportConsent.get(uid(), {}));
+          return changedKeys().hasOnly(['exportConsent']) && twinOnlyMine('exportConsent')
+            && after.keys().hasOnly(['PRINT', 'EXPORT_FILE']) && ch.removedKeys().size() == 0 && ch.affectedKeys().size() == 1
+            && (!('PRINT' in ch.affectedKeys()) || consentOk(after.PRINT))
+            && (!('EXPORT_FILE' in ch.affectedKeys()) || consentOk(after.EXPORT_FILE));
+        }
+        allow get: if twinMember(p) && twinOpen(p) && (resource == null || current());
+        allow list: if twinMember(p) && twinOpen(p) && current();          // app: whereEqualTo("generation", g)
+        allow create: if verified() && twinMember(p) && twinOpen(p) && validNew(request.resource.data);
+        allow update: if verified() && twinMember(p) && twinOpen(p) && current() && consentWrite();
+        // chỉ xoá khi một trong hai lượt không còn sau lệnh (rút ảnh); đồng ý in/xuất mất theo
+        allow delete: if signedIn() && twinMember(p) && twinOpen(p)
+          && (!existsAfter(twinShotPath(p, sid, p.split('_')[0])) || !existsAfter(twinShotPath(p, sid, p.split('_')[1])));
+      }
+    }   // hết twinPairs
+
+    // ---- đo lệch giờ máy: chỉ chủ ghi giờ server rồi đọc lại
+    match /twinClock/{owner} {
+      allow get: if signedIn() && owner == uid();
+      allow create, update: if verified() && owner == uid()
+        && request.resource.data.keys().hasOnly(['at']) && request.resource.data.keys().hasAll(['at'])
+        && request.resource.data.at == request.time;
+      allow delete: if signedIn() && owner == uid();
+    }
+    // ===== HẾT KHU TWINSHOT =====
   }
 }

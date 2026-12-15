@@ -5,6 +5,11 @@ import androidx.navigation.toRoute
 import vn.nhom2.lokap.feature.studio.BookDestination
 import vn.nhom2.lokap.feature.studio.StudioDestination
 import vn.nhom2.lokap.feature.trip.TripDestination
+import vn.nhom2.lokap.domain.twinshot.TwinNoticeIds
+import vn.nhom2.lokap.domain.twinshot.TwinNoticeTarget
+import vn.nhom2.lokap.feature.twinshot.TWIN_RETRY_SESSION
+import vn.nhom2.lokap.feature.twinshot.TwinShotDestination
+import vn.nhom2.lokap.feature.twinshot.session.TwinShotSessionDestination
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 
@@ -30,8 +35,21 @@ fun NavGraphBuilder.collabGraph(navController: NavController) {
     composable<TripRoute> { TripDestination(back,open,join,id=it.toRoute<TripRoute>().tripId,studio=studio) }
     composable<TripJoinRoute> { TripDestination(back,open,join,token=it.toRoute<TripJoinRoute>().token) }
     composable<TripAddPhotoRoute> { TripDestination(back,open,join,image=it.toRoute<TripAddPhotoRoute>().imagePath) }
-    composable<TwinShotRoute> { PlaceholderScreen(title = "TwinShot", onBack = back) }
-    composable<TwinShotSessionRoute> { PlaceholderScreen(title = "Buổi hẹn", onBack = back) }
+    composable<TwinShotRoute> { entry ->
+        TwinShotDestination(back, { navController.navigateSingleTop(TwinShotSessionRoute(it)) },
+            { navController.navigateSingleTop(StudioHomeRoute) }, results = entry.savedStateHandle)
+    }
+    composable<TwinShotSessionRoute> { entry ->
+        val sid = entry.toRoute<TwinShotSessionRoute>().sessionId
+        TwinShotSessionDestination(back, onRetry = {
+            // Phòng có thể mở thẳng từ thông báo, không có màn TwinShot ở ngay phía dưới.
+            navController.navigate(TwinShotRoute) {
+                popUpTo<TwinShotSessionRoute> { inclusive = true }
+                launchSingleTop = true
+            }
+            navController.currentBackStackEntry?.savedStateHandle?.set(TWIN_RETRY_SESSION, sid)
+        })
+    }
 }
 
 /**
@@ -39,4 +57,10 @@ fun NavGraphBuilder.collabGraph(navController: NavController) {
  * [payload] là dữ liệu của thông báo. Trả null nghĩa là không phải thông báo cộng tác:
  * AppNavHost mở bài viết hoặc màn Thông báo như cũ.
  */
-fun collabPushTarget(type: String, payload: Map<String, String>): Route? = null
+fun collabPushTarget(type: String, payload: Map<String, String>): Route? = when (type) {
+    // Id thông báo TwinShot có dạng cố định (D3, D26): twin_ready_/twin_remind_<sessionId> mở thẳng phòng chụp, còn lại mở TwinShot.
+    "TWINSHOT_INVITE", "TWINSHOT_SCHEDULE", "TWINSHOT_READY" ->
+        (TwinNoticeIds.target(payload["notificationId"].orEmpty()) as? TwinNoticeTarget.Session)
+            ?.let { TwinShotSessionRoute(it.sessionId) } ?: TwinShotRoute
+    else -> null
+}

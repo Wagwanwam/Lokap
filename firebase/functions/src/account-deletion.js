@@ -121,6 +121,8 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
       for (const prefix of userImagePrefixes(uid)) counts.images += await cloudinary.deleteByPrefix(prefix);
       // Voice kèm ảnh: cùng folder bài, loại "video" của Cloudinary.
       counts.audio = await cloudinary.deleteByPrefix(`lokap/posts/${uid}/`, 'video');
+      // TwinShot (Đợt 5): this folder only ever holds the user's own shots (sign-upload kind "twinshot").
+      counts.images += await cloudinary.deleteByPrefix(`lokap/twinshot/${uid}/`);
       return 'deleted';
     } catch (error) {
       warn('Cloudinary cleanup failed, Firestore deletion continues:', reason(error));
@@ -208,6 +210,62 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     return count;
   }
 
+  /**
+   * TwinShot (Đợt 5), run after the friendships are gone and before blocks. A shot lives at
+   * twinPairs/{p}/sessions/{s}/shots/{uid} with no owner field, so shots are found through the user's pairs
+   * (members array-contains: automatic index). Every session gets a blind delete of shots/{uid} (also catching a
+   * shot written after the read); only the ones that existed are counted. A pair still invited or active is ended
+   * like an unfriend, and the partner's twinActive lock goes only while it still points at this pair and
+   * generation (the rules' condition). Journal entries stay (references only, closed with the pair). Pairs stay
+   * findable by members, so a retry redoes only what is left. Cloudinary lokap/twinshot/<uid>/ goes in
+   * deleteCloudinaryImages.
+   */
+  async function deleteTwinShotData(uid) {
+    const result = { twinPairs: 0, twinShots: 0 };
+    const pairs = await db.collection('twinPairs').where('members', 'array-contains', uid).select().get();
+    for (const pair of pairs.docs) {
+      const sessions = pair.ref.collection('sessions').select().limit(PAGE_SIZE);
+      let last = null;
+      for (;;) {
+        const { docs } = await (last ? sessions.startAfter(last) : sessions).get();
+        if (docs.length) {
+          const shots = docs.map((session) => session.ref.collection('shots').doc(uid));
+          const found = await Promise.all(shots.map((shot) => shot.get()));
+          const batch = db.batch();
+          for (const shot of shots) batch.delete(shot);
+          await batch.commit();
+          result.twinShots += found.filter((shot) => shot.exists).length;
+        }
+        if (docs.length < PAGE_SIZE) break;
+        last = docs.at(-1);
+      }
+      const ended = await db.runTransaction(async (tx) => {
+        const current = await tx.get(pair.ref); // re-read: select() returned no fields
+        if (!current.exists || !['invited', 'active'].includes(current.get('status'))) return false;
+        const generation = current.get('generation');
+        const members = Array.isArray(current.get('members')) ? current.get('members') : [];
+        const other = members.find((id) => typeof id === 'string' && id && id !== uid);
+        if (other) {
+          const lockRef = db.collection('twinActive').doc(other);
+          const lock = await tx.get(lockRef); // every read before the first write
+          if (lock.exists && lock.get('pairId') === pair.id && lock.get('generation') === generation) {
+            tx.delete(lockRef);
+          }
+        }
+        tx.update(pair.ref, {
+          status: 'ended', endedAt: FieldValue.serverTimestamp(), endedBy: uid, endReason: 'unfriended'
+        });
+        return true;
+      });
+      if (ended) result.twinPairs++;
+    }
+    const batch = db.batch();
+    batch.delete(db.collection('twinActive').doc(uid));
+    batch.delete(db.collection('twinClock').doc(uid)); // clock probes, keyed by uid
+    await batch.commit();
+    return result;
+  }
+
   // The trip itself, its stages and everything other members added stay.
   async function leaveTrip(uid, trip) {
     const tenures = (await trip.collection('tenures').select('uid').get()).docs;
@@ -290,6 +348,8 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
       counts.reactions = await removeReactions(uid);
       step = 'friendships';
       counts.friendships = await deleteFriendships(uid);
+      step = 'twinShot';
+      Object.assign(counts, await deleteTwinShotData(uid));
       step = 'blocks';
       counts.blocks = await deleteMatching(db.collection('blocks').where('blockerId', '==', uid))
         + await deleteMatching(db.collection('blocks').where('blockedId', '==', uid));
