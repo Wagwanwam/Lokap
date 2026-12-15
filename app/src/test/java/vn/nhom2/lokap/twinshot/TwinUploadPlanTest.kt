@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.twinshot
 
+import com.google.firebase.firestore.FieldValue
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,6 +11,7 @@ import vn.nhom2.lokap.data.twinshot.TwinReminderCheck
 import vn.nhom2.lokap.data.twinshot.TwinRoomPlan
 import vn.nhom2.lokap.data.twinshot.TwinRoomPlan.PreStep
 import vn.nhom2.lokap.data.twinshot.TwinRoomPlan.SubmitStep
+import vn.nhom2.lokap.data.twinshot.submitSessionUpdate
 import vn.nhom2.lokap.domain.twinshot.FriendLink
 import vn.nhom2.lokap.domain.twinshot.TwinPair
 import vn.nhom2.lokap.domain.twinshot.TwinPairStatus
@@ -83,6 +85,16 @@ class TwinUploadPlanTest {
             TwinRoomPlan.submitStep(live.copy(status = TwinSessionStatus.WITHDRAWN), myShotExists = false, other = B))
         assertEquals(SubmitStep.Closed(null), TwinRoomPlan.submitStep(null, myShotExists = false, other = B))
         assertEquals(SubmitStep.First, TwinRoomPlan.submitStep(live.copy(status = TwinSessionStatus.ARMED, armedAt = start), false, B))
+    }
+
+    @Test fun `first shot retracts only the sender's vote without closing the session`() {
+        assertEquals(mapOf("submitted.$A" to true, "switchVotes.$A" to FieldValue.delete()),
+            submitSessionUpdate(A, second = false))
+    }
+
+    @Test fun `second shot retracts the sender's vote and closes the session in one update`() {
+        assertEquals(mapOf("submitted.$B" to true, "switchVotes.$B" to FieldValue.delete(), "status" to "done"),
+            submitSessionUpdate(B, second = true))
     }
 
     @Test fun `losing a simultaneous submit race resubmits as the second shot`() {
