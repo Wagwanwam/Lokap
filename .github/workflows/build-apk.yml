@@ -1,0 +1,128 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - wip/onboarding-ui
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Loại bản build (debug cài ngay không cần keystore, release cần keystore secret)'
+        required: true
+        default: 'debug'
+        type: choice
+        options:
+          - debug
+          - release
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build & Publish APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore google-services.json from Secret
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "::error::Thiếu GitHub Secret GOOGLE_SERVICES_JSON_BASE64. Hãy thêm trong Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+
+      - name: Determine build variant & restore keystore (if release)
+        id: variant
+        env:
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          BUILD_TYPE="${INPUT_BUILD_TYPE:-debug}"
+          if [ "$BUILD_TYPE" = "release" ] && [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/lokap-release.jks"
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+            echo "task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=Lokap-release.apk" >> "$GITHUB_OUTPUT"
+            echo "type=release" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$BUILD_TYPE" = "release" ]; then
+              echo "::warning::Thiếu secret keystore release, tự động chuyển sang build Debug APK để cài được ngay."
+            fi
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=Lokap-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "type=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
+        env:
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_UPLOAD_PRESET: ${{ secrets.CLOUDINARY_UPLOAD_PRESET }}
+          VIETMAP_API_KEY: ${{ secrets.VIETMAP_API_KEY }}
+          VIETMAP_TILE_KEY: ${{ secrets.VIETMAP_TILE_KEY }}
+          PUSH_RELAY_URL: ${{ secrets.PUSH_RELAY_URL }}
+          RELEASE_STORE_FILE: ${{ steps.variant.outputs.keystore_path }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew ":app:${{ steps.variant.outputs.task }}" --no-daemon
+
+      - name: Rename APK for direct download
+        run: |
+          cp "${{ steps.variant.outputs.apk_path }}" "${{ steps.variant.outputs.apk_name }}"
+          ls -lh "${{ steps.variant.outputs.apk_name }}"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lokap-${{ steps.variant.outputs.type }}-${{ github.run_number }}
+          path: ${{ steps.variant.outputs.apk_name }}
+          retention-days: 14
+
+      - name: Publish rolling GitHub Release (direct phone download)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_NAME: ${{ steps.variant.outputs.apk_name }}
+          BUILD_TYPE: ${{ steps.variant.outputs.type }}
+        run: |
+          TAG="latest-${BUILD_TYPE}"
+          TITLE="Lokap (${BUILD_TYPE}) — Build #${GITHUB_RUN_NUMBER}"
+          NOTES="Bản build tự động từ nhánh \`${GITHUB_REF_NAME}\` (commit \`${GITHUB_SHA:0:7}\`). Tải trực tiếp file \`${APK_NAME}\` bên dưới để cài trên điện thoại Android."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA"
+            gh release upload "$TAG" "$APK_NAME" --clobber
+          else
+            gh release create "$TAG" "$APK_NAME" --title "$TITLE" --notes "$NOTES" --prerelease --target "$GITHUB_SHA"
+          fi

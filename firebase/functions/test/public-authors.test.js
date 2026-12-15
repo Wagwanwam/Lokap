@@ -87,3 +87,25 @@ test('post ids follow the same newest-first window as the authors and skip exclu
   const result = await call({cutoff: 5000, limit: 4});
   assert.deepEqual(result.body, {authors:['a','b','user'], postIds:['4','5','6','7']});
 });
+
+test('stops expanding once the scan reaches maxScanSize even if exclusions consumed the page', async () => {
+  const { db, hooks } = createFakeFirestore({
+    'blocks/user_x': { blockerId: 'user', blockedId: 'x' },
+    'posts/1': post('x', 998),
+    'posts/2': post('x', 997),
+    'posts/3': post('x', 996),
+    'posts/4': post('x', 995),
+    'posts/5': post('a', 994)
+  });
+  const sizes = [];
+  hooks.queryRead = (scope, _fields, size) => {
+    if (scope === 'collection:posts') sizes.push(size);
+  };
+  const handle = createPublicAuthorsHandler({
+    db, now: () => 1000, maxScanSize: 4,
+    verifyIdToken: async uid => ({ uid, email_verified: true })
+  });
+  const res = await handle({ method: 'POST', authorization: 'Bearer user', body: { cutoff: 2000, limit: 2 } });
+  assert.deepEqual(res, { status: 200, body: { authors: [], postIds: [] } });
+  assert.deepEqual(sizes, [2, 4]);
+});
