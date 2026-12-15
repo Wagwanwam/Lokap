@@ -326,10 +326,19 @@ service cloud.firestore {
       return verified() && uid() in members && areFriends(members[0], members[1])
         && !blockedEitherWay(members[0], members[1]);
     }
+    // Bạn từ trước khi bài được tạo (giống FeedVisibility của app). Hủy bạn rồi kết bạn lại thì acceptedAt mới
+    // sau bài cũ, nên bài riêng cũ không mở lại kể cả khi app chưa kịp rút tên khỏi viewerIds (A08).
+    // Quan hệ cũ chưa có acceptedAt thì giữ như trước.
+    function friendsBefore(a, b, createdAt) {
+      let path = docPath('friendships', a < b ? a + '_' + b : b + '_' + a);
+      return exists(path) && get(path).data.status == 'accepted'
+        && (get(path).data.get('acceptedAt', null) == null || get(path).data.acceptedAt <= createdAt);
+    }
+
     function readablePost(id) {
       let p = get(docPath('posts', id)).data;
       return signedIn() && (p.authorId == uid() || (p.status == 'active'
-        && ((uid() in p.viewerIds && areFriends(uid(), p.authorId)) || (p.audience == 'public' && p.publicVisibleAt <= request.time))))
+        && ((uid() in p.viewerIds && friendsBefore(uid(), p.authorId, p.createdAt)) || (p.audience == 'public' && p.publicVisibleAt <= request.time))))
         && !blockedEitherWay(uid(), p.authorId);
     }
     function textBody(text) { return text is string && text.size() > 0 && text.size() <= 1000; }
@@ -772,6 +781,8 @@ service cloud.firestore {
         allow read: if signedIn() && get(docPath('posts', postId)).data.authorId == uid();
         allow create: if verified() && docId == 'location'
           && getAfter(docPath('posts', postId)).data.authorId == uid()
+          // Mức "Việt Nam" không lưu toạ độ nào, kể cả toạ độ gốc chỉ tác giả đọc (A01)
+          && getAfter(docPath('posts', postId)).data.locationLevel != 'country'
           && request.resource.data.keys().hasOnly(['lat', 'lng', 'accuracyM'])
           && request.resource.data.lat is number && request.resource.data.lat >= -90 && request.resource.data.lat <= 90
           && request.resource.data.lng is number && request.resource.data.lng >= -180 && request.resource.data.lng <= 180

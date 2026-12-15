@@ -71,7 +71,7 @@ toạ độ và cũng không lưu toạ độ gốc. Điểm cố định, khôn
 
 Khi mở trực tiếp một bài, tác giả đọc được bài của mình. Người khác cần không có chặn ở cả hai chiều, bài đang `active` và thỏa một trong hai điều kiện sau.
 
-- Đang là bạn và nằm trong `viewerIds`.
+- Đang là bạn từ trước khi bài được tạo (`acceptedAt` ≤ `createdAt` của bài) và nằm trong `viewerIds`. Hủy bạn rồi kết bạn lại thì bài riêng cũ không mở lại, kể cả khi `viewerIds` chưa được dọn. Quan hệ cũ thiếu `acceptedAt` thì chỉ cần đang là bạn.
 - Bài công khai đã đến thời điểm `publicVisibleAt`.
 
 Truy vấn danh sách dùng điều kiện bài đang hoạt động và có tên trong `viewerIds` hoặc đã đến giờ công khai. Vì một truy vấn có nhiều tác giả, ứng dụng đối chiếu thêm quan hệ và cặp bị ẩn khi hiển thị. Điều này giới hạn nội dung trên bảng tin của ứng dụng. Truy vấn nhiều bài vẫn có thể trả về bản ghi của người bị chặn, đặc biệt với bài công khai.
@@ -123,7 +123,7 @@ Ghi (tóm tắt `firestore.rules`):
 
 Firestore không join được nên danh sách người xem nằm sẵn trong bài:
 
-- Khi gửi, `UploadPostWorker` lấy danh sách bạn đã xác nhận từ máy chủ. Bài gửi riêng chỉ có tác giả và người nhận từ chat. Chế độ Toàn quốc không ghi GPS, tên tỉnh hay tọa độ hiển thị.
+- Khi gửi, `UploadPostWorker` lấy danh sách bạn đã xác nhận từ máy chủ. Bài gửi riêng chỉ có tác giả và người nhận từ chat. Chế độ Toàn quốc không ghi GPS, tên tỉnh hay tọa độ hiển thị; rules từ chối `private/location` của bài mức này.
 - Khi hủy kết bạn hoặc chặn, `FirestoreGraph.detachViewers` yêu cầu bỏ tên ở cả hai phía. Nếu thao tác bị gián đoạn thì việc thu hồi có thể chậm.
 - Khi tác giả làm mới bảng tin, `reconcileMyPosts` cập nhật thông tin tác giả và chỉ thu hẹp danh sách cũ. Ứng dụng loại người đã hết bạn hoặc có `acceptedAt` sau ngày đăng, kể cả trường hợp kết bạn lại. Dữ liệu cũ thiếu mốc thời gian cần được rà soát riêng. Bài công khai đến giờ vẫn tuân theo quy tắc công khai.
 - Người đọc tài liệu bài công khai vẫn nhận được cả trường `viewerIds`. Đây là danh sách được cấp quyền, không phải lịch sử xem ảnh.
