@@ -397,6 +397,49 @@ class MapLogicTest {
 
     // ---------- Album khu vực ----------
 
+    @Test
+    fun albumFromProfileShowsOnlyThatUser() = runTest(dispatcher) {
+        val binh = provincePost("binh-1", stranger30.copy(id = "binh"), Audience.PUBLIC)
+        val other = provincePost("other", stranger30, Audience.PUBLIC)
+        var regionReads = 0
+        val repo = object : PostRepository by FakePostRepository() {
+            override val friendFeed = flowOf(listOf(other))
+            override val publicPosts = flowOf(listOf(binh))
+            override fun observeUserPosts(userId: String) = flowOf(
+                listOf(binh, other, binh.copy(id = "hue", location = binh.location.copy(provinceCode = "hue")),
+                    binh.copy(id = "pending", sendState = PostSendState.PENDING))
+            )
+            override suspend fun refreshRegionPosts(level: String, code: String, limit: Long): Result<Boolean> {
+                regionReads++
+                return Result.success(false)
+            }
+        }
+        val vm = RegionAlbumViewModel(
+            SavedStateHandle(mapOf("level" to "PROVINCE", "code" to "da-nang", "userId" to "binh")),
+            repo, FakeSocialRepository(), FakeAuthRepository()
+        )
+        advanceUntilIdle()
+        assertEquals(listOf("binh-1"), vm.uiState.value.displayedPosts.map { it.id })
+        assertEquals("binh", vm.uiState.value.displayedPosts.single().author.id)
+        vm.onAction(RegionAlbumAction.OnRetry)
+        advanceUntilIdle()
+        assertEquals(0, regionReads)
+        assertFalse(vm.uiState.value.canLoadMore)
+    }
+
+    @Test
+    fun albumFromMapUnchanged() = runTest(dispatcher) {
+        val a = provincePost("one", stranger30, Audience.PUBLIC)
+        val b = provincePost("two", stranger30.copy(id = "binh"), Audience.PUBLIC)
+        val repo = object : PostRepository by FakePostRepository() {
+            override val friendFeed = flowOf(listOf(a))
+            override val publicPosts = flowOf(listOf(b, a))
+        }
+        val vm = album("PROVINCE", "da-nang", repo)
+        advanceUntilIdle()
+        assertEquals(listOf("one", "two"), vm.uiState.value.displayedPosts.map { it.id }.sorted())
+    }
+
     private fun album(level: String, code: String, posts: PostRepository = mapPosts(), auth: FakeAuthRepository = FakeAuthRepository()) =
         RegionAlbumViewModel(SavedStateHandle(mapOf("level" to level, "code" to code)), posts, FakeSocialRepository(), auth)
 
@@ -545,5 +588,73 @@ class MapLogicTest {
         vm.onAction(RegionAlbumAction.OnLoadMoreClick)
         advanceUntilIdle()
         assertEquals(listOf(60L, 120L), limits)
+    }
+    // ---------- Mục 30: bong bóng đặt ở tâm vùng ----------
+
+    private val stranger30 = vn.nhom2.lokap.domain.model.User(id = "stranger", username = "s", displayName = "S", avatarUrl = null)
+
+    private fun wardPost(id: String, lat: Double, lng: Double) = provincePost(id, stranger30, Audience.PUBLIC).let {
+        it.copy(location = it.location.copy(level = LocationLevel.WARD, wardCode = "dn-hai-chau", wardName = "Phường Hải Châu", lat = lat, lng = lng))
+    }
+
+    @Test
+    fun bubbleCoverIsMostReacted() {
+        val old = wardPost("old", 16.06, 108.22).copy(
+            imageUrl = "popular", reactions = listOf(vn.nhom2.lokap.domain.model.Reaction("❤", 9))
+        )
+        val recent = old.copy(id = "new", imageUrl = "new", takenAt = old.takenAt.plusSeconds(2), reactions = emptyList())
+        for (zoom in listOf(6f, 10f)) {
+            val bubble = vn.nhom2.lokap.domain.model.mapBubblesFromPosts(listOf(recent, old), zoom, emptySet()).single()
+            assertEquals("popular", bubble.coverImageUrl)
+        }
+    }
+
+    @Test
+    fun coverTieGoesToNewer() {
+        val old = wardPost("old", 16.06, 108.22).copy(imageUrl = "old")
+        val recent = old.copy(id = "new", imageUrl = "new", takenAt = old.takenAt.plusSeconds(2))
+        for (zoom in listOf(6f, 10f)) {
+            val bubble = vn.nhom2.lokap.domain.model.mapBubblesFromPosts(listOf(old, recent), zoom, emptySet()).single()
+            assertEquals("new", bubble.coverImageUrl)
+        }
+    }
+
+    @Test
+    fun provinceBubbleAtProvinceCenter() {
+        // Bài đầu nhóm ở xa tâm tỉnh: bong bóng tỉnh vẫn đặt ở tâm tỉnh trong danh mục
+        val far = wardPost("far", 16.20, 108.40)
+        val bubbles = vn.nhom2.lokap.domain.model.mapBubblesFromPosts(
+            listOf(far, wardPost("near", 16.06, 108.21)), zoom = 6f, friendIds = emptySet(),
+            provinceCenter = { code -> if (code == "da-nang") 16.0544 to 108.2022 else null }
+        )
+        val bubble = bubbles.single()
+        assertEquals(MapBubbleType.PROVINCE, bubble.type)
+        assertEquals(16.0544, bubble.lat, 1e-9)
+        assertEquals(108.2022, bubble.lng, 1e-9)
+    }
+
+    @Test
+    fun wardBubbleAtCentroid() {
+        // Chưa có danh mục phường: lấy trung bình toạ độ hiển thị của cả nhóm
+        val bubbles = vn.nhom2.lokap.domain.model.mapBubblesFromPosts(
+            listOf(wardPost("a", 16.06, 108.22), wardPost("b", 16.08, 108.24)), zoom = 10f, friendIds = emptySet(),
+            provinceCenter = { null }
+        )
+        val ward = bubbles.single { it.type == MapBubbleType.WARD }
+        assertEquals(16.07, ward.lat, 1e-9)
+        assertEquals(108.23, ward.lng, 1e-9)
+    }
+
+    @Test
+    fun placeBubbleUnchanged() {
+        val cafe = provincePost("cafe", stranger30, Audience.PUBLIC).let {
+            it.copy(location = it.location.copy(level = LocationLevel.PLACE, placeName = "Cà phê Muối", lat = 16.07, lng = 108.22))
+        }
+        val bubble = vn.nhom2.lokap.domain.model.mapBubblesFromPosts(
+            listOf(cafe), zoom = 14f, friendIds = emptySet(), provinceCenter = { 0.0 to 0.0 }
+        ).single()
+        assertEquals(MapBubbleType.PLACE, bubble.type)
+        assertEquals(16.07, bubble.lat, 1e-9)
+        assertEquals(108.22, bubble.lng, 1e-9)
     }
 }

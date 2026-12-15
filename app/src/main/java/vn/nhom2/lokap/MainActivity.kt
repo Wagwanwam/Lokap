@@ -32,6 +32,8 @@ import vn.nhom2.lokap.core.permissions.NotificationPermission
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.AuthSession
 import vn.nhom2.lokap.domain.repository.NotificationRepository
+import vn.nhom2.lokap.widget.FriendPhotoWidget
+import vn.nhom2.lokap.widget.FriendPhotoWidgetWorker
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -56,6 +58,8 @@ class MainActivity : ComponentActivity() {
             val signedInUserId = (session as? AuthSession.SignedIn)?.user?.id
             LaunchedEffect(signedInUserId) {
                 if (signedInUserId != null) requestNotificationPermissionOnce()
+                // Đăng nhập / đăng xuất / đổi tài khoản: widget ảnh bạn bè đổi theo (đăng xuất → trống)
+                FriendPhotoWidgetWorker.enqueueNow(this@MainActivity)
             }
             val themeMode by ThemeManager.themeMode.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
@@ -134,6 +138,8 @@ class MainActivity : ComponentActivity() {
         handledPushKey = "${payload.recipientId}/${payload.notificationId}"
         pendingPush = null
         PushNotificationIntents.clear(intent)
+        // Mở từ widget: không có thông báo thật nào để đánh dấu đã đọc
+        if (payload.notificationId.startsWith(FriendPhotoWidget.WIDGET_NOTIFICATION_PREFIX)) return
         if (auth.currentUser.value?.id == payload.recipientId) {
             lifecycleScope.launch {
                 if (auth.currentUser.value?.id == payload.recipientId) {

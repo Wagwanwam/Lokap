@@ -26,7 +26,33 @@ import kotlin.math.min
 @Singleton
 class ImageProcessor @Inject constructor() {
 
-    fun prepareForUpload(input: File, output: File, maxSize: Int = 1080, quality: Int = 80): File {
+    fun prepareForUpload(
+        input: File,
+        output: File,
+        maxSize: Int = 1080,
+        quality: Int = 80,
+        decorate: ((Bitmap) -> Bitmap)? = null
+    ): File {
+        val square = decodeSquare(input, maxSize)
+        try {
+            val image = decorate?.invoke(square) ?: square
+            try {
+                output.parentFile?.mkdirs()
+                output.outputStream().use { stream ->
+                    check(image.compress(Bitmap.CompressFormat.JPEG, quality, stream)) { "Không nén được ảnh" }
+                }
+            } finally {
+                if (image !== square) image.recycle()
+            }
+        } finally {
+            square.recycle()
+        }
+        return output
+    }
+
+    /** Dùng đúng cùng phép xoay, cắt và thu nhỏ cho pager và ảnh gửi. */
+    fun decodeSquare(input: File, maxSize: Int = 1080): Bitmap {
+        require(maxSize > 0)
         require(input.exists()) { "Không tìm thấy ảnh vừa chụp" }
 
         val orientation = readOrientation(input)
@@ -53,11 +79,8 @@ class ImageProcessor @Inject constructor() {
             true
         )
 
-        output.parentFile?.mkdirs()
-        output.outputStream().use { stream -> square.compress(Bitmap.CompressFormat.JPEG, quality, stream) }
-        if (square !== decoded) square.recycle()
-        decoded.recycle()
-        return output
+        if (square !== decoded) decoded.recycle()
+        return square
     }
 
     /**

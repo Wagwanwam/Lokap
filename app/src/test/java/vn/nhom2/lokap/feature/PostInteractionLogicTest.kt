@@ -15,6 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import vn.nhom2.lokap.data.fake.FakeAuthRepository
+import vn.nhom2.lokap.data.fake.FakeSettingsRepository
 import vn.nhom2.lokap.data.fake.FakePostRepository
 import vn.nhom2.lokap.data.fake.FakePostStore
 import vn.nhom2.lokap.data.fake.FakeSocialRepository
@@ -50,7 +51,7 @@ class PostInteractionLogicTest {
         Dispatchers.resetMain()
     }
 
-    private fun feed() = FeedViewModel(FakePostRepository(), FakeSocialRepository(), FakeAuthRepository(), content, content, content)
+    private fun feed() = FeedViewModel(FakePostRepository(), FakeSocialRepository(), FakeAuthRepository(), content, content, content, FakeSettingsRepository())
 
     private fun viewer(postId: String) = PostDetailViewModel(
         SavedStateHandle(mapOf("id" to postId)), FakePostRepository(), FakeSocialRepository(), FakeAuthRepository(), content, content

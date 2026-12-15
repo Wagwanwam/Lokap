@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 import vn.nhom2.lokap.data.fake.FakeAuthRepository
+import vn.nhom2.lokap.data.fake.FakeSettingsRepository
 import vn.nhom2.lokap.data.fake.FakeLandmarkRepository
 import vn.nhom2.lokap.data.fake.FakeLocationRepository
 import vn.nhom2.lokap.data.fake.FakePostRepository
@@ -61,7 +62,7 @@ class RefreshPolicyTest {
     @Test
     fun `Feed mo man dung cache, keo de lam moi va Thu lai thi tai that`() {
         val posts = RecordingPostRepository()
-        val vm = FeedViewModel(posts, FakeSocialRepository(), FakeAuthRepository(), ContentTestRepository(), ContentTestRepository(), ContentTestRepository())
+        val vm = FeedViewModel(posts, FakeSocialRepository(), FakeAuthRepository(), ContentTestRepository(), ContentTestRepository(), ContentTestRepository(), FakeSettingsRepository())
         assertEquals(listOf(false), posts.forces)
 
         vm.onAction(FeedAction.OnRefresh)

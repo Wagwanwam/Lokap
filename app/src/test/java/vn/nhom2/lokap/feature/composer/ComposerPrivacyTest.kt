@@ -54,7 +54,7 @@ class ComposerPrivacyTest {
     private fun composer(
         location: LocationRepository = FakeLocationRepository(),
         settings: SettingsRepository = FakeSettingsRepository()
-    ) = ComposerViewModel(posts, location, FakeLandmarkRepository(), settings).apply {
+    ) = ComposerViewModel(posts, location, FakeLandmarkRepository(), settings, vn.nhom2.lokap.data.fake.FakeSocialRepository()).apply {
         initImagePath("test.jpg")
     }
 

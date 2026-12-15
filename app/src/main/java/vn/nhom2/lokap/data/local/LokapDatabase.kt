@@ -65,6 +65,10 @@ interface PostDao {
     @Query("SELECT * FROM posts WHERE inPublicFeed = 1 AND sendState != 'DELETING' ORDER BY publicVisibleAt DESC, createdAt DESC")
     fun observePublicFeed(): Flow<List<PostEntity>>
 
+    /** Mốc hiện công khai của bài cũ nhất trong feed Khám phá (ms), để tải trang cũ hơn. */
+    @Query("SELECT MIN(publicVisibleAt) FROM posts WHERE inPublicFeed = 1")
+    suspend fun oldestPublicFeedVisibleAt(): Long?
+
     @Query("SELECT * FROM posts WHERE id = :id")
     fun observeById(id: String): Flow<PostEntity?>
 
@@ -192,6 +196,10 @@ interface PostDao {
 
     @Query("DELETE FROM posts")
     suspend fun clearAll()
+
+    /** Bài của [authorId] chưa lên server (đang chờ hoặc gửi lỗi); hỏi trước khi đăng xuất (mục 17). */
+    @Query("SELECT COUNT(*) FROM posts WHERE sendState IN ('PENDING','FAILED') AND authorId = :authorId")
+    suspend fun countUnsent(authorId: String): Int
 }
 
 // v2: chuyển sang Firestore + Cloudinary (đổi cột ảnh, thêm toạ độ chờ gửi). Cache nên xoá bảng cũ là đủ.

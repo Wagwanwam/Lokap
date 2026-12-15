@@ -111,7 +111,8 @@ class RegionAlbumViewModel @Inject constructor(
     }.getOrElse {
         Route.RegionAlbum(
             level = savedStateHandle["level"] ?: "PROVINCE",
-            code = savedStateHandle["code"] ?: ""
+            code = savedStateHandle["code"] ?: "",
+            userId = savedStateHandle["userId"]
         )
     }
 
@@ -148,23 +149,33 @@ class RegionAlbumViewModel @Inject constructor(
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            launch {
-                posts.refreshFeeds(force).onFailure { error ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = error.message) }
+            val profileId = routeArgs.userId
+            val source = if (profileId != null) {
+                // Hồ sơ đã làm mới đúng tác giả. Chỉ tải lại khi Thử lại, không đọc trang public của tỉnh.
+                if (force) launch {
+                    posts.refreshUserPosts(profileId).onFailure { error ->
+                        _uiState.update { it.copy(isLoading = false, errorMessage = error.message) }
+                    }
+                }
+                posts.observeUserPosts(profileId)
+            } else {
+                launch {
+                    posts.refreshFeeds(force).onFailure { error ->
+                        _uiState.update { it.copy(isLoading = false, errorMessage = error.message) }
+                    }
+                }
+                launch { fetchRegionPage() }
+                combine(posts.observeMapPosts(), posts.observeRegionPosts(routeArgs.level, routeArgs.code)) { visible, region ->
+                    (visible + region).distinctBy { it.id }
                 }
             }
-            // Feed Khám phá chỉ có 50 bài mới nhất cả nước → tải riêng bài public của vùng này
-            launch { fetchRegionPage() }
-            combine(
-                posts.observeMapPosts(),
-                posts.observeRegionPosts(routeArgs.level, routeArgs.code),
-                social.graph
-            ) { visible, region, graph ->
-                (visible + region).distinctBy { it.id } to graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys
+            combine(source, social.graph) { visible, graph ->
+                visible to graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys
             }.collectLatest { (base, friends) ->
                 friendIds = friends
 
                 allRegionPosts = base
+                    .filter { profileId == null || (it.author.id == profileId && it.sendState == PostSendState.SENT) }
                     .filter { it.location.level != LocationLevel.COUNTRY }
                     .filter { post ->
                         if (routeArgs.level.equals("WARD", ignoreCase = true)) {

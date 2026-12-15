@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Lokap</string>
+    <string name="widget_friend_photo_label">Ảnh bạn bè</string>
+    <string name="widget_friend_photo_description">Ảnh mới nhất bạn bè gửi</string>
 </resources>

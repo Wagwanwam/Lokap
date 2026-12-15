@@ -9,25 +9,8 @@ enum class LocationAcquisitionState {
     UNAVAILABLE
 }
 
-enum class PostFilterTemplate(val labelVi: String) {
-    NONE("Gốc"),
-    POLAROID("Polaroid"),
-    DATE_STAMP("Đóng dấu"),
-    FILM_FRAME("Khung Film"),
-    VINTAGE("Cổ điển")
-}
-
-enum class PhotoWatermarkStamp(val labelVi: String) {
-    NONE("Không dấu"),
-    LOKAP_MINIMAL("Lokap Minimal"),
-    RETRO_LED_DATE("Ngày giờ LED"),
-    TRAVEL_PASSPORT("Dấu mộc Visa"),
-    ART_POLAROID("Khung Polaroid"),
-    KODAK_FILM_35MM("Khung Film 35mm"),
-    VHS_CAMCORDER("Băng VHS 1998"),
-    MEMORY_RECEIPT("Vé kỷ niệm"),
-    VIETNAM_PRIDE("Tự hào VN")
-}
+typealias PostFilterTemplate = vn.nhom2.lokap.domain.model.PostFilterTemplate
+typealias PhotoWatermarkStamp = vn.nhom2.lokap.domain.model.PhotoWatermarkStamp
 
 @Immutable
 data class DirectRecipient(val id: String, val name: String)
@@ -35,9 +18,14 @@ data class DirectRecipient(val id: String, val name: String)
 @Immutable
 data class ComposerUiState(
     val imagePath: String = "",
+    val openedAt: java.time.Instant = java.time.Instant.now(),
     val caption: String = "",
     val audience: Audience = Audience.FRIENDS,
     val directRecipient: DirectRecipient? = null,
+    /** Người nhận đến từ màn Chat (ảnh gửi riêng): không đổi được trên màn soạn. */
+    val isDirectLocked: Boolean = false,
+    /** Bạn bè hiện tại để chọn "Gửi riêng" (mục 14). */
+    val friendOptions: List<DirectRecipient> = emptyList(),
     val locationLevel: LocationLevel = LocationLevel.PROVINCE,
     val locationStatus: LocationAcquisitionState = LocationAcquisitionState.READY,
     val currentProvinceCode: String = "",
@@ -50,6 +38,8 @@ data class ComposerUiState(
     /** Không lấy được vị trí vì quyền/GPS (không phải do chọn "Việt Nam"): chạm nhãn vị trí để thử lại. */
     val canRetryLocation: Boolean = false,
     val isPlaceSheetOpen: Boolean = false,
+    /** Menu chọn mức vị trí (Toàn quốc / Tỉnh / Phường / Địa điểm) mở từ chip vị trí. */
+    val isLevelMenuOpen: Boolean = false,
     val placeSearchQuery: String = "",
     val filteredPlaces: List<Place> = emptyList(),
     val publishDelay: PublishDelay = PublishDelay.NOW,
@@ -62,6 +52,17 @@ data class ComposerUiState(
     /** Địa danh đã tải (null khi đang tải hoặc địa danh không còn). */
     val landmark: Landmark? = null
 ) {
+    /** Không in vị trí GPS cũ khi chọn Toàn quốc hay địa điểm khác. */
+    fun decoration(stamp: PhotoWatermarkStamp = selectedStamp) = PhotoDecoration(
+        selectedTemplate, stamp, when {
+            isLandmarkMode -> landmark?.name
+            locationLevel == LocationLevel.COUNTRY -> null
+            locationLevel == LocationLevel.PLACE -> selectedPlace?.name
+            locationStatus != LocationAcquisitionState.READY -> null
+            else -> locationLabel
+        }?.takeIf { it.isNotBlank() } ?: "Việt Nam", openedAt
+    )
+
     val canSend: Boolean
         get() = !isSubmitting && when {
             directRecipient != null && (directRecipient.id.isBlank() || directRecipient.name.isBlank() ||
@@ -72,6 +73,15 @@ data class ComposerUiState(
             else -> locationStatus != LocationAcquisitionState.FETCHING &&
                 (locationLevel != LocationLevel.PLACE ||
                     (selectedPlace?.lat?.isNaN() == false && selectedPlaceRegion != null))
+        }
+
+    /** Ai sẽ thấy ảnh, một dòng ngắn (nút Gửi đọc to cho trình đọc màn hình). */
+    val audienceSummary: String
+        get() = when {
+            directRecipient != null -> "Riêng: ${directRecipient.name}"
+            audience == Audience.PUBLIC && publishDelay != PublishDelay.NOW -> "Công khai sau ${publishDelay.days} ngày"
+            audience == Audience.PUBLIC -> "Công khai"
+            else -> "Bạn bè (${friendOptions.size})"
         }
 
     /** Tên vị trí sẽ gắn vào bài, đúng mức đang chọn (mặc định: tỉnh). */
@@ -95,6 +105,10 @@ sealed interface ComposerAction {
     data class OnSelectTemplate(val template: PostFilterTemplate) : ComposerAction
     data class OnSelectStamp(val stamp: PhotoWatermarkStamp) : ComposerAction
     data object OnOpenPlaceSheet : ComposerAction
+    data object OnOpenLevelMenu : ComposerAction
+    /** Chọn một bạn để gửi riêng; null = bỏ gửi riêng, về Bạn bè. */
+    data class OnSelectDirectRecipient(val recipient: DirectRecipient?) : ComposerAction
+    data object OnDismissLevelMenu : ComposerAction
     data object OnDismissPlaceSheet : ComposerAction
     data class OnPlaceSearchQueryChange(val query: String) : ComposerAction
     data class OnSelectPlace(val place: Place) : ComposerAction

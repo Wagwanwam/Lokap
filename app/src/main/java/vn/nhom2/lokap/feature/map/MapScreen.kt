@@ -74,6 +74,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import kotlin.math.abs
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,6 +83,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -95,6 +103,7 @@ import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.navigateToTab
 import vn.nhom2.lokap.core.navigation.openInPane
 import vn.nhom2.lokap.domain.model.*
+import vn.nhom2.lokap.data.location.ProvinceCatalog
 import vn.nhom2.lokap.feature.region.RegionAlbumRoute
 enum class MapAudienceFilter(val label: String) {
     ALL("Tất cả"),
@@ -185,13 +194,31 @@ class MapViewModel @Inject constructor(
     private var cachedLandmarks: List<Landmark> = emptyList()
     private var friendIds: Set<String> = emptySet()
 
+    /** Tỉnh đã tải bài public theo vùng trong phiên này (mục 2): mỗi tỉnh chỉ tải một lần. */
+    private val loadedProvinces = MutableStateFlow<Set<String>>(emptySet())
+
     init {
         observePostsAndLoad()
+        loadProvinceInView()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun observePostsAndLoad() {
+        // Feed Khám phá chỉ có 50 bài mới nhất cả nước: cộng thêm bài public của các tỉnh đã phóng vào
+        val regionPosts = loadedProvinces.flatMapLatest { codes ->
+            if (codes.isEmpty()) {
+                flowOf(emptyList())
+            } else {
+                combine(codes.map { posts.observeRegionPosts(RegionLevel.PROVINCE.name, it) }) { lists ->
+                    lists.toList().flatten().filter { it.location.level != LocationLevel.COUNTRY }
+                }
+            }
+        }
+        val mapPosts = combine(posts.observeMapPosts(), regionPosts) { visible, region ->
+            (visible + region).distinctBy { it.id }
+        }
         viewModelScope.launch {
-            combine(posts.observeMapPosts(), social.graph, landmarks.landmarks) { visible, graph, catalog ->
+            combine(mapPosts, social.graph, landmarks.landmarks) { visible, graph, catalog ->
                 Triple(visible, graph, catalog)
             }
                 .collectLatest { (visible, graph, catalog) ->
@@ -217,6 +244,24 @@ class MapViewModel @Inject constructor(
                 friends = friends,
                 selectedFriendId = state.selectedFriendId?.takeIf { it in friendIds }
             )
+        }
+    }
+
+    /** Camera đứng yên ở một tỉnh chưa tải thì tải tối đa [MAP_REGION_LIMIT] bài public của tỉnh đó. */
+    @OptIn(FlowPreview::class)
+    private fun loadProvinceInView() {
+        viewModelScope.launch {
+            _uiState.map { it.camera }
+                .distinctUntilChanged()
+                .debounce(MAP_REGION_DEBOUNCE_MS)
+                .mapNotNull { provinceInView(it, ProvinceCatalog.allProvinces) }
+                .collect { code ->
+                    if (code in loadedProvinces.value) return@collect
+                    loadedProvinces.update { it + code }
+                    // Lỗi (mất mạng) thì bỏ khỏi tập để lần sau dừng lại ở tỉnh này còn tải lại
+                    posts.refreshRegionPosts(RegionLevel.PROVINCE.name, code, MAP_REGION_LIMIT)
+                        .onFailure { loadedProvinces.update { it - code } }
+                }
         }
     }
 
@@ -412,7 +457,9 @@ class MapViewModel @Inject constructor(
         val zoom = state.camera.zoom
 
         val countablePosts = filteredPosts()
-        val filteredBubbles = mapBubblesFromPosts(countablePosts, zoom, friendIds)
+        val filteredBubbles = mapBubblesFromPosts(countablePosts, zoom, friendIds) { code ->
+            ProvinceCatalog.findByCode(code)?.let { it.lat to it.lng }
+        }
         // Lọc Bạn bè: chỉ địa danh có ảnh của bạn; còn lại hiện cả địa danh chưa có ảnh (mời người đầu tiên)
         val catalog = if (state.audienceFilter == MapAudienceFilter.FRIENDS) emptyList() else cachedLandmarks
         val countedLandmarks = landmarksForMap(catalog, countablePosts, posts.now())

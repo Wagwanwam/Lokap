@@ -792,5 +792,16 @@ service cloud.firestore {
           && getAfter(docPath('posts', postId)).data.reportCount == get(docPath('posts', postId)).data.reportCount + 1;
       }
     }
+
+    // Hai khu dưới đây chia việc từ 14/12/2026: mỗi bên chỉ sửa trong khu của mình (kế hoạch Bước 0).
+    // Đường dẫn chưa có `match` nào thì Firestore từ chối mặc định.
+
+    // ===== BẮT ĐẦU KHU COLLAB (ChatGPT: trips, studio, twinshot) =====
+    // Test: tests/collab.rules.test.js
+    // ===== HẾT KHU COLLAB =====
+
+    // ===== BẮT ĐẦU KHU THÀNH PHỐ (Claude: history, reviewers) =====
+    // Test: tests/city.rules.test.js
+    // ===== HẾT KHU THÀNH PHỐ =====
   }
 }

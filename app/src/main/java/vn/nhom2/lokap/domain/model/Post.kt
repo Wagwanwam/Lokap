@@ -46,7 +46,9 @@ data class Post(
     val sendState: PostSendState,
     /** Tab Bạn bè: ảnh công khai mà người này (mình hoặc bạn bè) đã đăng lại; null = bài gốc. */
     val repostedBy: User? = null,
-    val repostedAt: Instant? = null
+    val repostedAt: Instant? = null,
+    /** Lúc đăng (ghi lên máy); null = nguồn không có, coi như takenAt. Chi tiết bài tách ngày chụp / ngày đăng. */
+    val createdAt: Instant? = null
 )
 
 /** Số lượt đăng lại của 1 bài và mình đã đăng lại chưa. */

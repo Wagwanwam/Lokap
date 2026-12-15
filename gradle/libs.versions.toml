@@ -23,6 +23,8 @@ hilt = "2.59.2"
 androidxHilt = "1.4.0"
 room = "2.8.5"
 work = "2.12.0"
+# Widget ảnh bạn bè (mục 1): bản ổn định mới nhất; kiểm mv= bằng javap trước khi nâng
+glance = "1.2.0"
 # Giữ tương thích Kotlin 2.2.10; BoM 35.x kéo Firebase Auth/Analytics có metadata Kotlin 2.4.
 firebaseBom = "34.12.0"
 # Plugin đọc app/google-services.json → resource cho Firebase SDK (bản Firebase Console đang hướng dẫn)
@@ -87,6 +89,7 @@ androidx-room-runtime = { group = "androidx.room", name = "room-runtime", versio
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
+androidx-glance-appwidget = { group = "androidx.glance", name = "glance-appwidget", version.ref = "glance" }
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-auth = { group = "com.google.firebase", name = "firebase-auth" }
 firebase-analytics = { group = "com.google.firebase", name = "firebase-analytics" }

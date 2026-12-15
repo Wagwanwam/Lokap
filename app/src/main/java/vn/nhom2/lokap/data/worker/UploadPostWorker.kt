@@ -10,6 +10,12 @@ import vn.nhom2.lokap.data.repository.PostUploader
 import vn.nhom2.lokap.data.repository.UploadOutcome
 
 /**
+ * Chỉ gửi bài khi tài khoản đang đăng nhập chính là tác giả. Chưa có phiên (null) hoặc đã đổi tài khoản
+ * trên cùng máy → không gửi (mục 17, docx D04).
+ */
+fun canUploadAs(currentUid: String?, authorId: String): Boolean = currentUid != null && currentUid == authorId
+
+/**
  * Gửi bài chạy nền (tài liệu "Luồng đăng bài" bước 5–7): upload ảnh lên Cloudinary (public_id = postId)
  * rồi ghi `posts/{postId}` lên Firestore với cùng postId, nên thử lại nhiều lần cũng không tạo bài trùng.
  * Chỉ chạy khi có mạng; lỗi mạng tự thử lại, quá 5 lần → FAILED, Feed hiện nút Thử lại.

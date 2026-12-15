@@ -21,6 +21,7 @@ import java.util.Date
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+import vn.nhom2.lokap.data.worker.canUploadAs
 import vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH
 import vn.nhom2.lokap.data.local.ReportedPostStore
 import vn.nhom2.lokap.data.location.ProvinceCatalog
@@ -58,6 +59,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import vn.nhom2.lokap.core.image.ImageProcessor
+import vn.nhom2.lokap.core.image.StampRenderer
 import vn.nhom2.lokap.core.notifications.PushTrigger
 import vn.nhom2.lokap.data.local.LocalCache
 import vn.nhom2.lokap.data.local.PostDao
@@ -463,6 +465,26 @@ class FirestorePostRepository @Inject constructor(
         hasMore
     }
 
+    override suspend fun unsentCount(): Int =
+        auth.currentUser.value?.id?.let { dao.countUnsent(it) } ?: 0
+
+    override suspend fun loadOlderPublicPosts(limit: Long): Result<Boolean> = appCall {
+        val me = requireMe()
+        val oldest = dao.oldestPublicFeedVisibleAt() ?: return@appCall false
+        val blocked = graph.blockedIds(me.id)
+        // Cùng index với feed công khai (audience, status, publicVisibleAt). Mốc < bài cũ nhất đã hiện nên
+        // luôn trước giờ server: rules (publicVisibleAt <= request.time) cho phép.
+        val all = posts
+            .whereEqualTo(Fs.AUDIENCE, AUDIENCE_PUBLIC)
+            .whereEqualTo(Fs.STATUS, Fs.ACTIVE)
+            .whereLessThan(Fs.PUBLIC_VISIBLE_AT, Timestamp(Date(oldest)))
+            .orderBy(Fs.PUBLIC_VISIBLE_AT, Query.Direction.DESCENDING)
+            .limit(limit)
+            .get().await().documents
+        storeServerPosts(all.filterNot { it.getString(Fs.AUTHOR_ID) in blocked }, me.id, inPublicFeed = true)
+        all.size >= limit.toInt()
+    }
+
     override suspend fun setPostLandmark(postId: String, landmark: Landmark?): Result<Unit> = appCall {
         val me = requireMe()
         val local = dao.getById(postId)
@@ -543,8 +565,14 @@ class FirestorePostRepository @Inject constructor(
         // Đọc lúc chụp (EXIF) trước khi ghi file mới: ảnh thư viện chụp hôm trước không ghi thành "vừa chụp"
         val (prepared, capturedAt) = withContext(Dispatchers.Default) {
             val source = File(draft.imagePath)
-            val shotAt = imageProcessor.capturedAt(source)
-            imageProcessor.prepareForUpload(source, File(localCache.pendingImagesDir, "$postId.jpg")) to shotAt
+            val style = draft.decoration
+            val shotAt = imageProcessor.capturedAt(source) ?: style.fallbackTime.toEpochMilli().takeIf { style.enabled }
+            val output = File(localCache.pendingImagesDir, "$postId.jpg")
+            imageProcessor.prepareForUpload(source, output) { square ->
+                if (!style.enabled) square else StampRenderer().render(
+                    square, style.template, style.stamp, Instant.ofEpochMilli(checkNotNull(shotAt)), style.placeLabel
+                )
+            } to shotAt
         }
         if (auth.currentUser.value?.id != me.id) {
             prepared.delete()
@@ -759,7 +787,8 @@ class FirestorePostRepository @Inject constructor(
         val local = dao.getById(postId) ?: return UploadOutcome.DONE
         // WorkManager có thể khởi động trước khi Firebase khôi phục xong hồ sơ.
         val me = auth.currentUser.value ?: return UploadOutcome.RETRY
-        if (local.authorId != me.id) return UploadOutcome.DONE
+        // Đăng xuất rồi người khác đăng nhập: bài cũ không được gửi dưới tên người mới (docx D04)
+        if (!canUploadAs(me.id, local.authorId)) return UploadOutcome.DONE
         return try {
             if (local.sendState == DELETING) {
                 mutations.run(postId) {
@@ -1073,7 +1102,8 @@ class FirestorePostRepository @Inject constructor(
         publicVisibleAt = publicVisibleAt?.let(Instant::ofEpochMilli),
         reactions = decodeReactions(reactionsJson).map { Reaction(it.emoji, it.count) },
         myReaction = myReaction,
-        sendState = enumOr(sendState, PostSendState.SENT)
+        sendState = enumOr(sendState, PostSendState.SENT),
+        createdAt = Instant.ofEpochMilli(createdAt)
     )
 
     private inline fun <reified T : Enum<T>> enumOr(value: String, default: T): T =

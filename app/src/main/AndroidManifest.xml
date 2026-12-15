@@ -62,6 +62,19 @@
             </intent-filter>
         </activity>
 
+        <!-- Widget ảnh mới nhất của bạn bè (mục 1) -->
+        <receiver
+            android:name=".widget.FriendPhotoWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_friend_photo_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/friend_photo_widget_info" />
+        </receiver>
+
         <!-- WorkManager khởi tạo trong LokapApp (HiltWorkerFactory) thay cho initializer mặc định.
              Giữ InitializationProvider (merge) vì thư viện khác (lifecycle, emoji…) cũng dùng androidx.startup. -->
         <provider

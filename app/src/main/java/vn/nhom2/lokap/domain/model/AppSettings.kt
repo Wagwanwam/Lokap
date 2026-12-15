@@ -7,5 +7,7 @@ data class AppSettingsData(
     val notifyReactions: Boolean = true,
     val notifyMessages: Boolean = true,
     val notifyFriendRequests: Boolean = true,
-    val showOnline: Boolean = true
+    val showOnline: Boolean = true,
+    /** Tỉnh quê chọn lúc tạo hồ sơ (chỉ đọc ở đây): Khám phá ưu tiên bài gần (mục 13), không dùng GPS. */
+    val homeProvinceCode: String? = null
 )

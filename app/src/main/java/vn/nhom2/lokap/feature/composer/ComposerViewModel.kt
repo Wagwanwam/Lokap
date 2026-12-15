@@ -20,6 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import vn.nhom2.lokap.data.location.ProvinceCatalog
 import vn.nhom2.lokap.data.location.PublicPlaceSearch
 import vn.nhom2.lokap.domain.model.Audience
+import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.model.LocationLevel
 import vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH
 import vn.nhom2.lokap.domain.model.Place
@@ -31,6 +32,7 @@ import vn.nhom2.lokap.domain.repository.LocationRepository
 import vn.nhom2.lokap.domain.repository.PostDraft
 import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.domain.repository.SettingsRepository
+import vn.nhom2.lokap.domain.repository.SocialRepository
 
 /**
  * Soạn bài: gửi qua PostRepository.createPost (lưu bài "Đang gửi" vào máy rồi upload nền).
@@ -43,7 +45,8 @@ class ComposerViewModel @Inject constructor(
     private val posts: PostRepository,
     private val location: LocationRepository,
     private val landmarks: LandmarkRepository,
-    private val settings: SettingsRepository
+    private val settings: SettingsRepository,
+    private val social: SocialRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -60,11 +63,19 @@ class ComposerViewModel @Inject constructor(
     private var placeDetailJob: Job? = null
     private var landmarkJob: Job? = null
     private var locationJob: Job? = null
-    /** Mức vị trí mặc định đã đọc ở lần đầu; thử lại vị trí không hỏi server lần nữa. */
+    /** Mức vị trí muốn dùng: mặc định đọc ở lần đầu, hoặc mức người dùng vừa chọn trong menu. Thử lại không hỏi server. */
     private var preferredLevel: LocationLevel? = null
 
     init {
         loadLocation()
+        viewModelScope.launch {
+            social.graph.collect { graph ->
+                val friends = graph.usersWith(FriendStatus.FRIENDS)
+                    .map { DirectRecipient(it.id, it.displayName) }
+                    .sortedBy { it.name.lowercase() }
+                _uiState.update { it.copy(friendOptions = friends) }
+            }
+        }
     }
 
     /** [userInitiated]: người dùng chạm nhãn vị trí để thử lại → báo lỗi nếu vẫn không lấy được. */
@@ -87,6 +98,8 @@ class ComposerViewModel @Inject constructor(
                 }
                 return@launch
             }
+            // Áp mức trước khi gọi GPS: nhãn và menu đã đúng mức trong lúc định vị
+            _uiState.update { if (it.isLandmarkMode) it else it.copy(locationLevel = preferred) }
             val located = location.currentLocation()
             val loc = located.getOrNull()
             val resolved = loc?.let { location.resolveRegion(it.lat, it.lng) }
@@ -108,9 +121,11 @@ class ComposerViewModel @Inject constructor(
             }
             if (_uiState.value.isLandmarkMode) return@launch
             deviceLocation = loc
-            val level = if (preferred == LocationLevel.WARD && region.wardCode.isNullOrBlank()) {
+            // Người dùng có thể đã đổi mức trong lúc định vị
+            val wanted = preferredLevel ?: preferred
+            val level = if (wanted == LocationLevel.WARD && region.wardCode.isNullOrBlank()) {
                 LocationLevel.PROVINCE
-            } else preferred
+            } else wanted
             _uiState.update { state ->
                 state.copy(
                     locationStatus = LocationAcquisitionState.READY,
@@ -136,7 +151,7 @@ class ComposerViewModel @Inject constructor(
     fun initDirectRecipient(recipient: DirectRecipient) {
         _uiState.update { state ->
             if (state.isLandmarkMode || state.directRecipient != null) state
-            else state.copy(directRecipient = recipient, audience = Audience.DIRECT)
+            else state.copy(directRecipient = recipient, audience = Audience.DIRECT, isDirectLocked = true)
         }
     }
 
@@ -192,14 +207,45 @@ class ComposerViewModel @Inject constructor(
             }
 
             is ComposerAction.OnSelectLocationLevel -> {
+                _uiState.update { it.copy(isLevelMenuOpen = false) }
                 val current = _uiState.value
                 if (current.isLandmarkMode) return
+                if (action.level == LocationLevel.COUNTRY && current.locationStatus == LocationAcquisitionState.FETCHING) {
+                    // Toàn quốc: dừng định vị đang chạy để kết quả GPS không ghi đè lựa chọn
+                    locationJob?.cancel()
+                    preferredLevel = LocationLevel.COUNTRY
+                    _uiState.update {
+                        it.copy(
+                            locationLevel = LocationLevel.COUNTRY,
+                            locationStatus = LocationAcquisitionState.UNAVAILABLE,
+                            canRetryLocation = false,
+                            isPlaceSheetOpen = false
+                        )
+                    }
+                    return
+                }
                 if (current.locationStatus != LocationAcquisitionState.READY &&
                     action.level != LocationLevel.COUNTRY
                 ) {
+                    if (current.isSubmitting) return
+                    // Chưa có vị trí (mặc định Toàn quốc, hoặc lần trước lỗi): người dùng chủ động chọn mức → định vị
+                    preferredLevel = action.level
+                    if (current.locationStatus == LocationAcquisitionState.UNAVAILABLE) {
+                        _uiState.update {
+                            it.copy(
+                                locationLevel = action.level,
+                                locationStatus = LocationAcquisitionState.FETCHING,
+                                canRetryLocation = false
+                            )
+                        }
+                        loadLocation(userInitiated = true)
+                    } else {
+                        _uiState.update { it.copy(locationLevel = action.level) }
+                    }
                     return
                 }
                 if (action.level == LocationLevel.WARD && current.currentWardCode.isBlank()) return
+                preferredLevel = action.level
                 placeDetailJob?.cancel()
                 placeSearchJob?.cancel()
                 val openSheet = action.level == LocationLevel.PLACE && current.selectedPlace == null
@@ -210,6 +256,27 @@ class ComposerViewModel @Inject constructor(
                     )
                 }
                 if (openSheet) searchPlaces(current.placeSearchQuery)
+            }
+
+            is ComposerAction.OnSelectDirectRecipient -> {
+                val current = _uiState.value
+                if (current.isDirectLocked || current.isLandmarkMode || current.isSubmitting) return
+                val chosen = action.recipient
+                if (chosen == null) {
+                    _uiState.update { it.copy(directRecipient = null, audience = Audience.FRIENDS) }
+                    return
+                }
+                // Chỉ gửi riêng cho người đang là bạn (rules cũng chặn)
+                val friend = current.friendOptions.firstOrNull { it.id == chosen.id } ?: return
+                _uiState.update { it.copy(directRecipient = friend, audience = Audience.DIRECT) }
+            }
+
+            ComposerAction.OnOpenLevelMenu -> {
+                _uiState.update { if (it.isLandmarkMode) it else it.copy(isLevelMenuOpen = true) }
+            }
+
+            ComposerAction.OnDismissLevelMenu -> {
+                _uiState.update { it.copy(isLevelMenuOpen = false) }
             }
 
             ComposerAction.OnOpenPlaceSheet -> {
@@ -314,6 +381,7 @@ class ComposerViewModel @Inject constructor(
 
         val draft = PostDraft(
             imagePath = state.imagePath,
+            decoration = state.decoration(),
             caption = state.caption.trim().ifEmpty { null },
             audience = state.audience,
             recipientId = state.directRecipient?.id,
