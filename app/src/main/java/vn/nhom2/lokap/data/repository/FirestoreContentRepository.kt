@@ -331,6 +331,9 @@ class FirestoreContentRepository @Inject constructor(
                     NotificationType.NEW_POST -> "đã chia sẻ một khoảnh khắc mới"
                     NotificationType.POST_HIDDEN -> if (rawType == LANDMARK_HIDDEN) "Địa danh bạn tạo đã bị ẩn vì bị nhiều người báo cáo"
                         else "Bài viết của bạn đã bị ẩn vì bị nhiều người báo cáo"
+                    NotificationType.TWINSHOT_INVITE -> "mời bạn chụp TwinShot"
+                    NotificationType.TWINSHOT_SCHEDULE -> "vừa cập nhật lịch TwinShot"
+                    NotificationType.TWINSHOT_READY -> "đã sẵn sàng chụp TwinShot"
                 }
                 AppNotification(d.id, type, actor, d.getString("postId"), listOfNotNull(actor?.displayName, text).joinToString(" "),
                     d.getTimestamp("createdAt")?.toDate()?.toInstant() ?: Instant.now(), d.getBoolean("isRead") ?: false, d.getString("conversationId"))

@@ -95,10 +95,13 @@ command line), then redeploy: variables only reach new deployments. Without the 
 
 ### `POST /api/sign-upload`
 
-Request: `Authorization: Bearer <Firebase ID token>`, JSON `{"kind":"post"|"avatar","publicId":"..."}`.
+Request: `Authorization: Bearer <Firebase ID token>`, JSON
+`{"kind":"post"|"avatar"|"history"|"reshoot"|"twinshot","publicId":"..."}`.
 `post` needs `publicId` matching `^[A-Za-z0-9_-]{1,64}$` (the post id), `avatar` needs
-`^avatar_[0-9]{1,20}$`. The folder comes from the verified uid: `lokap/posts/<uid>` or
-`lokap/avatars/<uid>` (what `CloudinaryUploader` uses today); anything else in the body is ignored.
+`^avatar_[0-9]{1,20}$`; `history`, `reshoot` and `twinshot` need `^[0-9a-f]{32}$` (a UUID without
+dashes, lowercase). The folder comes from the verified uid: `lokap/posts/<uid>`, `lokap/avatars/<uid>`,
+`lokap/history/<uid>`, `lokap/reshoot/<uid>` or `lokap/twinshot/<uid>` (what `CloudinaryUploader`
+uses); anything else in the body is ignored.
 
 | Status | Body | When |
 | --- | --- | --- |
@@ -144,7 +147,7 @@ the job, and a call after full success changes nothing (`auth/user-not-found` is
 
 | Status | Body |
 | --- | --- |
-| 200 | `{"ok":true,"cloudinary":"deleted"\|"skipped_not_configured"\|"failed","images","imagesSkipped","posts","comments","reposts","messages","notifications","reactions","friendships","blocks","feedExclusions","trips"}` (numbers) |
+| 200 | `{"ok":true,"cloudinary":"deleted"\|"skipped_not_configured"\|"failed","images","imagesSkipped","posts","comments","reposts","messages","notifications","reactions","friendships","blocks","feedExclusions","trips","twinPairs","twinShots"}` (numbers) |
 | 401 | `{"error":"requires_recent_login"}` (sign in again) or `{"error":"unauthenticated"}` |
 | 409 | `{"error":"owns_trips"}`: transfer or close the owned trips first; nothing was deleted |
 | 405 / 429 | `method_not_allowed` / `rate_limited` (over 5 calls a minute) |
@@ -153,7 +156,8 @@ the job, and a call after full success changes nothing (`auth/user-not-found` is
 Order (`src/account-deletion.js`):
 
 1. **Cloudinary** (needs `imagePublicId` before the posts go): delete the posts' public ids (batches of
-   ≤ 100) and everything under `lokap/posts/<uid>/` and `lokap/avatars/<uid>/` (Admin API, basic auth,
+   ≤ 100) and everything under `lokap/posts/<uid>/`, `lokap/avatars/<uid>/`, `lokap/history/<uid>/` and
+   `lokap/reshoot/<uid>/` (Admin API, basic auth,
    `invalidate=true`). A post id is chosen by its author and rules only check that `imagePublicId` ends
    with it, so ids in another user's folder or named `avatar_*` are skipped (`imagesSkipped`). Trip photos
    come from `trips/*/uploads` reserved in the user's name, never by folder: the folder is shared. A
@@ -168,22 +172,38 @@ Order (`src/account-deletion.js`):
    `friendChanges/<uid>`. Trip data: `tripInvites` from or to the user, `kept` and `receipts`, then for each
    `tripUsers/<uid>/trips` entry the user's tenures (photos, grants, requests), the grants and requests tied to
    them in other tenures, covers showing the user's photos (with print consents), `ballots`, `words`, `printRequests` addressed to the user, `uploads`, `transfers`, `joinRequests`, `members`, and that index entry last.
-5. Every subcollection of `users/<uid>` (private, devices, notifications, chatPreferences, quota…), then
+5. City data (Đợt 4): the user's history copies (group `history`, `authorId`) with the reports others filed
+   on them; reports the user filed (group `historyReports`, `reporterId`, plus one pass over the group by
+   document id for reports written before that field existed); `reshootRequests` the user sent (`fromId`)
+   or received (`toId`) with both replies (unreadable once the friendship is gone; the friend's reply image
+   stays in the friend's folder, as when a request is withdrawn); `cityQuota/<uid>`.
+6. Every subcollection of `users/<uid>` (private, devices, notifications, chatPreferences, quota…), then
    one transaction: delete `usernames/*` pointing to the uid and `users/<uid>`, write
    `deletedAccounts/<uid>` `{deletedAt: serverTimestamp}`.
-6. `auth.deleteUser(uid)`.
+7. `auth.deleteUser(uid)`.
 
 **Kept on purpose:** landmarks the user created (others' photos are tagged to them, `createdBy` keeps
-the uid); closed trips, their stages and other members' photos; report ballots (`posts/*/reports/*`, `landmarks/*/reports/*`, including ballots under the
+the uid) and place profiles they edited as a reviewer (`updatedBy`, `changes/*.by`); closed trips, their stages and other members' photos; report ballots (`posts/*/reports/*`, `landmarks/*/reports/*`, including ballots under the
 user's deleted posts, as in the app's `deletePostTree`). Replies sent by the other person retain their text, but lose `replyTo` when it quotes the deleted user's photo,
 including old embedded URLs and captions. **Not touched:** the `conversations/<pair>` document (members, readAt), the user's `votes` on other people's comments,
 the uid inside friends' `viewerIds` and their posts' `notificationReceipts/<uid>`, `pushDeliveries`
 receipts (no contents) and Cloudinary images counted in `imagesSkipped`.
 
 Firestore indexes the queries need (`test/account-deletion.test.js` checks the query shapes):
-collection-group single-field indexes on `comments.authorId` and `notifications.actorId`; the existing
-composite `reposts (uid ASC, createdAt DESC)` collection group; everything else uses automatic
+collection-group single-field indexes on `comments.authorId`, `notifications.actorId`, `history.authorId`
+and `historyReports.reporterId`; the existing composite `reposts (uid ASC, createdAt DESC)` collection
+group; everything else (including the `historyReports` pass by name) uses automatic
 single-field indexes. Until they are deployed those steps fail with 503 `incomplete`.
+
+**TwinShot (Đợt 5)** runs between `friendships` and `blocks` (step `twinShot`). Shots
+(`twinPairs/<p>/sessions/<s>/shots/<uid>`) have no owner field, so they are found through `twinPairs` with
+`members` array-contains uid (automatic index): every session (paged) gets `shots/<uid>` deleted
+(`twinShots` counts those that existed). A pair still `invited` or `active` is ended in a transaction
+(`status: ended`, `endedAt` server time, `endedBy` uid, `endReason: unfriended`, as after an unfriend);
+the partner's `twinActive` lock is deleted only while it still points at that pair and generation.
+Then `twinActive/<uid>` and `twinClock/<uid>`. Step 1 also deletes everything under
+`lokap/twinshot/<uid>/` (counted in `images`). Kept: the partner's shots, sessions, and `journal/*`
+entries (references only; closed with the pair).
 
 A large account may not finish within 60 s; the page then shows "Chưa xoá xong" and the next click
 resumes. Each run costs roughly one read and one write per deleted document (Spark: 50,000 reads and
@@ -215,7 +235,7 @@ static output of this project (that is why `public/.gitkeep` exists) and `cleanU
    Cloud Firestore APIs.
 2. Firebase Console → Authentication → Settings → **Authorized domains** → add `lokap-push.vercel.app`
    (the production domain). Without it the Google button fails with `auth/unauthorized-domain`.
-3. Deploy the two collection-group indexes above (from `Lokap/firebase`) before using delete-account.
+3. Deploy the collection-group indexes above (from `Lokap/firebase`) before using delete-account.
 4. Cloudinary Console → Settings → Upload → Upload presets → the app's preset → **Signing mode: Signed**,
    but only **after every phone runs the new APK** that asks `/api/sign-upload` first. Old APKs upload
    unsigned and would fail once the preset is Signed. After the switch nobody can upload with only the
@@ -283,8 +303,10 @@ project's Firebase BoM 34.x / legacy `onMessageReceived` integration.
 
 Message previews use generic Vietnamese copy; private message/comment contents
 are never copied into FCM. `COMMENT` follows `notifyReactions`, `FRIEND_ACCEPTED`
-follows `notifyFriendRequests`, and `POST_HIDDEN` stays enabled. Other types use
-their corresponding existing preference. Deleted, read, expired and blocked-user
+follows `notifyFriendRequests`, and `POST_HIDDEN` stays enabled. `TWINSHOT_INVITE`,
+`TWINSHOT_SCHEDULE` and `TWINSHOT_READY` follow `notifyMessages` and, like `POST_HIDDEN`,
+carry a fixed body with no sender name (no activity, mode, message or image), title `TwinShot`.
+Other types use their corresponding existing preference. Deleted, read, expired and blocked-user
 notifications are skipped. Only enabled Android registrations refreshed within the
 last 60 days receive pushes.
 

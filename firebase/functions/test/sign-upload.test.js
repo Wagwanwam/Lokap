@@ -122,3 +122,20 @@ test('signs city history and reshoot uploads into the caller\'s own folders', as
     assert.equal((await call({ kind: 'reshoot', publicId })).status, 400, publicId);
   }
 });
+
+test('signs TwinShot uploads into the caller\'s own folder', async () => {
+  const { call } = harness();
+  const id = '0123456789abcdef0123456789abcdef';
+  const result = await call({ kind: 'twinshot', publicId: id });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.folder, 'lokap/twinshot/alice');
+  assert.equal(result.body.publicId, id);
+  assert.equal(result.body.overwrite, false);
+  assert.equal(result.body.signature, expectedSignature([
+    ['folder', 'lokap/twinshot/alice'], ['overwrite', 'false'], ['public_id', id], ['timestamp', '1765700000']
+  ], 'test-secret'));
+  for (const publicId of ['post-1', id.toUpperCase(), id + '0', '01234567-89ab-cdef-0123-456789abcdef',
+    '../bob/' + id, 'avatar_1765700000123']) {
+    assert.equal((await call({ kind: 'twinshot', publicId })).status, 400, publicId);
+  }
+});

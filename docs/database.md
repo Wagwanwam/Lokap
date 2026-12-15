@@ -58,6 +58,8 @@ users/{uid}/notifications/{id}    type, actorId, postId, conversationId, sourceI
   id cố định theo nguồn (14/12): message_<msgId>, comment_<commentId>, post_<postId>, reaction_<postId>_<uid người thả>,
   friendreq_<pairId>. Mời lại chỉ cập nhật createdAt và isRead trên cùng dòng trong giao dịch tạo lời mời.
   Biên nhận push vẫn dùng createTime gốc. Thả lại cảm xúc không tạo thêm thông báo nếu dòng cũ còn.
+  TwinShot (15/12) dùng twin_invite_<pairId>_<generation>, twin_sched_<scheduleId>_<version>,
+  twin_over_<scheduleId>_<day>_<version> và twin_ready_<sessionId>. postId và conversationId đều null.
   bị ẩn do báo cáo (14/12): hidden_<postId>_<số phiếu> (POST_HIDDEN), lmhidden_<landmarkId>_<số phiếu> (LANDMARK_HIDDEN),
   actorId = null (không lộ người báo cáo), chỉ tạo được cùng lệnh ghi phiếu đẩy nội dung từ active sang hidden
 deletedAccounts/{uid}             deletedAt — bia mộ khi xoá tài khoản; không ai đọc; có bia thì không tạo lại hồ sơ
@@ -380,7 +382,7 @@ Tư liệu ảnh cũ của địa danh. Rules ở khu THÀNH PHỐ, test ở `fi
 | --- | --- |
 | `reviewers/{uid}` | Tạo tay trên Firebase Console. Mỗi người chỉ `get` được document của chính mình; app dùng để hiện nút "Duyệt tư liệu". |
 | `landmarks/{landmarkId}/history/{historyId}` | `landmarkId, authorId, author{username, displayName, avatarUrl}, imageUrl, imagePublicId (lokap/history/<uid>/<historyId>), yearKind (exact, approx, range, unknown), yearFrom, yearTo, angle, story, originalAuthor, source, edition (original, restored, colorized), allowReshoot, status (pending, needs_info, approved, withdrawn), version, reviewedVersion, reviewNote, reviewedBy, reviewedAt, submittedAt, updatedAt, withdrawnBy, withdrawReason`. Không có trường vị trí nào. `historyId` là UUID bỏ gạch (32 ký tự hex) và cũng là public_id của ảnh. |
-| `landmarks/{landmarkId}/history/{historyId}/historyReports/{uid}` | `landmarkId, historyId, reason, createdAt`. Báo sai tư liệu đã duyệt: mỗi người một phiếu, không báo tư liệu của mình, không tự ẩn. Người duyệt đọc theo nhóm và xoá phiếu sau khi xử lý. |
+| `landmarks/{landmarkId}/history/{historyId}/historyReports/{uid}` | `landmarkId, historyId, reporterId (= uid, từ 15/12), reason, createdAt`. Báo sai tư liệu đã duyệt: mỗi người một phiếu, không báo tư liệu của mình, không tự ẩn. Người duyệt đọc theo nhóm và xoá phiếu sau khi xử lý. Người báo tìm (`reporterId == uid`, index nhóm) và rút được phiếu của mình. |
 | `cityQuota/{uid}` | `windowStart, count, lastLandmarkId, lastHistoryId, updatedAt`. Tối đa 10 tư liệu mỗi 24 giờ, tăng trong cùng lệnh ghi tạo tư liệu. |
 
 Vòng đời một tư liệu:
@@ -401,7 +403,7 @@ Index: `history (status, submittedAt)` phạm vi COLLECTION_GROUP cho hàng ch�
 
 Relay `sign-upload` nhận thêm `kind: history` và `kind: reshoot` (public_id là UUID bỏ gạch). Chưa deploy relay thì bản có relay sẽ báo "yêu cầu không hợp lệ" khi gửi tư liệu; chế độ Firebase Emulator dùng preset Unsigned như ảnh bài.
 
-Để sau: xoá tư liệu, phiếu báo sai và `cityQuota` khi xoá tài khoản (chờ Chuyến đi 2c gộp `account-deletion.js`); thông báo kết quả duyệt; làm mờ khuôn mặt hoặc biển số trong ảnh trước khi công khai.
+Xoá tài khoản (15/12, xem mục "Xoá tài khoản · dữ liệu Thành phố" ở phần 4c). Để sau: thông báo kết quả duyệt; làm mờ khuôn mặt hoặc biển số trong ảnh trước khi công khai.
 
 ## Thành phố đổi thay · phần 4b (15/12/2026)
 
@@ -435,4 +437,44 @@ Nơi cũ, tên cũ và gợi ý địa danh sau khi chụp.
 - **Camera**: CameraX riêng trong `feature/city` (không đụng màn Camera chính): ảnh cũ chồng lên với thanh độ mờ, "Góc khác" tắt ảnh chồng. Ảnh chụp ghi vào file tạm (`newImageDraft`), vẽ lại bỏ EXIF/GPS trước khi tải lên.
 - **Hộp thư**: dòng "Nhờ chụp tiếp" (số lời nhờ cần trả lời) phía trên danh sách hội thoại, không đổi `InboxViewModel`. Không có push cho lời nhờ ở bản đầu.
 
-Để sau: rút lời nhờ chỉ xoá document lời nhờ, ảnh trả lời trên Cloudinary và document `replies` của người kia còn lại (không ai đọc được nữa); xoá khi xoá tài khoản chờ Chuyến đi 2c; đăng bản ghép nhiều ảnh (cần xin phép các chủ ảnh) chưa làm.
+Để sau: rút lời nhờ chỉ xoá document lời nhờ, ảnh trả lời trên Cloudinary và document `replies` của người kia còn lại (không ai đọc được nữa); đăng bản ghép nhiều ảnh (cần xin phép các chủ ảnh) chưa làm.
+
+### Xoá tài khoản · dữ liệu Thành phố (15/12/2026)
+
+| Dữ liệu | Relay (`account-deletion.js`, bước `city`) | App tự xoá (relay không trả lời) |
+| --- | --- | --- |
+| Tư liệu của mình | Xoá cả cây, kèm phiếu người khác báo về tư liệu đó | Xoá document (truy vấn nhóm `history.authorId`); phiếu của người khác còn lại, người duyệt bỏ qua được |
+| Phiếu mình đã gửi | Theo `reporterId`, rồi quét thêm phiếu cũ chưa có trường này (id = uid) | Theo `reporterId` |
+| Lời nhờ "Chụp tiếp" | Lời nhờ mình gửi hoặc nhận: xoá cả lời nhờ lẫn mọi ảnh trả lời | Chạy **trước** khi xoá quan hệ bạn (chỉ liệt kê được theo cặp bạn còn): xoá ảnh trả lời của mình, xoá lời nhờ mình gửi; ảnh trả lời của bạn dưới lời nhờ đó còn lại nhưng không ai mở được |
+| `cityQuota/{uid}` | Xoá | Cùng giao dịch xoá hồ sơ (rules chỉ cho xoá khi hồ sơ biến mất) |
+| Ảnh Cloudinary | `lokap/history/<uid>/`, `lokap/reshoot/<uid>/`; ảnh của bạn bè giữ nguyên | Không xoá được (chưa có quyền quản trị) |
+
+Giữ lại: `reviewers` và `placeProfiles` kèm lịch sử sửa `changes` (hồ sơ nơi chung, không thuộc riêng ai). Phiếu gửi từ bản app cũ (không có `reporterId`) bị rules từ chối sau khi deploy rules 15/12.
+
+## TwinShot · phần 5a, 5b và 5c (15/12/2026)
+
+Hai người bạn hẹn giờ chụp, gửi mỗi người một ảnh và cùng quyết định có đưa buổi hẹn vào sách hay không.
+Luật nằm trong khu `TWINSHOT` của `firebase/firestore.rules`. Bộ kiểm thử nằm ở `firebase/tests/twinshot.rules.test.js`.
+
+`p` ghép hai UID theo thứ tự tăng dần, ngăn cách bằng dấu gạch dưới, trùng mã quan hệ bạn bè.
+`s` là mã lịch gồm 32 chữ số hex thường. `day` có dạng `yyyy-MM-dd` theo múi giờ lịch. `sid` ghép `s`, dấu gạch dưới và `day`.
+Trong bảng, các đường dẫn bắt đầu bằng dấu `/` nằm dưới `twinPairs/{p}`.
+
+| Đường dẫn | Dữ liệu và điều kiện chính |
+| --- | --- |
+| `twinActive/{uid}` | `pairId, generation`. Một người chỉ được có một khoá. Mở khoá cùng giao dịch kết thúc liên kết hoặc khi khoá đã cũ. |
+| `twinPairs/{p}` | `members, inviterId, status, generation, friendSince, scopeVersion, invitedAt, acceptedAt, endedAt, endedBy, endReason`. Chuyển từ `invited` sang `active` hoặc `ended`. Mời lại tăng `generation`. |
+| `/schedules/{s}` | `generation, activity, title, prompt, mode, startLocal, zoneId, startAt, durationMin, relayHours, repeat, version, proposedBy, awaiting, acceptedVersion, status, replaces, fromDay, endDay, replacedBy, createdAt, updatedAt, updatedBy`. Lặp `none/daily/weekly`. Hai người phải đồng ý cùng phiên bản. |
+| `/schedules/{s}/overrides/{day}` | `startLocal, startAt, cancelled, version, proposedBy, awaiting, acceptedVersion, status, updatedAt, updatedBy`. Đổi giờ hoặc huỷ một lần trước khi có phòng. |
+| `/sessions/{sid}` | `generation, scheduleVersion, activity, title, mode, windowSec, startAt, durationMin, relayHours, deadline, ready, armedAt, submitted, withdrawn, switchVotes, status, createdAt`. Trạng thái lưu gồm `waiting, armed, done, withdrawn`. Ứng dụng tự suy ra hết hạn. |
+| `/sessions/{sid}/shots/{uid}` | `imageUrl, imagePublicId, capturedAtDevice, clockOffsetMs, utcOffsetMin, submittedAt, message, cityLabel`. Tác giả chỉ tạo một lượt. Ảnh nằm ở `lokap/twinshot/{uid}/{requestId}` trên Cloudinary. |
+| `/journal/{sid}` | `generation, day, activity, title, members, createdAt, exportConsent`. Tạo cùng lượt thứ hai. Đọc ảnh và lời nhắn từ hai lượt gốc. Rút ảnh xoá mục nhật ký cùng các lựa chọn in và xuất. |
+| `twinClock/{uid}` | Chỉ chủ tài khoản ghi và đọc mốc giờ máy chủ `at` để ước lượng độ lệch đồng hồ. |
+
+- **Quyền đọc.** Cặp đang mở khi trạng thái là `active`, quan hệ bạn bè còn `accepted` và `acceptedAt` khớp `friendSince`. Khi ngừng liên kết, huỷ bạn hoặc chặn, nhật ký chung đóng. Người gửi vẫn đọc được ảnh của chính mình. Kết bạn và liên kết lại không mở lại nhật ký cũ.
+- **Lịch.** “Từ hôm nay” tạo lịch thay thế. Khi người kia đồng ý, lịch trước nhận `endDay` và `replacedBy` trong cùng giao dịch. WorkManager nhắc trên từng máy, mặc định trước 15 phút. Thiết bị ngoại tuyến hoặc tiết kiệm pin có thể nhận nhắc trễ.
+- **Phòng.** Đồng thời đếm từ `armedAt + 5 giây`. Bí mật chỉ cho đọc ảnh bên kia sau khi đã gửi ảnh mình. Tiếp nối hết hạn sau `relayHours`. “Hẹn lần khác” tạo đề xuất một lần với mã mới. Giờ địa phương tính từ giờ chụp, độ lệch đồng hồ nếu có và `utcOffsetMin`. Chỉ người dùng tự điền tên thành phố. TwinShot không thu thập GPS.
+- **Sách Yêu xa.** Mỗi lần ghi chỉ cập nhật `exportConsent.{uid}.{PRINT|EXPORT_FILE}` của chính người đăng nhập, gồm `state` (`GRANTED` hoặc `DECLINED`), `scopeVersion = 1` và `updatedAt` của máy chủ. Quyền áp dụng cho cả ảnh và lời nhắn. Studio kiểm tra lại cả hai người cho đúng mục đích trước và sau khi dựng PDF, rồi kiểm tra lần nữa khi giao tệp.
+- **Trên máy.** Room `twinshot.db` tách ảnh chờ gửi, ảnh đã gửi, lựa chọn và lịch nhắc theo UID. Hết hạn giữ bản nháp. Sau khi đóng liên kết, tác giả có thể lưu ảnh đã gửi từ danh sách trên máy này. Rút ảnh không thu hồi bản đã lưu bên ngoài hay vô hiệu hoá URL Cloudinary đã biết.
+- **Truy vấn.** Lời mời dùng `members array-contains uid`. Lịch, buổi hẹn và nhật ký lọc theo `generation`, sắp xếp trên máy. Đọc từng ảnh theo UID, không liệt kê cả bộ ảnh. Không cần index ghép mới.
+- **Thông báo.** Ba loại `TWINSHOT_INVITE`, `TWINSHOT_SCHEDULE`, `TWINSHOT_READY` chỉ mang mã nguồn và thông tin thông báo chung. Push TwinShot đang tắt ở ứng dụng. Relay dùng câu cố định, không gửi URL ảnh hay lời nhắn.

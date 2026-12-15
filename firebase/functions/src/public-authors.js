@@ -27,7 +27,9 @@ async function exclusions(db, uid) {
 }
 
 export function createPublicAuthorsHandler({
-  db, verifyIdToken, now = Date.now, limiter = createRateLimiter({ maxRequests: 30, maxItems: 10_000 })
+  db, verifyIdToken, now = Date.now,
+  limiter = createRateLimiter({ maxRequests: 30, maxItems: 10_000 }),
+  maxScanSize = 4000
 }) {
   return async ({ method, authorization, body }) => {
     if (method !== 'POST') return jsonError(405, 'method_not_allowed');
@@ -45,7 +47,7 @@ export function createPublicAuthorsHandler({
       // The projection excludes publicVisibleAt, so it cannot be used as a cursor.
       // Expand only when exclusions consumed part of the page. Each pass is one
       // consistent snapshot and reads at most the requested window of author IDs.
-      for (let size = body.limit; ; size *= 2) {
+      for (let size = body.limit; ; size = Math.min(size * 2, maxScanSize)) {
         const page = await posts.limit(size).get();
         const authors = new Set();
         // Same posts, newest first: the app reads each one by id (Rules check it again), so it does not
@@ -58,7 +60,7 @@ export function createPublicAuthorsHandler({
           postIds.push(post.id);
           if (postIds.length === body.limit) break;
         }
-        if (postIds.length === body.limit || page.size < size) {
+        if (postIds.length === body.limit || page.size < size || size >= maxScanSize) {
           return { status: 200, body: { authors: [...authors], postIds } };
         }
       }

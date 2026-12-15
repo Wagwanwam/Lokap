@@ -29,6 +29,7 @@ import vn.nhom2.lokap.data.remote.CloudinaryUploader
 import vn.nhom2.lokap.data.remote.toAppException
 import vn.nhom2.lokap.data.remote.toAuthorMap
 import vn.nhom2.lokap.data.remote.toUser
+import vn.nhom2.lokap.data.repository.deleteMatching
 import vn.nhom2.lokap.data.repository.retryListen
 import vn.nhom2.lokap.data.repository.watch
 import vn.nhom2.lokap.domain.city.ApprovedHistory
@@ -263,6 +264,8 @@ class FirestoreCityRepository @Inject constructor(
         historyRef(item.landmarkId, item.id).collection(REPORTS).document(uid).set(mapOf(
             "landmarkId" to item.landmarkId,
             "historyId" to item.id,
+            // Rules bắt đúng người gửi; xoá tài khoản tìm lại phiếu của mình bằng trường này
+            "reporterId" to uid,
             "reason" to text.take(HistoryContent.NOTE_MAX),
             "createdAt" to FieldValue.serverTimestamp()
         )).await()
@@ -491,6 +494,31 @@ class FirestoreCityRepository @Inject constructor(
         private const val COUNT = "count"
         private const val SUBMITTED_AT = "submittedAt"
         private const val UPDATED_AT = "updatedAt"
+
+        private const val RESHOOT_BATCH = 200
+
+        /**
+         * Xoá tài khoản khi relay không trả lời: phần dữ liệu Thành phố rules cho chính chủ xoá.
+         * Gọi TRƯỚC khi xoá quan hệ bạn: lời nhờ "Chụp tiếp" chỉ liệt kê được theo cặp bạn còn (pairId in […]).
+         * Ảnh trả lời của bạn dưới lời nhờ của mình, phiếu người khác báo về tư liệu của mình và ảnh Cloudinary
+         * chỉ relay xoá được; mất lời nhờ / tư liệu cha thì không còn ai mở được chúng.
+         */
+        internal suspend fun deleteAccountData(db: FirebaseFirestore, uid: String, friendIds: Collection<String>) {
+            friendIds.filter { it != uid }.map { Reshoot.pairId(uid, it) }.distinct().sorted()
+                .chunked(Reshoot.PAIRS_PER_QUERY).forEach { pairs ->
+                    val requests = db.collection(RESHOOTS).whereIn(PAIR_ID, pairs).get(Source.SERVER).await().documents
+                    requests.chunked(RESHOOT_BATCH).forEach { page ->
+                        db.batch().apply {
+                            page.forEach { request ->
+                                delete(request.reference.collection(REPLIES).document(uid))
+                                if (request.getString("fromId") == uid) delete(request.reference)
+                            }
+                        }.commit().await()
+                    }
+                }
+            db.deleteMatching(db.collectionGroup(REPORTS).whereEqualTo("reporterId", uid))
+            db.deleteMatching(db.collectionGroup(HISTORY).whereEqualTo(AUTHOR_ID, uid))
+        }
 
         /** UUID bỏ gạch, chữ thường: khớp `^[0-9a-f]{32}$` trong rules và relay. */
         fun newId(): String = UUID.randomUUID().toString().replace("-", "")

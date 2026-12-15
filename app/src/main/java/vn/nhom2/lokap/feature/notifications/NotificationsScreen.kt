@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
@@ -58,6 +59,8 @@ import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.Route
+import vn.nhom2.lokap.core.navigation.TwinShotRoute
+import vn.nhom2.lokap.core.navigation.TwinShotSessionRoute
 import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.popBackStackSafely
 import vn.nhom2.lokap.domain.model.*
@@ -82,6 +85,9 @@ fun NavGraphBuilder.notificationsScreen(navController: NavController) {
             onNavigateToChat = { conversationId ->
                 navController.navigateSingleTop(Route.Chat(conversationId))
             },
+            onNavigateToTwinShot = { sessionId ->
+                navController.navigateSingleTop(sessionId?.let(::TwinShotSessionRoute) ?: TwinShotRoute)
+            },
             onNavigateBack = {
                 navController.popBackStackSafely()
             }
@@ -96,7 +102,8 @@ fun NotificationsRoute(
     onNavigateToInbox: () -> Unit,
     onNavigateToChat: (String) -> Unit,
     onNavigateBack: () -> Unit,
-    viewModel: NotificationsViewModel = hiltViewModel()
+    viewModel: NotificationsViewModel = hiltViewModel(),
+    onNavigateToTwinShot: (String?) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -108,6 +115,7 @@ fun NotificationsRoute(
                 NotificationsEffect.NavigateToFriends -> onNavigateToFriends()
                 NotificationsEffect.NavigateToInbox -> onNavigateToInbox()
                 is NotificationsEffect.NavigateToChat -> onNavigateToChat(effect.conversationId)
+                is NotificationsEffect.NavigateToTwinShot -> onNavigateToTwinShot(effect.sessionId)
                 NotificationsEffect.NavigateBack -> onNavigateBack()
                 is NotificationsEffect.ShowMessage -> {
                     snackbarHostState.currentSnackbarData?.dismiss()
@@ -730,6 +738,11 @@ private fun getNotificationBadgeConfig(
             iconTint = Color.White
         )
         NotificationType.POST_HIDDEN -> null
+        NotificationType.TWINSHOT_INVITE, NotificationType.TWINSHOT_SCHEDULE, NotificationType.TWINSHOT_READY -> BadgeConfig(
+            icon = Icons.Filled.Group,
+            containerColor = colors.accentLilac,
+            iconTint = Color.White
+        )
     }
 }
 

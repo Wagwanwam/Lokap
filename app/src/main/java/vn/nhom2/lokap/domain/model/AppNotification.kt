@@ -9,7 +9,10 @@ enum class NotificationType {
     FRIEND_REQUEST,
     FRIEND_ACCEPTED,
     NEW_MESSAGE,
-    POST_HIDDEN
+    POST_HIDDEN,
+    TWINSHOT_INVITE,
+    TWINSHOT_SCHEDULE,
+    TWINSHOT_READY
 }
 
 @Immutable

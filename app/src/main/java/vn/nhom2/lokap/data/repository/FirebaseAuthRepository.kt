@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.data.repository
 
+import vn.nhom2.lokap.domain.twinshot.TwinPairCloser
 import android.content.Context
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
@@ -20,6 +21,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import vn.nhom2.lokap.data.local.ReportedPostStore
+import vn.nhom2.lokap.data.city.FirestoreCityRepository
 import vn.nhom2.lokap.data.remote.RelayClient
 import com.google.firebase.firestore.Query
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -81,7 +83,9 @@ class FirebaseAuthRepository @Inject constructor(
     private val imageProcessor: ImageProcessor,
     private val relay: RelayClient,
     private val reportedPosts: ReportedPostStore,
-    private val trips: dagger.Lazy<TripAccount>
+    private val trips: dagger.Lazy<TripAccount>,
+    // Đợt 5: đóng liên kết TwinShot + dọn dữ liệu TwinShot khi xoá tài khoản
+    private val twin: dagger.Lazy<TwinPairCloser> = dagger.Lazy { TwinPairCloser.None }
 ) : AuthRepository {
 
     private val firebaseAuth: FirebaseAuth get() = firebaseAuthLazy.get()
@@ -400,6 +404,7 @@ class FirebaseAuthRepository @Inject constructor(
         } catch (e: Exception) {
             Log.w(TAG, "Chưa dọn hết nháp Chuyến đi trên máy", e)
         }
+        twin.get().forget(user.uid)
         clearGoogleCredentialState()
         sessionLock.withLock { setSignedOut() }
         // Tài khoản đã xoá cùng mọi bài: không giữ hàng chờ xoá của tài khoản này trên máy
@@ -474,11 +479,17 @@ class FirebaseAuthRepository @Inject constructor(
         }
         val relationships = db.collection(Fs.FRIENDSHIPS).whereArrayContains(Fs.PAIR_USERS, uid)
             .get(Source.SERVER).await().documents
+        // Thành phố: lời nhờ "Chụp tiếp" chỉ tìm được khi còn là bạn, nên dọn trước khi xoá quan hệ.
+        val friends = relationships.filter { it.getString(Fs.STATUS) == Fs.ACCEPTED }
+            .mapNotNull { pair -> (pair.get(Fs.PAIR_USERS) as? List<*>)?.filterIsInstance<String>()?.firstOrNull { it != uid } }
+        FirestoreCityRepository.deleteAccountData(db, uid, friends)
         relationships.forEach { relationship ->
             val members = relationship.get(Fs.PAIR_USERS) as List<*>
             val other = members.filterIsInstance<String>().single { it != uid }
             removeFriendship(db, uid, other)
+            twin.get().end(other)
         }
+        twin.get().purgeOwnData(uid)
         db.collection(Fs.BLOCKS).whereEqualTo(Fs.BLOCKER, uid).get(Source.SERVER).await()
             .documents.forEach { block -> db.removeBlock(uid, requireNotNull(block.getString(Fs.BLOCKED))) }
         // Bình luận và lượt đăng lại trên bài của người khác (bài của mình đã xoá cả cây ở trên)
@@ -503,6 +514,8 @@ class FirebaseAuthRepository @Inject constructor(
             tx.delete(userRef.collection(Fs.PRIVATE).document(Fs.PROFILE))
             // Bộ đếm hạn mức địa danh: rules chỉ cho xoá cùng lệnh xoá hồ sơ
             tx.delete(userRef.collection("quota").document("landmarks"))
+            // Hạn mức gửi tư liệu Thành phố: cũng chỉ xoá được cùng lệnh xoá hồ sơ
+            tx.delete(db.collection("cityQuota").document(uid))
             tx.delete(userRef)
             // Bia mộ (rules bắt buộc kèm lệnh xoá hồ sơ): không ai tạo lại hồ sơ cho uid này để đưa số bạn về 0
             tx.set(db.collection("deletedAccounts").document(uid), mapOf("deletedAt" to FieldValue.serverTimestamp()))

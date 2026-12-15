@@ -23,6 +23,13 @@ import vn.nhom2.lokap.domain.collab.TripRepository
 import vn.nhom2.lokap.domain.model.UsagePurpose
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.studio.*
+import vn.nhom2.lokap.domain.twinshot.TwinEntry
+import vn.nhom2.lokap.domain.twinshot.TwinJournalReader
+import vn.nhom2.lokap.domain.twinshot.TwinStanding
+import vn.nhom2.lokap.domain.twinshot.TwinUse
+import vn.nhom2.lokap.domain.twinshot.shareable
+import vn.nhom2.lokap.domain.twinshot.toPair
+import vn.nhom2.lokap.domain.twinshot.urls
 
 data class BookUi(
     val info: BookInfo? = null,
@@ -59,7 +66,9 @@ data class BookUi(
 @HiltViewModel
 class BookViewModel @Inject constructor(
     private val auth: AuthRepository, private val mine: MyStudio, private val group: GroupStudio,
-    private val trips: TripRepository, private val press: Press
+    private val trips: TripRepository, private val press: Press,
+    /** Nhật ký TwinShot (mẫu 05). None = sách không có ảnh TwinShot nào dùng được, như trước 5c. */
+    private val twin: TwinJournalReader = TwinJournalReader.None
 ) : ViewModel() {
     private class Rival(val version: Int, val book: Book)
 
@@ -82,6 +91,13 @@ class BookViewModel @Inject constructor(
     private val sizes = mutableMapOf<String, Pixels?>()
     /** Lần xuất gần nhất và đúng nội dung đã vẽ. Màn có thể nạp lại trong lúc chọn chỗ lưu. */
     private var exported: Pair<ExportJob, Book>? = null
+    /** Buổi TwinShot của cặp đang mở, chỉ để hiện ảnh trong sách riêng. Quyền in/xuất luôn hỏi lại qua [standing]. */
+    private var twinEntries: List<TwinEntry> = emptyList()
+    private var twinAsked: Set<String> = emptySet()
+    private data class TwinReview(
+        val sessions: Set<String>, val purpose: UsagePurpose, val result: Map<String, TwinStanding>
+    )
+    private var twinChecked: TwinReview? = null
 
     private var watch: Job? = null
     private var follower: Job? = null
@@ -129,6 +145,7 @@ class BookViewModel @Inject constructor(
     private fun forget() {
         shelf = null; saved = null; rival = null; album = null
         own = emptyList(); fetched = Fetched(); asks = emptyList()
+        twinEntries = emptyList(); twinAsked = emptySet(); twinChecked = null
         past.clear()
     }
 
@@ -222,14 +239,60 @@ class BookViewModel @Inject constructor(
         val group = album
         val photos = group?.photos.orEmpty() + fetched.photos.values
         val words = fetched.words.mapValues { it.value.text }
-        val material = if (trip == null) Material(own.associate { it.shot.ref to it.path })
+        val books = if (trip == null) listOfNotNull(book, state.value.trial, state.value.old) else emptyList()
+        val sessions = books.flatMapTo(mutableSetOf()) { it.twinSessions() }
+        val twins = twinEntries.filter { it.sessionId in sessions }
+        val visible = twins.mapTo(mutableSetOf()) { it.sessionId }
+        val material = if (trip == null) Material(
+            own.associate { it.shot.ref to it.path } + buildMap { twins.forEach { putAll(it.urls()) } },
+            buildMap { books.forEach { putAll(it.twinWords(visible)) } }
+        )
             else Material(photos.associate { PhotoRef(it.id, it.authorJoin) to it.url }, words, BookQr.text(trip!!, id))
         state.update { ui ->
             ui.copy(book = book, base = base, dirty = book != null && book != saved, undo = past.isNotEmpty(),
-                material = material, source = group?.source(words.keys) ?: Source(shots = own.map { it.shot }),
-                names = group?.members?.associate { it.joinId to it.name }.orEmpty())
+                material = material,
+                source = group?.source(words.keys) ?: Source(shots = own.map { it.shot }, pairs = twins.map { it.toPair() }),
+                names = group?.members?.associate { it.joinId to it.name } ?: twinNames(sessions))
         }
         check()
+        if (trip == null) loadTwins(sessions)
+    }
+
+    /** Đọc nhật ký một lần cho các buổi mới xuất hiện trong sách, rồi vẽ lại với URL vừa đọc. */
+    private fun loadTwins(sessions: Set<String>) {
+        val missing = sessions - twinAsked
+        if (missing.isEmpty()) return
+        twinAsked += missing
+        fetching?.cancel()
+        fetching = viewModelScope.launch {
+            twin.entries(uid!!).onSuccess { entries ->
+                twinEntries = entries.filter { it.sessionId in twinAsked && it.shareable() }.sortedBy { it.day }
+                show()
+            }.onFailure {
+                if (it is CancellationException) throw it
+                twinAsked = twinEntries.mapTo(mutableSetOf()) { entry -> entry.sessionId }
+                state.update { ui -> ui.copy(notice = "Chưa tải được nhật ký đôi. Kiểm tra kết nối mạng.") }
+            }
+        }
+    }
+
+    /** Quyền của các buổi TwinShot trên trang. [fresh] = hỏi lại máy chủ (lúc xuất); màn kiểm tra dùng lại kết quả cũ. */
+    private suspend fun standing(book: Book, purpose: UsagePurpose, fresh: Boolean): Map<String, TwinStanding> {
+        val sessions = book.twinPrinted()
+        if (sessions.isEmpty()) return emptyMap()
+        twinChecked?.takeIf { !fresh && it.sessions == sessions && it.purpose == purpose }?.let { return it.result }
+        val now = twin.standing(uid!!, sessions, purpose).getOrElse {
+            if (it is CancellationException) throw it
+            return sessions.associateWith { TwinStanding(TwinUse.GONE) }
+        }
+        twinChecked = TwinReview(sessions, purpose, now)
+        val gone = sessions.filterTo(mutableSetOf()) { now[it] == null || now[it]?.use == TwinUse.GONE }
+        if (gone.isNotEmpty()) {
+            // Không để ảnh, lời nhắn và nguồn thử mẫu cũ trên màn sau khi rút ảnh hoặc đóng liên kết.
+            twinEntries = twinEntries.filterNot { it.sessionId in gone }
+            state.update { it.withoutTwins(gone) }
+        }
+        return now
     }
 
     /** Ảnh ngoài phần album đã tải và câu kể được hỏi riêng theo quyền của chính người xem. */
@@ -269,7 +332,7 @@ class BookViewModel @Inject constructor(
         val purpose = ui.purpose ?: return
         checking?.cancel()
         checking = viewModelScope.launch {
-            val verdicts = if (trip == null) emptyList() else book.verdicts(purpose, recipients(), live(), asks)
+            val verdicts = if (trip == null) book.twinVerdicts(standing(book, purpose, fresh = false)) else book.verdicts(purpose, recipients(), live(), asks)
             val issues = inspect(book, verdicts, ui.material)
             state.update { it.copy(verdicts = verdicts, issues = issues) }
         }
@@ -400,6 +463,7 @@ class BookViewModel @Inject constructor(
     }
 
     fun review(purpose: UsagePurpose) {
+        twinChecked = null
         state.update { it.copy(purpose = purpose, file = false) }
         refresh()
     }
@@ -426,12 +490,25 @@ class BookViewModel @Inject constructor(
 
     /** Hỏi lại máy chủ mỗi lần gọi. Trả về cả ảnh và câu kể vừa đọc để vẽ đúng thứ đã kiểm. */
     private suspend fun gate(book: Book, version: Int, purpose: UsagePurpose): Pair<List<Issue>, Material> {
-        val t = trip ?: return state.value.material.let { inspect(book, emptyList(), it) to it }
+        val t = trip ?: return mineGate(book, purpose)
         val now = group.standing(uid!!, t, id, book.pages.flatMap { it.items() })
         check(now.info.final == version) { "Sách vừa được sửa. Chốt lại trước khi xuất." }
         val material = Material(now.fetched.photos.values.associate { PhotoRef(it.id, it.authorJoin) to it.url },
             now.fetched.words.mapValues { it.value.text }, BookQr.text(t, id))
         return inspect(book, book.verdicts(purpose, now.recipients, now.fetched.live(), now.asks), material) to material
+    }
+
+    /** Sách riêng: chỉ ảnh TwinShot cần hỏi. URL lấy từ đúng lần hỏi quyền này để in đúng thứ đã kiểm. */
+    private suspend fun mineGate(book: Book, purpose: UsagePurpose): Pair<List<Issue>, Material> {
+        val base = state.value.material
+        if (book.twinPrinted().isEmpty()) return inspect(book, emptyList(), base) to base
+        val now = standing(book, purpose, fresh = true)
+        val verdicts = book.twinVerdicts(now)
+        val allowed = now.filterValues { it.use == TwinUse.OK }
+        val urls = buildMap { allowed.values.forEach { putAll(it.urls) } }
+        val material = Material(base.photos.filterKeys { it.twinSession() == null } + urls, book.twinWords(allowed.keys))
+        state.update { it.copy(verdicts = verdicts) }
+        return inspect(book, verdicts, material) to material
     }
 
     private fun exporter(book: Book, target: ExportJob): BookExport {
@@ -461,7 +538,8 @@ class BookViewModel @Inject constructor(
         check(!ui.dirty && ui.clash == null) { "Lưu sách trước khi xuất" }
         check(ui.personal || album?.me?.canEdit == true) { "Chỉ chủ và chủ biên xuất được" }
         check(ui.personal || ui.info?.final == ui.base) { "Chốt sách trước khi xuất" }
-        val words = gate(book, ui.base, purpose).second.words
+        // Lời nhắn TwinShot thuộc bản sách này. BookExport vẫn hỏi quyền trước và sau khi vẽ.
+        val words = if (ui.personal) book.twinWords(book.twinPrinted()) else gate(book, ui.base, purpose).second.words
         val target = ExportJob(id, ui.base, purpose, words.toSortedMap().toString())
         exported = target to book
         report(exporter(book, target).run(target))
@@ -480,6 +558,11 @@ class BookViewModel @Inject constructor(
         val result = try {
             // Máy có thể cắt mạng của app ở nền: đợi sách nạp lại rồi mới hỏi quyền.
             withTimeoutOrNull(RELOAD_WAIT) { state.first { it.book != null || it.missing } }
+            // Sách nhóm: gate() so với bản đã chốt. Màn vừa nạp lại nên không dựa vào ui.file.
+            val ui = state.value
+            check(!ui.personal || (ui.file && ui.base == target.version && !ui.dirty && ui.purpose == target.purpose)) {
+                "Sách vừa thay đổi. Xuất lại trước khi lưu."
+            }
             exporter(book, target).deliver(target) { press.copy(it, uri) }
         } catch (e: Exception) {
             withContext(NonCancellable) { press.discard(uri) }

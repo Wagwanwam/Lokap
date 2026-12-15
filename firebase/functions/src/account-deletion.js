@@ -6,11 +6,33 @@ export const REACTION_EMOJIS = Object.freeze(['😍', '😂', '🔥', '😮', '�
 export const PAGE_SIZE = 200;
 /** Posts deleted in parallel per page; each one lists and deletes its own subcollections. */
 export const POST_PAGE_SIZE = 20;
+/** Bounded parallelism for independent per-conversation, per-trip, and per-friendship cleanups. */
+const CLEANUP_CONCURRENCY = 8;
+
+async function runPool(items, concurrency, worker) {
+  if (!items.length) return [];
+  const results = new Array(items.length);
+  let next = 0;
+  async function loop() {
+    while (next < items.length) {
+      const idx = next++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, loop));
+  return results;
+}
 /** Report ballots stay under a deleted post by policy (same as the app's deletePostTree). */
 export const KEPT_POST_COLLECTIONS = Object.freeze(['reports']);
 
-/** Cloudinary folders that only ever hold this user's uploads (see CloudinaryUploader and api/sign-upload). */
-export const userImagePrefixes = (uid) => [`lokap/posts/${uid}/`, `lokap/avatars/${uid}/`];
+/**
+ * Cloudinary folders that only ever hold this user's uploads (see CloudinaryUploader and api/sign-upload):
+ * posts, avatar, city history copies (Đợt 4a) and reshoot replies (Đợt 4c). Friends' reshoot replies stay in
+ * their own folders, as when a request is withdrawn.
+ */
+export const userImagePrefixes = (uid) => [
+  `lokap/posts/${uid}/`, `lokap/avatars/${uid}/`, `lokap/history/${uid}/`, `lokap/reshoot/${uid}/`
+];
 
 // Only signed user layouts and legacy flat post ids belong to account cleanup.
 // A post's imagePublicId alone never establishes ownership of shared trip media.
@@ -42,7 +64,10 @@ export class AccountDeletionError extends Error {
  *
  * Order: verify no unclosed owned trips → Cloudinary (needs the posts' imagePublicId) → own posts → comments, reposts, sent messages,
  * caused notifications and reactions elsewhere → friendships (accepted: the friend's friendCount − 1 in the
- * same transaction) → blocks, feedExclusions, friendChanges → trip data → users/{uid} subcollections → one transaction
+ * same transaction) → TwinShot (open pairs ended, own shots, twinActive and twinClock) → blocks, feedExclusions,
+ * friendChanges → trip data → city data (history copies with the
+ * reports filed on them, reports the user filed, reshoot requests either way with their replies, cityQuota)
+ * → users/{uid} subcollections → one transaction
  * deleting usernames + users/{uid} and writing the deletedAccounts tombstone → Firebase Auth user.
  *
  * Kept on purpose: landmarks the user created (other people's photos hang on them) and report ballots
@@ -102,25 +127,31 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
   // Reservations are written by the relay only, so their uid proves who uploaded. The folder is shared:
   // never delete trip images by prefix.
   async function collectTripImageIds(uid) {
-    const ids = [];
-    for (const trip of (await tripIndex(uid).select().get()).docs) {
+    const trips = (await tripIndex(uid).select().get()).docs;
+    const perTrip = await runPool(trips, CLEANUP_CONCURRENCY, async (trip) => {
       const uploads = await db.collection('trips').doc(trip.id).collection('uploads')
         .where('uid', '==', uid).select().get();
-      for (const upload of uploads.docs) ids.push(`lokap/trips/${trip.id}/${upload.id}`);
-    }
-    return ids;
+      return uploads.docs.map((upload) => `lokap/trips/${trip.id}/${upload.id}`);
+    });
+    return perTrip.flat();
   }
 
   async function deleteCloudinaryImages(uid, counts) {
     if (!cloudinary) return 'skipped_not_configured';
     try {
-      const ids = await collectImageIds(uid);
+      const [ids, tripIds] = await Promise.all([collectImageIds(uid), collectTripImageIds(uid)]);
       const owned = ids.filter((id) => ownedPublicId(uid, id));
       counts.imagesSkipped = ids.length - owned.length;
-      counts.images += await cloudinary.deleteByPublicIds([...owned, ...await collectTripImageIds(uid)]);
-      for (const prefix of userImagePrefixes(uid)) counts.images += await cloudinary.deleteByPrefix(prefix);
-      // Voice kèm ảnh: cùng folder bài, loại "video" của Cloudinary.
-      counts.audio = await cloudinary.deleteByPrefix(`lokap/posts/${uid}/`, 'video');
+      const [byIds, prefixCounts, audioCount, twinShotCount] = await Promise.all([
+        cloudinary.deleteByPublicIds([...owned, ...tripIds]),
+        Promise.all(userImagePrefixes(uid).map((prefix) => cloudinary.deleteByPrefix(prefix))),
+        // Voice kèm ảnh: cùng folder bài, loại "video" của Cloudinary.
+        cloudinary.deleteByPrefix(`lokap/posts/${uid}/`, 'video'),
+        // TwinShot (Đợt 5): this folder only ever holds the user's own shots (sign-upload kind "twinshot").
+        cloudinary.deleteByPrefix(`lokap/twinshot/${uid}/`)
+      ]);
+      counts.images += byIds + prefixCounts.reduce((sum, n) => sum + n, 0) + twinShotCount;
+      counts.audio = audioCount;
       return 'deleted';
     } catch (error) {
       warn('Cloudinary cleanup failed, Firestore deletion continues:', reason(error));
@@ -147,30 +178,8 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     }
   }
 
-  async function deleteSentMessages(uid) {
-    const conversations = await db.collection('conversations').where('members', 'array-contains', uid).select().get();
-    let count = 0;
-    for (const conversation of conversations.docs) {
-      const messages = conversation.ref.collection('messages');
-      count += await deleteMatching(messages.where('senderId', '==', uid));
-      // A reply belongs to the other person. Preserve its text and remove the reference
-      // including imageUrl/caption snapshots stored by old clients, even for a post already gone.
-      const replies = messages.where('replyTo.authorId', '==', uid).select().limit(PAGE_SIZE);
-      for (;;) {
-        const { docs } = await replies.get();
-        if (!docs.length) break;
-        const batch = db.batch();
-        for (const doc of docs) batch.update(doc.ref, 'replyTo', FieldValue.delete());
-        await batch.commit();
-        if (docs.length < PAGE_SIZE) break;
-      }
-    }
-    return count;
-  }
-
-  async function removeReactions(uid) {
-    const field = new FieldPath('reactions', uid);
-    const page = db.collection('posts').where(field, 'in', [...REACTION_EMOJIS]).select().limit(PAGE_SIZE);
+  async function deleteFieldMatching(query, field) {
+    const page = query.select().limit(PAGE_SIZE);
     let count = 0;
     for (;;) {
       const { docs } = await page.get();
@@ -184,12 +193,28 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     }
   }
 
+  async function deleteSentMessages(uid) {
+    const conversations = await db.collection('conversations').where('members', 'array-contains', uid).select().get();
+    const counts = await runPool(conversations.docs, CLEANUP_CONCURRENCY, async (conversation) => {
+      const messages = conversation.ref.collection('messages');
+      const deletedCount = await deleteMatching(messages.where('senderId', '==', uid));
+      // Run after deleteMatching so self-replies are already deleted and never hit NOT_FOUND on update.
+      await deleteFieldMatching(messages.where('replyTo.authorId', '==', uid), 'replyTo');
+      return deletedCount;
+    });
+    return counts.reduce((sum, n) => sum + n, 0);
+  }
+
+  async function removeReactions(uid) {
+    const field = new FieldPath('reactions', uid);
+    return deleteFieldMatching(db.collection('posts').where(field, 'in', [...REACTION_EMOJIS]), field);
+  }
+
   // Re-read inside the transaction: the friend may unfriend or accept concurrently.
   async function deleteFriendships(uid) {
     const links = await db.collection('friendships').where('users', 'array-contains', uid).select().get();
-    let count = 0;
-    for (const link of links.docs) {
-      const deleted = await db.runTransaction(async (tx) => {
+    const results = await runPool(links.docs, CLEANUP_CONCURRENCY, (link) =>
+      db.runTransaction(async (tx) => {
         const pair = await tx.get(link.ref);
         if (!pair.exists) return false;
         const users = pair.get('users');
@@ -202,10 +227,67 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
         }
         tx.delete(pair.ref);
         return true;
+      })
+    );
+    return results.filter(Boolean).length;
+  }
+
+  /**
+   * TwinShot (Đợt 5), run after the friendships are gone and before blocks. A shot lives at
+   * twinPairs/{p}/sessions/{s}/shots/{uid} with no owner field, so shots are found through the user's pairs
+   * (members array-contains: automatic index). Every session gets a blind delete of shots/{uid} (also catching a
+   * shot written after the read); only the ones that existed are counted. A pair still invited or active is ended
+   * like an unfriend, and the partner's twinActive lock goes only while it still points at this pair and
+   * generation (the rules' condition). Journal entries stay (references only, closed with the pair). Pairs stay
+   * findable by members, so a retry redoes only what is left. Cloudinary lokap/twinshot/<uid>/ goes in
+   * deleteCloudinaryImages.
+   */
+  async function deleteTwinShotData(uid) {
+    const result = { twinPairs: 0, twinShots: 0 };
+    const pairs = await db.collection('twinPairs').where('members', 'array-contains', uid).select().get();
+    for (const pair of pairs.docs) {
+      const sessions = pair.ref.collection('sessions').select().limit(PAGE_SIZE);
+      let last = null;
+      for (;;) {
+        const { docs } = await (last ? sessions.startAfter(last) : sessions).get();
+        if (docs.length) {
+          const shots = docs.map((session) => session.ref.collection('shots').doc(uid));
+          const found = typeof db.getAll === 'function'
+            ? await db.getAll(...shots)
+            : await Promise.all(shots.map((shot) => shot.get()));
+          const batch = db.batch();
+          for (const shot of shots) batch.delete(shot);
+          await batch.commit();
+          result.twinShots += found.filter((shot) => shot.exists).length;
+        }
+        if (docs.length < PAGE_SIZE) break;
+        last = docs.at(-1);
+      }
+      const ended = await db.runTransaction(async (tx) => {
+        const current = await tx.get(pair.ref); // re-read: select() returned no fields
+        if (!current.exists || !['invited', 'active'].includes(current.get('status'))) return false;
+        const generation = current.get('generation');
+        const members = Array.isArray(current.get('members')) ? current.get('members') : [];
+        const other = members.find((id) => typeof id === 'string' && id && id !== uid);
+        if (other) {
+          const lockRef = db.collection('twinActive').doc(other);
+          const lock = await tx.get(lockRef); // every read before the first write
+          if (lock.exists && lock.get('pairId') === pair.id && lock.get('generation') === generation) {
+            tx.delete(lockRef);
+          }
+        }
+        tx.update(pair.ref, {
+          status: 'ended', endedAt: FieldValue.serverTimestamp(), endedBy: uid, endReason: 'unfriended'
+        });
+        return true;
       });
-      if (deleted) count++;
+      if (ended) result.twinPairs++;
     }
-    return count;
+    const batch = db.batch();
+    batch.delete(db.collection('twinActive').doc(uid));
+    batch.delete(db.collection('twinClock').doc(uid)); // clock probes, keyed by uid
+    await batch.commit();
+    return result;
   }
 
   // The trip itself, its stages and everything other members added stay.
@@ -247,6 +329,50 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     return docs.length;
   }
 
+  /**
+   * Đợt 4 (Thành phố). History copies go with the reports others filed on them (reviewers would otherwise see
+   * reports for a copy that no longer exists). Reports the user filed are found by reporterId; ones written before
+   * that field existed are found by their id (= reporter uid) with one pass over the group.
+   * Reshoot requests the user sent or received are unreadable once the friendship is gone, so the whole request
+   * goes, with both replies. Landmarks and place profiles stay (other people's photos and history hang on them).
+   */
+  async function deleteCityData(uid) {
+    const counts = { history: 0, historyReports: 0, reshoots: 0 };
+    const history = db.collectionGroup('history').where('authorId', '==', uid).select().limit(POST_PAGE_SIZE);
+    for (;;) {
+      const { docs } = await history.get();
+      await Promise.all(docs.map((doc) => deleteTree(doc.ref)));
+      counts.history += docs.length;
+      if (docs.length < POST_PAGE_SIZE) break;
+    }
+    counts.historyReports = await deleteMatching(db.collectionGroup('historyReports').where('reporterId', '==', uid));
+    const legacy = db.collectionGroup('historyReports').select('reporterId').limit(PAGE_SIZE);
+    let last = null;
+    for (;;) {
+      const { docs } = await (last ? legacy.startAfter(last) : legacy).get();
+      const mine = docs.filter((doc) => doc.id === uid);
+      if (mine.length) {
+        const batch = db.batch();
+        for (const doc of mine) batch.delete(doc.ref);
+        await batch.commit();
+        counts.historyReports += mine.length;
+      }
+      if (docs.length < PAGE_SIZE) break;
+      last = docs.at(-1);
+    }
+    for (const field of ['fromId', 'toId']) {
+      const requests = db.collection('reshootRequests').where(field, '==', uid).select().limit(POST_PAGE_SIZE);
+      for (;;) {
+        const { docs } = await requests.get();
+        await Promise.all(docs.map((doc) => deleteTree(doc.ref)));
+        counts.reshoots += docs.length;
+        if (docs.length < POST_PAGE_SIZE) break;
+      }
+    }
+    await db.collection('cityQuota').doc(uid).delete();
+    return counts;
+  }
+
   async function deleteProfile(uid) {
     const userRef = db.collection('users').doc(uid);
     // private, devices, notifications, chatPreferences… (whatever exists, nested included)
@@ -264,7 +390,7 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     if (typeof uid !== 'string' || !uid) throw new TypeError('uid is required');
     const counts = {
       images: 0, imagesSkipped: 0, audio: 0, posts: 0, comments: 0, reposts: 0, messages: 0, notifications: 0,
-      reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0
+      reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0, history: 0, historyReports: 0, reshoots: 0
     };
     let step = 'trips';
     let cloudinaryState;
@@ -290,6 +416,8 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
       counts.reactions = await removeReactions(uid);
       step = 'friendships';
       counts.friendships = await deleteFriendships(uid);
+      step = 'twinShot';
+      Object.assign(counts, await deleteTwinShotData(uid));
       step = 'blocks';
       counts.blocks = await deleteMatching(db.collection('blocks').where('blockerId', '==', uid))
         + await deleteMatching(db.collection('blocks').where('blockedId', '==', uid));
@@ -299,6 +427,8 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
       await db.collection('friendChanges').doc(uid).delete();
       step = 'tripData';
       counts.trips = await deleteTripData(uid);
+      step = 'city';
+      Object.assign(counts, await deleteCityData(uid));
       step = 'profile';
       await deleteProfile(uid);
       step = 'auth';
