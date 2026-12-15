@@ -1,0 +1,68 @@
+{
+  "mau": "doi-minh",
+  "trang": "chinh",
+  "kho": "vuong",
+  "nen": "#FDF2F8",
+  "phong_phu": "Mali",
+  "anh": [
+    {
+      "x": 0.049711,
+      "y": 0.063062,
+      "w": 0.389,
+      "h": 0.425,
+      "xoay": -1.35,
+      "bo_goc": 0,
+      "vien_trang": 0.009
+    },
+    {
+      "x": 0.060195,
+      "y": 0.507939,
+      "w": 0.389,
+      "h": 0.425,
+      "xoay": -1.35,
+      "bo_goc": 0,
+      "vien_trang": 0.009
+    }
+  ],
+  "chu": [
+    {
+      "ten": "Dòng chung",
+      "x": 0.508,
+      "y": 0.0775,
+      "w": 0.312,
+      "h": 0.091,
+      "co": 27,
+      "dam": true,
+      "canh": "giua",
+      "phong": "phu",
+      "mau": "#BE185D",
+      "xoay": 0
+    },
+    {
+      "ten": "Lời của người thứ nhất",
+      "x": 0.509,
+      "y": 0.273,
+      "w": 0.428,
+      "h": 0.2605,
+      "co": 13,
+      "dam": false,
+      "canh": "trai",
+      "phong": "chinh",
+      "mau": "#18181B",
+      "xoay": 0
+    },
+    {
+      "ten": "Lời của người thứ hai",
+      "x": 0.509,
+      "y": 0.641,
+      "w": 0.428,
+      "h": 0.2605,
+      "co": 13,
+      "dam": false,
+      "canh": "trai",
+      "phong": "chinh",
+      "mau": "#18181B",
+      "xoay": 0
+    }
+  ]
+}

@@ -27,6 +27,7 @@ import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.data.studio.BookPainter
 import vn.nhom2.lokap.domain.studio.*
 import vn.nhom2.lokap.feature.trip.PrivateImage
+import vn.nhom2.lokap.feature.trip.tripDates
 
 private const val MAX_TEXT = 600
 private val tintNames = listOf("Giấy kem", "Giấy hồng", "Giấy xanh dương", "Giấy xanh lá")
@@ -38,34 +39,67 @@ internal fun PageEditor(ui: BookUi, page: Page, change: (Page) -> Unit) {
     var picking by rememberSaveable(page.id) { mutableStateOf(false) }
     val book = ui.book ?: return
     val number = book.pages.indexOfFirst { it.id == page.id } + 1
+    androidx.activity.compose.BackHandler(picking) { picking = false }
     if (picking) return PhotoPicker(ui, page, { picking = false }) { ref ->
         slot?.let { change(page.copy(photos = if (ref == null) page.photos - it else page.photos + (it to Placed(ref)))) }
         picking = false
     }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PageView(book, page, number, ui.material, editing = true, Modifier.widthIn(max = CardMaxWidth)) { slot = it }
-        if (page.frames().isNotEmpty()) {
-            val chosen = slot
-            if (chosen == null) Text("Chạm một ô ảnh trên trang để đổi")
-            else SlotTools(page, chosen, change) { picking = true }
-        }
-        page.texts().forEachIndexed { i, box ->
-            val line = page.lines[i] ?: Line()
-            fun write(next: Line) = change(page.copy(lines = if (next.blank) page.lines - i else page.lines + (i to next)))
-            // Lời nhắn trong sách nhóm là của chính người viết, chủ biên chỉ chọn đặt của ai.
-            if (box.member && !ui.personal) WordChoice(ui, box, line, ::write)
-            else OutlinedTextField(line.text, { write(Line(it.take(MAX_TEXT))) }, Modifier.fillMaxWidth(), label = { Text(box.hint) })
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
-            BookPainter.tints.forEachIndexed { i, color ->
-                Box(Modifier.size(48.dp).clickable(role = Role.RadioButton) { change(page.copy(tint = i)) }
-                    .semantics { contentDescription = tintNames[i]; selected = page.tint == i }, contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(36.dp).clip(CircleShape).background(Color(color)).border(if (page.tint == i) 3.dp else 1.dp,
-                        if (page.tint == i) LokapTheme.colors.primary else LokapTheme.colors.outline, CircleShape))
+    var tab by rememberSaveable(page.id) { mutableIntStateOf(if (page.frames(book).isEmpty()) 1 else 0) }
+    val controls: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier.imePadding().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth()) {
+                listOf("Ảnh", "Chữ", "Giấy").forEachIndexed { i, label ->
+                    Tab(tab == i, { tab = i }, Modifier.weight(1f).background(
+                        if (tab == i) LokapTheme.colors.primarySoft else Color.Transparent), text = { Text(label) },
+                        selectedContentColor = LokapTheme.colors.primaryText,
+                        unselectedContentColor = LokapTheme.colors.textSecondary)
                 }
             }
-            FilterChip(page.serif, { change(page.copy(serif = !page.serif)) }, { Text("Chữ có chân") })
-            if (page.texts().any { it.stamp }) FilterChip(page.stamp, { change(page.copy(stamp = !page.stamp)) }, { Text("Con dấu") })
+            if (tab == 0) {
+                val chosen = slot
+                when {
+                    page.frames(book).isEmpty() -> Text("Trang này không có ô ảnh.")
+                    chosen == null -> Text("Chạm một ô ảnh trên trang để đổi")
+                    else -> SlotTools(page, chosen, change) { picking = true }
+                }
+            }
+            if (tab == 1 && page.texts(book).isEmpty()) Text("Trang này không có ô chữ.")
+            if (tab == 1) page.texts(book).forEachIndexed { i, box ->
+                val line = page.lines[i] ?: Line()
+                fun write(next: Line) = change(page.copy(lines = if (next.blank) page.lines - i else page.lines + (i to next)))
+                // Lời nhắn trong sách nhóm là của chính người viết, chủ biên chỉ chọn đặt của ai.
+                if (box.member && !ui.personal) WordChoice(ui, box, line, ::write)
+                else OutlinedTextField(line.text, { write(Line(it.take(MAX_TEXT))) }, Modifier.fillMaxWidth(), label = { Text(box.hint) })
+            }
+            if (tab == 2) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
+                val paper = ui.book?.let { page.design(it) }?.paperColor
+                BookPainter.tints.forEachIndexed { i, color ->
+                    Box(Modifier.size(48.dp).clickable(role = Role.RadioButton) { change(page.copy(tint = i)) }
+                        .semantics { contentDescription = if (i == 0 && paper != null) "Giấy theo mẫu" else tintNames[i]; selected = page.tint == i }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(36.dp).clip(CircleShape).background(Color(if (i == 0 && paper != null) paper else color)).border(if (page.tint == i) 3.dp else 1.dp,
+                            if (page.tint == i) LokapTheme.colors.primary else LokapTheme.colors.outline, CircleShape))
+                    }
+                }
+                FilterChip(page.serif, { change(page.copy(serif = !page.serif)) }, { Text("Chữ có chân") })
+                if (page.texts(book).any { it.stamp }) FilterChip(page.stamp, { change(page.copy(stamp = !page.stamp)) }, { Text("Con dấu") })
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp)) {
+        val wide = maxWidth >= 560.dp || androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val width = minOf(maxWidth * (if (wide) .46f else 1f),
+            maxHeight * (if (wide) 1f else .42f) * (book.paper.width / book.paper.height))
+        val preview: @Composable () -> Unit = {
+            PageView(book, page, number, ui.material, true, Modifier.width(width), slot) { slot = it; tab = 0 }
+        }
+        if (wide) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            preview()
+            controls(Modifier.weight(1f).fillMaxHeight())
+        } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            preview()
+            controls(Modifier.fillMaxWidth().weight(1f))
         }
     }
 }
@@ -137,7 +171,7 @@ private fun PhotoPicker(ui: BookUi, page: Page, close: () -> Unit, pick: (PhotoR
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
                     val days = shots.map { it.day.orEmpty() }.distinct().sorted()
-                    Filter("Ngày", days.associateWith { it.ifEmpty { "Không rõ ngày" } }, day) { day = it }
+                    Filter("Ngày", days.associateWith { if (it.isEmpty()) "Không rõ ngày" else tripDates(it) }, day) { day = it }
                     if (ui.source.legs.isNotEmpty()) Filter("Chặng", ui.source.legs.associate { it.id to it.name }, leg) { leg = it }
                     if (names.size > 1) Filter("Người chụp", names, author) { author = it }
                 }
@@ -148,7 +182,7 @@ private fun PhotoPicker(ui: BookUi, page: Page, close: () -> Unit, pick: (PhotoR
             Card(onClick = { pick(shot.ref) }) {
                 PrivateImage(ui.material.photos[shot.ref].orEmpty(), Modifier.fillMaxWidth().aspectRatio(1f))
                 val notes = listOfNotNull("Đã dùng".takeIf { shot.ref in used }, "Gần giống".takeIf { shot.ref in alike })
-                Text(notes.joinToString(" · ").ifEmpty { shot.day ?: "Không rõ ngày" }, Modifier.padding(6.dp),
+                Text(notes.joinToString(" · ").ifEmpty { shot.day?.let { tripDates(it) } ?: "Không rõ ngày" }, Modifier.padding(6.dp),
                     style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
         }
@@ -165,4 +199,11 @@ private fun Filter(label: String, options: Map<String, String>, chosen: String?,
             for ((key, name) in options) DropdownMenuItem({ Text(name) }, { choose(key); open = false })
         }
     }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun EditorPreview() {
+    val page = Page("sample", Layout.PAIR)
+    LokapTheme { PageEditor(BookUi(book = Book("Đôi mình", Template.LOVE, pages = listOf(page))), page) {} }
 }

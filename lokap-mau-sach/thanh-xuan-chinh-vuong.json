@@ -1,0 +1,64 @@
+{
+  "mau": "thanh-xuan",
+  "trang": "chinh",
+  "kho": "vuong",
+  "nen": "#EFF6FF",
+  "phong_phu": "Patrick Hand",
+  "anh": [
+    {
+      "x": 0.063,
+      "y": 0.167,
+      "w": 0.88,
+      "h": 0.388,
+      "xoay": 0,
+      "bo_goc": 0,
+      "vien_trang": 0.009
+    },
+    {
+      "x": 0.065,
+      "y": 0.598,
+      "w": 0.416,
+      "h": 0.2065,
+      "xoay": -1.45,
+      "bo_goc": 0,
+      "vien_trang": 0.009
+    },
+    {
+      "x": 0.525,
+      "y": 0.598,
+      "w": 0.416,
+      "h": 0.2065,
+      "xoay": 1.45,
+      "bo_goc": 0,
+      "vien_trang": 0.009
+    }
+  ],
+  "chu": [
+    {
+      "ten": "Tên chương",
+      "x": 0.1055,
+      "y": 0.042,
+      "w": 0.24,
+      "h": 0.083,
+      "co": 34,
+      "dam": true,
+      "canh": "trai",
+      "phong": "phu",
+      "mau": "#18181B",
+      "xoay": 0
+    },
+    {
+      "ten": "Câu kể",
+      "x": 0.0665,
+      "y": 0.8275,
+      "w": 0.87,
+      "h": 0.118,
+      "co": 13,
+      "dam": false,
+      "canh": "trai",
+      "phong": "chinh",
+      "mau": "#18181B",
+      "xoay": 0
+    }
+  ]
+}

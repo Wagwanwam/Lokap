@@ -1,13 +1,17 @@
 package vn.nhom2.lokap.feature.trip
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,22 +28,10 @@ import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.domain.collab.*
 import vn.nhom2.lokap.domain.model.ConsentState
 
-/** Phần bìa ở đầu album. */
 @Composable
-internal fun CoverHeader(
-    group: TripAlbum, ui: TripUi, choose: () -> Unit, preview: () -> Unit, action: (TripAction) -> Unit
-) {
-    group.coverPhoto()?.let {
-        PrivateImage(it.url,Modifier.fillMaxWidth().aspectRatio(16f/9f).clip(RoundedCornerShape(16.dp)))
-    }
-    if (!ui.busy) UnsavedCover(group,ui,action)
-    PrintRight(group,ui,action)
-    FlowRow(verticalArrangement=Arrangement.Center) {
-        if (group.me.canSend && !group.info.closed && group.photos.isNotEmpty()) TextButton(onClick=choose) {
-            Icon(Icons.Rounded.HowToVote,null); Text(if (group.me.canEdit) "Chọn bìa" else "Bầu bìa")
-        }
-        TextButton(onClick=preview) { Icon(Icons.AutoMirrored.Rounded.MenuBook,null); Text("Xem trước sách") }
-    }
+internal fun CoverHeader(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) {
+    if (!ui.busy) UnsavedCover(group, ui, action)
+    PrintRight(group, ui, action)
 }
 
 /** Bìa mình chọn chưa vào được album: mất mạng, hoặc người khác đã lưu trước. */
@@ -110,13 +102,15 @@ private fun PrintRight(group: TripAlbum, ui: TripUi, action: (TripAction) -> Uni
         }
     } else if (group.me.canEdit) when (state) {
         null -> if (open) TextButton(enabled=!ui.busy,onClick={ action(TripAction.AskPrint) }) {
-            Icon(Icons.Rounded.Print,null); Text("Xin quyền in bìa")
+            Icon(Icons.Rounded.Print,null); Spacer(Modifier.width(8.dp)); Text("Xin quyền in bìa")
         }
         ConsentState.PENDING -> Text("Đang chờ chủ ảnh cho in bìa")
         ConsentState.GRANTED -> Text("Bìa được phép in")
         else -> Text("Chủ ảnh không cho in bìa. Hãy chọn ảnh khác cho sách.")
     }
 }
+
+internal fun TripAlbum.mayChooseCover() = me.canEdit && !info.closed
 
 @Composable
 internal fun CoverChooser(group: TripAlbum, ui: TripUi, close: () -> Unit, action: (TripAction) -> Unit) {
@@ -132,40 +126,60 @@ internal fun CoverChooser(group: TripAlbum, ui: TripUi, close: () -> Unit, actio
     }
     val count = ui.votes?.let(group::tally).orEmpty()
     val voted = ui.votes?.get(group.me.joinId)
-    LazyVerticalGrid(columns=PhotoGridCells,contentPadding=PaddingValues(12.dp),
-        horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        item(span={ GridItemSpan(maxLineSpan) }) {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("Mỗi người một phiếu",Modifier.weight(1f))
-                IconButton(enabled=!ui.busy,onClick={ action(TripAction.Votes) }) {
-                    Icon(Icons.Rounded.Refresh,"Tải lại phiếu")
-                }
+    val colors = LokapTheme.colors
+    val edit = group.mayChooseCover()
+    val vote = !ui.busy && ui.votes != null && group.me.canSend && !group.info.closed
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    val cover = group.cover?.photo?.id
+    val candidate = group.photos.find { it.id == picked && it.id != cover }
+    val shape = RoundedCornerShape(12.dp)
+    val shade = Color.Black.copy(alpha = .68f)
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Mỗi người một phiếu", Modifier.weight(1f))
+            IconButton(enabled = !ui.busy, onClick = { action(TripAction.Votes) }) {
+                Icon(Icons.Rounded.Refresh, "Tải lại phiếu")
             }
         }
-        items(group.photos,key={ it.id }) { photo ->
-            val votes = count[photo.id] ?: 0
-            val chosen = photo.id == voted
-            Column(horizontalAlignment=Alignment.CenterHorizontally) {
-                Frame(photo,Modifier.fillMaxWidth().aspectRatio(1f))
-                TextButton(enabled=!ui.busy && ui.votes != null && !group.info.closed,
-                    onClick={ action(TripAction.Vote(photo)) },
-                    modifier=Modifier.heightIn(min=48.dp).semantics {
-                        contentDescription = (if (chosen) "Bỏ phiếu bầu" else "Bầu ảnh này") + ", $votes phiếu"
-                    }) {
-                    Icon(if (chosen) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,null,Modifier.size(24.dp))
-                    Text(" $votes")
-                }
-                if (group.me.canEdit && !group.info.closed) {
-                    if (photo.id == group.cover?.photo?.id) Text("Đang là bìa",Modifier.padding(vertical=12.dp))
-                    else TextButton(enabled=!ui.busy,onClick={
-                        action(TripAction.Cover(photo,base))
-                        close()
-                    }) { Text("Làm bìa") }
+        LazyVerticalGrid(GridCells.Fixed(2), Modifier.weight(1f),
+            contentPadding = PaddingValues(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(group.photos, key = { it.id }) { photo ->
+                val votes = count[photo.id] ?: 0
+                val chosen = photo.id == voted
+                val active = edit && candidate?.id == photo.id
+                val pick = if (edit && photo.id != cover) Modifier.semantics { selected = active }
+                    .clickable(enabled = !ui.busy, onClickLabel = "Chọn ảnh bìa") {
+                        picked = if (active) null else photo.id
+                    } else Modifier
+                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(shape)
+                    .then(if (active) Modifier.border(3.dp, colors.primary, shape) else Modifier).then(pick)) {
+                    Frame(photo, Modifier.fillMaxSize())
+                    Row(Modifier.align(Alignment.TopEnd).padding(6.dp)
+                        .clip(RoundedCornerShape(24.dp)).background(shade)
+                        .clickable(enabled = vote) { action(TripAction.Vote(photo)) }
+                        .heightIn(min = 48.dp).padding(horizontal = 10.dp)
+                        .semantics {
+                            contentDescription = (if (chosen) "Bỏ phiếu bầu" else "Bầu ảnh này") + ", $votes phiếu"
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (chosen) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null,
+                            tint = if (chosen) colors.primary else Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text("$votes", color = Color.White)
+                    }
+                    if (photo.id == cover) Text("Bìa", Modifier.align(Alignment.BottomStart).padding(8.dp)
+                        .background(shade, shape).padding(horizontal = 12.dp, vertical = 4.dp), color = Color.White)
                 }
             }
+            if (group.more) item(span = { GridItemSpan(maxLineSpan) }) {
+                TextButton({ action(TripAction.More) }, enabled = !ui.busy) { Text("Xem thêm") }
+            }
         }
-        if (group.more) item(span={ GridItemSpan(maxLineSpan) }) {
-            TextButton(onClick={ action(TripAction.More) }) { Text("Xem thêm") }
+        if (edit && candidate != null) Button({
+            action(TripAction.Cover(candidate, base))
+            close()
+        }, Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 48.dp), enabled = !ui.busy) {
+            Text("Đặt làm bìa")
         }
     }
 }
