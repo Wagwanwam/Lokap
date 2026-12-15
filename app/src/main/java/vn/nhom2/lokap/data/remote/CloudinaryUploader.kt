@@ -109,6 +109,10 @@ class CloudinaryUploader @Inject constructor(private val relay: RelayClient) {
     suspend fun uploadHistoryImage(file: File, uid: String, historyId: String): UploadedImage =
         upload(file, kind = "history", folder = "lokap/history/$uid", publicId = historyId)
 
+    /** Đợt 4c: ảnh trả lời lời nhờ chụp tiếp, chỉ hai người xem (public_id = id lời nhờ). */
+    suspend fun uploadReshootImage(file: File, uid: String, requestId: String): UploadedImage =
+        upload(file, kind = "reshoot", folder = "lokap/reshoot/$uid", publicId = requestId)
+
     suspend fun uploadAvatar(file: File, userId: String): UploadedImage =
         upload(file, kind = "avatar", folder = "lokap/avatars/$userId", publicId = "avatar_${System.currentTimeMillis()}")
 

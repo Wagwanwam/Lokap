@@ -55,9 +55,19 @@ class FusedLocationRepository @Inject constructor(
         DeviceLocation(
             lat = location.latitude,
             lng = location.longitude,
-            accuracyM = if (location.hasAccuracy()) location.accuracy else null
-        )
+            accuracyM = if (location.hasAccuracy()) location.accuracy else null,
+            fixElapsedMs = fixElapsedMs(location)
+        ).also { last = it }
     }
+
+    @Volatile private var last: DeviceLocation? = null
+
+    override fun lastFix(): DeviceLocation? = last
+
+    /** Lúc có vị trí theo đồng hồ khởi động; vị trí cũ không có mốc này thì quy đổi từ giờ thường. */
+    private fun fixElapsedMs(location: Location): Long =
+        if (location.elapsedRealtimeNanos > 0L) location.elapsedRealtimeNanos / 1_000_000L
+        else SystemClock.elapsedRealtime() - (System.currentTimeMillis() - location.time)
 
     override suspend fun resolveRegion(lat: Double, lng: Double): Result<ResolvedRegion> = call {
         val fromVietMap = if (vietMap.isConfigured) {

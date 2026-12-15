@@ -57,6 +57,8 @@ import vn.nhom2.lokap.domain.repository.DeviceLocation
 import vn.nhom2.lokap.domain.repository.LandmarkRepository
 import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.domain.repository.SocialRepository
+import vn.nhom2.lokap.feature.city.CityGhostPlacesButton
+import vn.nhom2.lokap.feature.city.ProvideCityNavigator
 import vn.nhom2.lokap.feature.landmark.AddLandmarkSheet
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.observeMapPosts
@@ -557,7 +559,8 @@ fun NavGraphBuilder.mapScreen(navController: NavController) {
                         }
                     )
             ) {
-                MapRoute(
+                // Nút "Nơi cũ" (Đợt 4b) mở màn Thành phố qua CompositionLocal
+                ProvideCityNavigator(navController) { MapRoute(
                     onNavigateToRegionAlbum = { album ->
                         if (wc.isExpanded) {
                             // Đang mở đúng album này (cùng bộ lọc) thì giữ nguyên, không dựng lại
@@ -583,7 +586,7 @@ fun NavGraphBuilder.mapScreen(navController: NavController) {
                             MainTab.PROFILE -> navController.navigateToTab(Route.Profile())
                         }
                     }
-                )
+                ) }
             }
 
             if (wc.isExpanded) {
@@ -952,6 +955,9 @@ fun MapScreen(
                         modifier = Modifier.size(26.dp)
                     )
                 }
+
+                // Đợt 4b: danh sách "Nơi cũ" (feature/city)
+                CityGhostPlacesButton(modifier = Modifier.graphicsLayer { alpha = locationAlpha })
 
                 MapPickerRow(hint = hint?.takeIf { it.first == MapPicker.AUDIENCE }?.second) {
                     val filtered = uiState.audienceFilter != MapAudienceFilter.ALL
