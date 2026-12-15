@@ -326,6 +326,7 @@ fun AppNavHost(
 
                     searchScreen(navController)
                     collabGraph(navController)
+                    cityGraph(navController)
                 }
 
                 // Gọi đủ tên gói: trong Box nằm trong Row, tên ngắn sẽ khớp RowScope.AnimatedVisibility (lỗi DSL scope)

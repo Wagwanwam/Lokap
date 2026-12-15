@@ -78,17 +78,20 @@ import vn.nhom2.lokap.domain.model.Landmark
 import vn.nhom2.lokap.domain.model.LandmarkPhotoTab
 import vn.nhom2.lokap.domain.model.Post
 import vn.nhom2.lokap.domain.model.reactionTotal
+import vn.nhom2.lokap.feature.city.CityTimeMapEntry
+import vn.nhom2.lokap.feature.city.ProvideCityNavigator
 
 fun NavGraphBuilder.landmarkScreen(navController: NavController) {
     composable<Route.Landmark> {
-        LandmarkRoute(
+        // Nút "Qua năm tháng" (Đợt 4) mở màn Thành phố qua CompositionLocal, không đổi tham số của màn
+        ProvideCityNavigator(navController) { LandmarkRoute(
             onBackClick = { navController.popBackStackSafely() },
             onNavigateToPostDetail = { postId -> navController.navigateSingleTop(Route.PostDetail(id = postId)) },
             onNavigateToCamera = { id -> navController.navigateSingleTop(Route.LandmarkCamera(landmarkId = id)) },
             onNavigateToComposer = { path, id ->
                 navController.navigateSingleTop(Route.Composer(imagePath = path, landmarkId = id))
             }
-        )
+        ) }
     }
 }
 
@@ -275,6 +278,8 @@ private fun LandmarkContent(
                     provinceName = uiState.provinceName,
                     photoCount = uiState.totalPostCount
                 )
+
+                CityTimeMapEntry(landmarkId = landmark.id, landmarkName = landmark.name)
 
                 if (landmark.coverUrl != null && landmark.coverAttribution.isNotBlank()) {
                     // Canh phải theo mép ảnh bìa (≤ 560dp), không theo mép màn

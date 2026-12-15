@@ -1,0 +1,27 @@
+package vn.nhom2.lokap.core.navigation
+
+import kotlinx.serialization.Serializable
+
+// Route của Đợt 4 · Thành phố đổi thay (bạn A giữ file này). Cùng package nên là lớp con của Route.
+
+/** Thanh năm, so sánh hai năm và chuỗi thay đổi của một địa danh. */
+@Serializable
+data class CityTimeMapRoute(val landmarkId: String, val landmarkName: String) : Route
+
+/** Góp tư liệu 3 bước. [draftId] mở lại nháp; [historyId] bổ sung tư liệu đang "Cần bổ sung". */
+@Serializable
+data class CityContributeRoute(
+    val landmarkId: String,
+    val landmarkName: String,
+    val draftId: String? = null,
+    val historyId: String? = null
+) : Route
+
+@Serializable
+data class CityHistoryRoute(val landmarkId: String, val historyId: String) : Route
+
+@Serializable
+data object CityMineRoute : Route
+
+@Serializable
+data object CityReviewRoute : Route
