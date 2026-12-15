@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import vn.nhom2.lokap.core.designsystem.component.EmptyState
 import vn.nhom2.lokap.core.designsystem.component.ErrorState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -26,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -43,7 +45,9 @@ import vn.nhom2.lokap.domain.studio.BookQr
 import vn.nhom2.lokap.feature.addfriend.QrCameraPreview
 
 internal val roles = mapOf("owner" to "Chủ album", "editor" to "Chủ biên",
-    "contributor" to "Người góp", "viewer" to "Người xem")
+    "contributor" to "Người góp")
+/** Thành viên mang vai trò viewer cũ hiện là Người góp vì đã góp ảnh được. */
+internal fun roleLabel(role: String) = roles[role] ?: "Người góp"
 internal fun Instant.label() = atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd/MM HH:mm"))
 
 @Composable
@@ -205,8 +209,8 @@ fun TripDestination(
                 Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState())) {
                     Text("${ticket.ownerName} mời bạn vào album · ${ticket.tripId.take(6)}")
                     if (ticket.validAt(Instant.now())) {
-                        Text("Hết hạn ${ticket.created.plusSeconds(86400).label()}")
-                        Button(onClick={ vm.onAction(TripAction.Join) },enabled=!state.busy) { Text(if (ticket.target.isBlank()) "Xin tham gia" else "Đồng ý tham gia") }
+                        Text("Hết hạn ${ticket.expires.label()}")
+                        Button(onClick={ vm.onAction(TripAction.Join) },enabled=!state.busy) { Text("Tham gia") }
                     } else Text("Lời mời hết hiệu lực")
                 }
             }
@@ -232,7 +236,7 @@ fun TripDestination(
 }
 
 @Composable
-private fun TripList(
+internal fun TripList(
     home: TripHome, choosing: Boolean, open: (String) -> Unit, join: (String) -> Unit,
     action: (TripAction) -> Unit
 ) {
@@ -241,7 +245,7 @@ private fun TripList(
     LaunchedEffect(home.invites) {
         while (true) {
             now = Instant.now()
-            val expires = home.invites.filter { it.validAt(now) }.minOfOrNull { it.created.plusSeconds(86400) } ?: break
+            val expires = home.invites.filter { it.validAt(now) }.minOfOrNull { it.expires } ?: break
             kotlinx.coroutines.delay(java.time.Duration.between(now, expires).toMillis().coerceAtLeast(1))
         }
     }
@@ -271,7 +275,7 @@ private fun TripList(
                 EmptyState("Chưa có album nào", Modifier.fillMaxWidth(),
                     if (choosing) null else "Tạo album", if (choosing) null else ({ editing = true }))
             }
-            items(home.albums, key = { it.id }) { trip -> BookCover(trip) { open(trip.id) } }
+            items(home.albums, key = { it.id }) { trip -> BookCover(trip, home.covers[trip.id]) { open(trip.id) } }
             if (!choosing) {
                 items(home.notices, span = { GridItemSpan(maxLineSpan) }) { Text(it) }
                 if (home.kept.isNotEmpty()) item(span = wide) { Text("Ảnh bạn cho giữ lại") }
@@ -316,6 +320,12 @@ internal fun Form(title: String, dismiss: () -> Unit, confirm: () -> Unit, valid
 internal fun Field(label: String, text: String, change: (String) -> Unit) =
     OutlinedTextField(value=text,onValueChange=change,label={ Text(label) },singleLine=true,modifier=Modifier.fillMaxWidth())
 
+/** Hôm nay theo múi giờ của album, múi giờ lỗi thì theo máy. */
+internal fun TripInfo.today(): LocalDate =
+    LocalDate.now(runCatching { ZoneId.of(zone) }.getOrDefault(ZoneId.systemDefault()))
+
+private fun String.day() = runCatching { LocalDate.parse(this) }.getOrNull()
+
 @Composable
 internal fun AlbumForm(
     info: TripInfo?, dismiss: () -> Unit, action: (TripAction) -> Unit, stages: List<TripStage> = emptyList()
@@ -325,7 +335,10 @@ internal fun AlbumForm(
     var start by rememberSaveable { mutableStateOf(info?.start ?: LocalDate.now().toString()) }
     var end by rememberSaveable { mutableStateOf(info?.end ?: start) }
     var zone by rememberSaveable { mutableStateOf(info?.zone ?: ZoneId.systemDefault().id) }
-    val value = TripInfo(id,title.trim(),start,end,zone)
+    var open by rememberSaveable { mutableStateOf(info?.openHistory ?: false) }
+    val value = TripInfo(id,title.trim(),start,end,zone,openHistory=open)
+    val today = value.today()
+    val from = start.day() ?: today
     var editZone by rememberSaveable { mutableStateOf(false) }
     val coversStages = stages.all { it.day in start..end }
     Form(if (info==null) "Tạo album" else "Sửa album",dismiss,
@@ -333,11 +346,18 @@ internal fun AlbumForm(
         if (info == null) "Tạo" else "Lưu") {
         if (!coversStages) Text("Ngày của album phải bao gồm mọi chặng")
         Field("Tên album",title) { title=it.take(80) }
-        DateField("Từ ngày", start) {
-            start = it
-            if (end < it) end = it
+        DatePickField("Từ ngày", from, { TripDateRules.startAllowed(it, today, info?.start?.day()) }, today, {
+            start = it.toString()
+            if (end < start) end = start
+        })
+        DatePickField("Đến ngày", end.day(), { TripDateRules.endAllowed(it, from, today, info?.end?.day()) },
+            maxOf(from, today), { end = it.toString() }, earliest = from)
+        // Chỉ chọn được lúc tạo: đổi về sau là mở ảnh mà người gửi không biết.
+        if (info == null) Row(Modifier.fillMaxWidth().toggleable(open, role = Role.Switch) { open = it }
+            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Người vào sau xem được ảnh cũ", Modifier.weight(1f).padding(end = 8.dp))
+            Switch(open, null)
         }
-        DateField("Đến ngày", end, min = start) { end = it }
         TextButton(onClick = { editZone = !editZone }) { Text("Múi giờ") }
         if (editZone) Field("Múi giờ", zone) { zone = it }
     }
@@ -347,7 +367,12 @@ internal fun AlbumForm(
 internal fun StageForm(group: TripAlbum, leg: TripStage?, dismiss: () -> Unit, action: (TripAction) -> Unit) {
     val id = rememberSaveable { leg?.id ?: tripId() }
     var name by rememberSaveable { mutableStateOf(leg?.name.orEmpty()) }
-    var date by rememberSaveable { mutableStateOf(leg?.day ?: group.info.start) }
+    val today = group.info.today()
+    val saved = leg?.day?.day()
+    val range = remember(group.info, today) { runCatching { TripDateRules.stageRange(group.info, today) }.getOrNull() }
+    var date by rememberSaveable { mutableStateOf(leg?.day ?: range?.start?.toString().orEmpty()) }
+    val day = date.day()
+    val allowed = { d: LocalDate -> range?.contains(d) == true || d == saved }
     var order by rememberSaveable { mutableIntStateOf(leg?.position ?: 0) }
     var place by rememberSaveable { mutableStateOf("") }
     val ordinal = if (leg != null) order else (group.stages.filter { it.day == date }.maxOfOrNull { it.position } ?: 0) + 1
@@ -355,9 +380,11 @@ internal fun StageForm(group: TripAlbum, leg: TripStage?, dismiss: () -> Unit, a
         action(TripAction.Stage(TripStage(id,name.trim(),date, ordinal, leg?.place ?: place.trim()),leg==null))
         dismiss()
     },name.isNotBlank() && ordinal in 0..9999 && date in group.info.start..group.info.end &&
-        runCatching { LocalDate.parse(date) }.isSuccess, if (leg == null) "Thêm" else "Lưu") {
+        day != null && allowed(day), if (leg == null) "Thêm" else "Lưu") {
         Field("Tên chặng",name) { name=it.take(64) }
-        DateField("Ngày", date, group.info.start, group.info.end) { date = it }
+        if (day == null) Text("Album đã qua ngày kết thúc", color = LokapTheme.colors.error)
+        else DatePickField("Ngày", day, allowed, day, { date = it.toString() },
+            earliest = listOfNotNull(range?.start, saved).minOrNull())
         if (leg != null) {
             Text("Thứ tự trong ngày")
             Row(verticalAlignment = Alignment.CenterVertically) {

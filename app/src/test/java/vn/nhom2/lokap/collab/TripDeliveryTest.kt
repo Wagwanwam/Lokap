@@ -122,11 +122,10 @@ class TripDeliveryTest {
         assertEquals("/file",tripThumbnail("/file"))
     }
 
-    @Test fun D04_recheckJoinRoleAndRoundBeforeCommit() {
-        fun verify(join: String="join", role: String="editor", round: String="round", active: Boolean=true) =
-            row.permission(active,join,role,"OPEN",round)
+    @Test fun D04_recheckJoinAndRoundBeforeCommit() {
+        fun verify(join: String="join", round: String="round", active: Boolean=true) =
+            row.permission(active,join,"OPEN",round)
         assertEquals(TripGate.REMOVED, verify(join="other"))
-        assertEquals(TripGate.REMOVED, verify(role="viewer"))
         assertEquals(TripGate.REMOVED, verify(active=false))
         assertEquals(TripGate.LOCKED, verify(round="new"))
         assertEquals(TripGate.OPEN, verify())

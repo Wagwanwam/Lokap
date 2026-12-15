@@ -91,23 +91,24 @@ internal class TripReader(
     private suspend fun name(id: String): String =
         names[id] ?: db.tripName(id).also { names[id] = it }
 
-    private fun stages(me: TripMember) = ref.collection("stages").verified().mapLatest { docs ->
+    private fun stages(me: TripMember, open: Boolean) = ref.collection("stages").verified().mapLatest { docs ->
         docs.map { doc ->
-            val place = if (doc.instant("createdAt") < me.approved) "" else ifAllowed {
+            val place = if (!open && doc.instant("createdAt") < me.approved) "" else ifAllowed {
                 doc.reference.collection("details").document("place").get(Source.SERVER).await().text("place")
             }.orEmpty()
             TripStage(doc.id,doc.text("name"),doc.text("day"),doc.getLong("position")!!.toInt(),place)
         }.sortedWith(compareBy<TripStage> { it.day }.thenBy { it.position })
     }
 
-    private fun photos(me: TripMember, members: List<TripMember>, pages: Flow<Int>) =
+    private fun photos(me: TripMember, members: List<TripMember>, pages: Flow<Int>, open: Boolean) =
         combine(tenures.verified(),pages,::Pair).flatMapLatest { (joins, page) ->
             val size = 60L * page
             mergeLists(joins.map { join ->
                 val author = join.text("uid")
                 val live = members.any { it.uid == author && it.active && it.joinId == join.id }
-                val all = join.reference.collection("photos").whereEqualTo("state","active")
-                    .whereGreaterThanOrEqualTo("submittedAt",Timestamp(me.approved.epochSecond,me.approved.nano))
+                val active = join.reference.collection("photos").whereEqualTo("state","active")
+                val all = if (open) active else
+                    active.whereGreaterThanOrEqualTo("submittedAt",Timestamp(me.approved.epochSecond,me.approved.nano))
                 val allowed = if (live) all else all.whereEqualTo("keepOnLeave",true)
                 allowed.orderBy("submittedAt",Query.Direction.DESCENDING).limit(size+1).verified()
                     .orDenied(emptyList()).map { docs -> docs.map { it.photo(join.id) } }
@@ -193,22 +194,25 @@ internal class TripReader(
                     it.getBoolean("active") == true, name(it.id))
             }
         }
-        return albumFlow(uid,members) { me, all ->
-            val asked = if (!me.canApprove) flowOf(emptyList()) else
-                mergeLists(all.filter { it.active && it.joinId != me.joinId }.map { requests(it.joinId) })
-            combine(ref.verified(),stages(me),photos(me,all,pages),history(me),approvals(me)) {
-                info, legs, current, older, admin ->
-                val grants = older.map { TripGrant(me.joinId,it.authorJoin,it.id) }.toSet()
-                info?.let {
-                    TripAlbum(it.info(),me,all.filter { m -> m.active },legs,
-                        visibleTripPhotos(me,current.photos+older,grants),admin.first,admin.second,current.more)
-                }
-            }.combine(requests(me.joinId)) { album, mine -> album?.copy(history=mine) }
-                .combine(asked) { album, other ->
-                    album?.copy(asked=(other + album.history).toSet())
-                }.combine(shared(me,all)) { album, grants -> album?.copy(shared=grants.toSet()) }
-                .combine(offer(me,all)) { album, pending -> album?.copy(offer=pending) }
-                .combine(cover(me)) { album, (cover, print) -> album?.copy(cover=cover,consent=print) }
-        }
+        val history = ref.verified().map { it?.info()?.openHistory == true }.distinctUntilChanged()
+        return albumFlow(uid,members) { me, all -> history.flatMapLatest { album(me,all,pages,it) } }
+    }
+
+    private fun album(me: TripMember, all: List<TripMember>, pages: Flow<Int>, open: Boolean): Flow<TripAlbum?> {
+        val asked = if (!me.canApprove) flowOf(emptyList()) else
+            mergeLists(all.filter { it.active && it.joinId != me.joinId }.map { requests(it.joinId) })
+        return combine(ref.verified(),stages(me,open),photos(me,all,pages,open),history(me),approvals(me)) {
+            info, legs, current, older, admin ->
+            val grants = older.map { TripGrant(me.joinId,it.authorJoin,it.id) }.toSet()
+            info?.let {
+                TripAlbum(it.info(),me,all.filter { m -> m.active },legs,
+                    visibleTripPhotos(me,current.photos+older,grants,open),admin.first,admin.second,current.more)
+            }
+        }.combine(requests(me.joinId)) { album, mine -> album?.copy(history=mine) }
+            .combine(asked) { album, other ->
+                album?.copy(asked=(other + album.history).toSet())
+            }.combine(shared(me,all)) { album, grants -> album?.copy(shared=grants.toSet()) }
+            .combine(offer(me,all)) { album, pending -> album?.copy(offer=pending) }
+            .combine(cover(me)) { album, (cover, print) -> album?.copy(cover=cover,consent=print) }
     }
 }

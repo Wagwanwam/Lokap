@@ -25,8 +25,8 @@ data class TripDraft(
 ) {
     val scheduled get() = status == DraftStatus.QUEUED || status == DraftStatus.SENDING || status == DraftStatus.CONFIRMING
 
-    fun permission(active: Boolean, memberJoin: String, role: String, state: String, round: String): TripGate = when {
-        !active || memberJoin != joinId || role !in setOf("owner","editor","contributor") -> TripGate.REMOVED
+    fun permission(active: Boolean, memberJoin: String, state: String, round: String): TripGate = when {
+        !active || memberJoin != joinId -> TripGate.REMOVED
         state != "OPEN" || round != intake -> TripGate.LOCKED
         else -> TripGate.OPEN
     }

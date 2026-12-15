@@ -8,6 +8,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.Instant
 import java.time.LocalDate
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -24,9 +25,11 @@ internal fun DocumentSnapshot.instant(field: String) = getTimestamp(field)!!.let
 }
 internal fun DocumentSnapshot.info() = TripInfo(id, text("title"), text("startDate"), text("endDate"),
     text("zoneId"), text("intakeId"), text("state") != "OPEN",getLong("revision") ?: 1L,text("state") == "CLOSED",
-    getLong("cover")?.toInt() ?: 0)
-internal fun DocumentSnapshot.ticket() = TripInvite(id, text("tripId"), text("targetUid"), instant("createdAt"),
-    getBoolean("revoked") == true)
+    getLong("cover")?.toInt() ?: 0, getBoolean("openHistory") == true)
+internal fun DocumentSnapshot.ticket(): TripInvite {
+    val invite = TripInvite(id, text("tripId"), text("targetUid"), instant("createdAt"), getBoolean("revoked") == true)
+    return if (getTimestamp("expiresAt") == null) invite else invite.copy(expires = instant("expiresAt"))
+}
 
 internal suspend fun <T> ifAllowed(block: suspend () -> T): T? = try {
     block()
@@ -63,33 +66,78 @@ class FirestoreTripRepository @Inject constructor(
     private suspend fun DocumentSnapshot.namedInvite() =
         ticket().copy(ownerName=db.tripName(text("ownerId")))
 
-    override suspend fun home(uid: String): TripHome {
+    override suspend fun home(uid: String): TripHome = coroutineScope {
         requireSession(uid)
-        val notices = mutableListOf<String>()
-        val known = mutableSetOf<String>()
-        val albums = index(uid).get(Source.SERVER).await().documents.mapNotNull { entry ->
-            val ref = trip(entry.id)
-            val doc = ifAllowed { ref.get(Source.SERVER).await() }
-            val ask = ifAllowed { ref.collection("joinRequests").document(uid).get(Source.SERVER).await() }
-            if (ask?.exists() == true) {
-                known.add(ask.text("inviteId"))
-                if (doc == null) notices += when (ask.text("status")) {
-                    "rejected" -> "Yêu cầu đã bị từ chối"
-                    "pending" -> {
-                        val link = ifAllowed { invitation(uid, ask.text("inviteId")) }
-                        if (link?.validAt(Instant.now()) == true) "Đang chờ chủ album duyệt" else "Lời mời hết hiệu lực"
-                    }
-                    else -> "Bạn không còn trong chuyến đi này."
-                } + " · " + entry.id.take(6)
+        val targeted = async { invites.whereEqualTo("targetUid",uid).get(Source.SERVER).await().documents }
+        val saved = async { kept(uid) }
+        val rows = index(uid).get(Source.SERVER).await().documents.map { entry ->
+            async {
+                val ref = trip(entry.id)
+                val doc = async { ifAllowed { ref.get(Source.SERVER).await() } }
+                val ask = ifAllowed { ref.collection("joinRequests").document(uid).get(Source.SERVER).await() }
+                Triple(entry.id,doc.await(),ask?.takeIf { it.exists() })
             }
-            doc?.takeIf { it.exists() }?.info()
+        }.awaitAll()
+        val notices = rows.filter { it.second == null }.mapNotNull { (id, _, ask) ->
+            if (ask == null) return@mapNotNull null
+            when (ask.text("status")) {
+                "rejected" -> "Yêu cầu đã bị từ chối"
+                "pending" -> {
+                    val link = ifAllowed { invitation(uid, ask.text("inviteId")) }
+                    if (link?.validAt(Instant.now()) == true) "Đang chờ chủ album duyệt" else "Lời mời hết hiệu lực"
+                }
+                else -> "Bạn không còn trong chuyến đi này."
+            } + " · " + id.take(6)
         }
-        val incoming = invites.whereEqualTo("targetUid",uid).get(Source.SERVER).await().documents
+        val albums = rows.mapNotNull { row -> row.second?.takeIf { it.exists() }?.info() }
+        val known = rows.mapNotNull { it.third?.text("inviteId") }.toSet()
+        val incoming = targeted.await()
             .filterNot { it.id in known || it.text("tripId") in albums.map { a -> a.id } }.map { it.namedInvite() }
+        val photos = saved.await()
         requireSession(uid)
-        val saved = kept(uid)
+        TripHome(albums, incoming, notices, photos)
+    }
+
+    override suspend fun covers(uid: String, albums: List<TripInfo>): Map<String, String> = coroutineScope {
         requireSession(uid)
-        return TripHome(albums, incoming, notices, saved)
+        val found = albums.map { info ->
+            async {
+                try {
+                    (chosenCover(info) ?: newestPhoto(uid,info))?.text("previewUrl")?.takeIf { it.isNotBlank() }
+                        ?.let { info.id to it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Thiếu bìa một album không được làm hỏng cả danh sách.
+                    null
+                }
+            }
+        }.awaitAll().filterNotNull().toMap()
+        requireSession(uid)
+        found
+    }
+
+    private suspend fun chosenCover(info: TripInfo): DocumentSnapshot? {
+        if (info.cover == 0) return null
+        val page = ifAllowed { cover(info.id,info.cover).get(Source.SERVER).await() }?.takeIf { it.exists() } ?: return null
+        return ifAllowed { photo(info.id,page.text("authorJoin"),page.text("mediaId")).get(Source.SERVER).await() }
+            ?.takeIf { it.text("state") == "active" }
+    }
+
+    private suspend fun newestPhoto(uid: String, info: TripInfo): DocumentSnapshot? = coroutineScope {
+        val members = trip(info.id).collection("members").whereEqualTo("active",true).get(Source.SERVER).await().documents
+        val approved = members.find { it.id == uid }?.getTimestamp("approvedAt") ?: return@coroutineScope null
+        members.map { member ->
+            async {
+                ifAllowed {
+                    val active = trip(info.id).collection("tenures").document(member.text("joinId")).collection("photos")
+                        .whereEqualTo("state","active")
+                    val allowed = if (info.openHistory) active else active.whereGreaterThanOrEqualTo("submittedAt",approved)
+                    allowed.orderBy("submittedAt",Query.Direction.DESCENDING).limit(1).get(Source.SERVER).await()
+                        .documents.firstOrNull()
+                }
+            }
+        }.awaitAll().filterNotNull().maxByOrNull { it.instant("submittedAt") }
     }
 
     override fun observe(uid: String, tripId: String, pages: StateFlow<Int>) =
@@ -101,7 +149,8 @@ class FirestoreTripRepository @Inject constructor(
         val data = mapOf("title" to trip.title, "startDate" to trip.start, "endDate" to trip.end,"zoneId" to trip.zone)
         commit(uid) {
             if (create) {
-                set(ref, data + mapOf("ownerId" to uid,"state" to "OPEN","createdAt" to now,"intakeId" to trip.id))
+                set(ref, data + mapOf("ownerId" to uid,"state" to "OPEN","createdAt" to now,"intakeId" to trip.id,
+                    "openHistory" to trip.openHistory))
                 seat(ref,uid,trip.id,"owner")
                 set(index(uid).document(trip.id), mapOf("tripId" to trip.id))
             } else update(ref, data)
@@ -127,12 +176,21 @@ class FirestoreTripRepository @Inject constructor(
         }
     }
 
-    override suspend fun invite(uid: String, t: String, key: String, username: String) {
+    override suspend fun ensureDefaultStage(uid: String, info: TripInfo) {
+        val leg = info.defaultStage
+        val ref = trip(info.id).collection("stages").document(leg.id)
+        commit(uid) {
+            if (!get(ref).exists()) set(ref,mapOf("name" to leg.name,"day" to leg.day,"position" to leg.position,
+                "authorId" to uid,"createdAt" to now))
+        }
+    }
+
+    override suspend fun invite(uid: String, t: String, key: String, username: String, expires: Instant) {
         val target = if (username.isBlank()) "" else
             checkNotNull(social.findByUsername(username.trim().removePrefix("@")).getOrThrow()) { "Không tìm thấy tài khoản" }.id
         commit(uid) {
             set(invites.document(key),mapOf("ownerId" to uid,"targetUid" to target,"tripId" to t,
-                "createdAt" to now,"revoked" to false))
+                "createdAt" to now,"revoked" to false,"expiresAt" to Timestamp(expires.epochSecond,expires.nano)))
         }
     }
 
@@ -146,19 +204,17 @@ class FirestoreTripRepository @Inject constructor(
         update(invites.document(key),"revoked",true)
     }
 
-    override suspend fun apply(uid: String, invite: TripInvite) {
+    // Rules (hàm enter) kiểm lời mời trong cùng lần ghi.
+    override suspend fun join(uid: String, invite: TripInvite) {
+        requireSession(uid)
+        val album = trip(invite.tripId)
+        // Chỉ người đang ở trong nhóm mới đọc được album.
+        if (ifAllowed { album.get(Source.SERVER).await() }?.exists() == true) return
         val joinId = tripId()
-        val ref = trip(invite.tripId).collection("joinRequests").document(uid)
         commit(uid) {
-            val old = get(ref)
-            if (old.text("inviteId") == invite.key) {
-                check(old.text("status") == "pending") { "Lời mời đã được xử lý" }
-                return@commit
-            }
-            val direct = invite.target == uid
-            val decision = if (direct) mapOf("status" to "approved","decidedAt" to now) else mapOf("status" to "pending")
-            set(ref,mapOf("inviteId" to invite.key,"joinId" to joinId,"requestedAt" to now) + decision)
-            if (direct) seat(trip(invite.tripId),uid,joinId,"contributor")
+            set(album.collection("joinRequests").document(uid),mapOf("inviteId" to invite.key,"joinId" to joinId,
+                "status" to "approved","requestedAt" to now,"decidedAt" to now))
+            seat(album,uid,joinId,"contributor")
             set(index(uid).document(invite.tripId),mapOf("tripId" to invite.tripId))
         }
     }
@@ -323,7 +379,7 @@ class FirestoreTripRepository @Inject constructor(
     }
 
     private fun permission(d: TripDraft, album: DocumentSnapshot, member: DocumentSnapshot) =
-        d.permission(member.getBoolean("active") == true,member.text("joinId"),member.text("role"),
+        d.permission(member.getBoolean("active") == true,member.text("joinId"),
             album.text("state"),album.text("intakeId"))
 
     override suspend fun gate(d: TripDraft) = transfer(d) {

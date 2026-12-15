@@ -128,7 +128,13 @@ class FeedViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            notifications.observeUnreadCount().collect { count -> _uiState.update { it.copy(unreadNotificationsCount = count) } }
+            var previous: Int? = null
+            notifications.observeUnreadCount().collect { count ->
+                _uiState.update { it.copy(unreadNotificationsCount = count) }
+                // Có thông báo mới (bạn đăng ảnh, vừa nhận lời mời…): feed bạn bè không có listener nên tải lại
+                if (previous != null && count > previous!!) refreshInBackground()
+                previous = count
+            }
         }
         viewModelScope.launch {
             // Mỗi bài public một listener chỉ đếm số bình luận; chỉ dựng lại khi tập bài đổi
@@ -244,27 +250,42 @@ class FeedViewModel @Inject constructor(
         }
     }
 
-    /** Làm mới từ server. Có bài trong máy thì lỗi chỉ hiện banner offline, không che bằng màn lỗi. */
-    private fun refresh(initial: Boolean = false, force: Boolean = true) {
+    /**
+     * Tab Bạn bè đang hiện: tải lại ngầm, có giới hạn (vừa tải chưa quá hạn thì bỏ qua), không hiện vòng xoay.
+     * Khám phá giữ nguyên thứ tự đang xem nên không tự làm mới.
+     */
+    private fun refreshInBackground() {
+        if (_uiState.value.selectedTab == FeedTab.FRIENDS) refresh(force = false, silent = true)
+    }
+
+    /**
+     * Làm mới từ server. Có bài trong máy thì lỗi chỉ hiện banner offline, không che bằng màn lỗi.
+     * [silent]: lần tự làm mới, không hiện vòng xoay và không xếp lại Khám phá đang xem.
+     */
+    private fun refresh(initial: Boolean = false, force: Boolean = true, silent: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { state ->
                 val empty = state.friendPosts.isEmpty() && state.allPublicPosts.isEmpty()
-                state.copy(isLoading = initial && empty, isRefreshing = !initial, errorMessage = null, now = posts.now())
+                if (silent) state.copy(now = posts.now())
+                else state.copy(isLoading = initial && empty, isRefreshing = !initial, errorMessage = null, now = posts.now())
             }
             val result = posts.refreshFeeds(force)
-            // Làm mới = chấm điểm lại từ mốc mới; feed công khai về trang đầu nên lại có thể tải thêm.
-            // Xếp lại ngay với bài đang có, và lần nữa khi Room phát bài mới tải.
-            exploreSnapshotAt = posts.now()
-            exploreOrder = emptyList()
-            rerankOnNextPublicPosts = true
-            _uiState.update { it.copy(canLoadMoreExplore = true) }
-            applyProvinceFilter(cachedPublicPosts, _uiState.value.currentProvinceName)
+            if (!silent) {
+                // Làm mới = chấm điểm lại từ mốc mới; feed công khai về trang đầu nên lại có thể tải thêm.
+                // Xếp lại ngay với bài đang có, và lần nữa khi Room phát bài mới tải.
+                exploreSnapshotAt = posts.now()
+                exploreOrder = emptyList()
+                rerankOnNextPublicPosts = true
+                _uiState.update { it.copy(canLoadMoreExplore = true) }
+                applyProvinceFilter(cachedPublicPosts, _uiState.value.currentProvinceName)
+            }
             _uiState.update { state ->
                 val empty = state.friendPosts.isEmpty() && state.allPublicPosts.isEmpty()
                 val error = result.exceptionOrNull()
                 state.copy(
                     isLoading = false,
-                    isRefreshing = false,
+                    // Lần tự làm mới xong không tắt vòng xoay của lần kéo đang chạy song song
+                    isRefreshing = state.isRefreshing && silent,
                     isOffline = error?.isOffline == true,
                     errorMessage = if (error != null && empty && !error.isOffline) error.message else null
                 )
@@ -276,6 +297,7 @@ class FeedViewModel @Inject constructor(
         when (action) {
             is FeedAction.OnSelectTab -> {
                 _uiState.update { it.copy(selectedTab = action.tab) }
+                refreshInBackground()
             }
 
             is FeedAction.OnSelectFriendFilter -> {
@@ -283,6 +305,8 @@ class FeedViewModel @Inject constructor(
             }
 
             FeedAction.OnRefresh -> refresh()
+
+            FeedAction.OnScreenResumed -> refreshInBackground()
 
             FeedAction.OnExploreEndReached -> loadOlderExplore()
 

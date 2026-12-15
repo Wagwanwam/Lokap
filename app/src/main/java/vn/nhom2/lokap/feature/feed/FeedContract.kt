@@ -101,6 +101,8 @@ sealed interface FeedAction {
     /** userId = null: xem ảnh của tất cả. */
     data class OnSelectFriendFilter(val userId: String?) : FeedAction
     data object OnRefresh : FeedAction
+    /** Màn Feed hiện lại (mở lại app, quay về từ màn khác). */
+    data object OnScreenResumed : FeedAction
     /** Danh sách Khám phá cuộn gần tới cuối: tải thêm bài cũ hơn. */
     data object OnExploreEndReached : FeedAction
     data object OnRetry : FeedAction

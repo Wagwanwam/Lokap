@@ -33,12 +33,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import vn.nhom2.lokap.core.designsystem.adaptive.*
 import vn.nhom2.lokap.domain.collab.*
 import vn.nhom2.lokap.feature.addfriend.FriendQrCode
@@ -60,7 +63,7 @@ internal fun AlbumContent(
     var intake by remember { mutableStateOf(false) }
     val anchor = rememberSaveable(group.info.id) { mutableStateOf("cover") }
     val info = group.info
-    val canSend = group.me.canSend && !info.closed && !info.locked && group.stages.isNotEmpty()
+    val canSend = group.me.canSend && !info.closed && !info.locked
     val canEdit = group.me.canEdit && !info.locked
     val canManage = group.me.canApprove && !info.closed
     val pending = group.history.size + listOf(
@@ -92,7 +95,7 @@ internal fun AlbumContent(
                 Box {
                     IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "Tuỳ chọn album") }
                     DropdownMenu(menu, { menu = false }) {
-                        Text(roles[group.me.role].orEmpty(), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        Text(roleLabel(group.me.role), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
                         if (!info.locked && group.me.canApprove) DropdownMenuItem(
                             text = { Text("Sửa album") }, onClick = { menu = false; editing = true })
@@ -127,7 +130,6 @@ internal fun AlbumContent(
                         Text("Chưa có chặng")
                         if (canEdit && !choosing) TextButton({ stage = "" }) { Text("Thêm chặng") }
                     }
-                    !group.me.canSend -> Text("Bạn chỉ có quyền xem")
                 }
             }
         } else {
@@ -187,7 +189,9 @@ private fun Contribution(group: TripAlbum, ui: TripUi, anchor: String, action: (
     var selected by rememberSaveable { mutableStateOf(group.initialStage(anchor)) }
     var day by rememberSaveable { mutableStateOf("") }
     var editDay by rememberSaveable { mutableStateOf(false) }
-    val leg = group.stages.find { it.id == selected } ?: group.stages.singleOrNull()
+    val stages = group.stages.ifEmpty { listOf(group.info.defaultStage) }
+    val leg = stages.find { it.id == selected } ?: stages.singleOrNull()
+    val range = remember(group.info) { runCatching { TripDateRules.takenRange(group.info, group.info.today()) }.getOrNull() }
     val colors = LokapTheme.colors
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         LazyVerticalGrid(GridCells.Fixed(3), Modifier.weight(1f),
@@ -198,11 +202,11 @@ private fun Contribution(group: TripAlbum, ui: TripUi, anchor: String, action: (
                     Text(group.info.title, style = MaterialTheme.typography.titleMedium)
                     val chips = rememberLazyListState()
                     LaunchedEffect(leg?.id) {
-                        val index = group.stages.indexOfFirst { it.id == leg?.id }
+                        val index = stages.indexOfFirst { it.id == leg?.id }
                         if (index >= 0) chips.scrollToItem(index)
                     }
                     LazyRow(state = chips, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(group.stages, key = { it.id }) { stage ->
+                        items(stages, key = { it.id }) { stage ->
                             FilterChip(selected = stage == leg, enabled = !ui.busy,
                                 onClick = { selected = stage.id },
                                 label = { Text("${stage.name} · ${tripDates(stage.day)}") })
@@ -231,8 +235,9 @@ private fun Contribution(group: TripAlbum, ui: TripUi, anchor: String, action: (
                 }
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
-                if (editDay) Column {
-                    DateField("Ngày chụp", day) { day = it; editDay = false }
+                if (range != null) if (editDay) Column {
+                    DatePickField("Ngày chụp", day.takeIf { it.isNotBlank() }?.let(LocalDate::parse), { it in range },
+                        range.endInclusive, { day = it.toString(); editDay = false }, earliest = range.start)
                     TextButton({ day = ""; editDay = false }) { Text("Dùng ngày theo ảnh") }
                 } else TextButton({ editDay = true }, enabled = !ui.busy) {
                     Text("Ngày chụp: " + if (day.isBlank()) "theo ảnh" else tripDates(day),
@@ -241,7 +246,8 @@ private fun Contribution(group: TripAlbum, ui: TripUi, anchor: String, action: (
             }
         }
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${group.members.size} thành viên", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            Text("${group.members.size} thành viên" + if (group.info.openHistory) " · Người vào sau cũng xem được" else "",
+                textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
             if (leg == null) Text("Chọn chặng để gửi", color = colors.primaryText)
             Button({ leg?.let { action(TripAction.Send(it.id, day)) } },
                 Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = leg != null && !ui.busy) {
@@ -261,7 +267,7 @@ private fun MemberName(full: String, role: String? = null) {
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.titleMedium)
             if (name != full) Text(full.removePrefix(name).trim(), color = color, style = MaterialTheme.typography.bodySmall)
-            if (role != null) Text(roles[role].orEmpty(), color = color, style = MaterialTheme.typography.bodyMedium)
+            if (role != null) Text(roleLabel(role), color = color, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -271,6 +277,7 @@ private fun MemberName(full: String, role: String? = null) {
 private fun Members(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) {
     var inviting by remember { mutableStateOf(false) }
     var username by rememberSaveable { mutableStateOf("") }
+    var term by rememberSaveable { mutableStateOf(InviteTerm.DAY) }
     var personId by remember { mutableStateOf<String?>(null) }
     var remove by remember { mutableStateOf<TripMember?>(null) }
     var heir by remember { mutableStateOf<TripMember?>(null) }
@@ -284,8 +291,8 @@ private fun Members(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) 
         val tickets = group.invites + group.requests.mapNotNull { it.invite }
         while (manage) {
             now = Instant.now()
-            val next = tickets.filter { it.validAt(now) }.minOfOrNull { it.created } ?: break
-            kotlinx.coroutines.delay(java.time.Duration.between(now, next.plusSeconds(86400)).toMillis().coerceAtLeast(1))
+            val next = tickets.filter { it.validAt(now) }.minOfOrNull { it.expires } ?: break
+            kotlinx.coroutines.delay(java.time.Duration.between(now, next).toMillis().coerceAtLeast(1))
         }
     }
     val invites = group.invites.filter { it.validAt(now) }.sortedByDescending { it.created }
@@ -341,7 +348,7 @@ private fun Members(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(invite.targetName.ifBlank { "Mã QR" })
-                        Text("Hết hạn ${invite.created.plusSeconds(86400).label()}",
+                        Text("Hết hạn ${invite.expires.label()}",
                             style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                     }
                     TextButton({ revoke = invite.key }, enabled = !ui.busy) { Text("Thu hồi") }
@@ -361,14 +368,15 @@ private fun Members(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) 
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Mời bạn", style = MaterialTheme.typography.titleLarge)
+            TermPicker(group.info, term) { term = it }
             Field("Tên tài khoản", username) { username = it }
             Button({
                 inviting = false
-                action(TripAction.Invite(username.trim()))
+                action(TripAction.Invite(username.trim(), term))
             }, Modifier.fillMaxWidth(), enabled = username.isNotBlank() && !ui.busy) { Text("Gửi lời mời") }
             OutlinedButton({
                 inviting = false
-                action(TripAction.Invite(null))
+                action(TripAction.Invite(null, term))
             }, Modifier.fillMaxWidth(), enabled = !ui.busy) {
                 Icon(Icons.Rounded.QrCode, null)
                 Spacer(Modifier.width(8.dp))
@@ -382,7 +390,7 @@ private fun Members(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) 
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Dùng được trong 24 giờ", style = MaterialTheme.typography.titleMedium)
+                Text(ui.qrUntil?.let { "Dùng được tới ${it.label()}" }.orEmpty(), style = MaterialTheme.typography.titleMedium)
                 FriendQrCode(raw, "Mã mời chuyến đi",
                     Modifier.widthIn(max = 300.dp).fillMaxWidth().background(Color.White).padding(20.dp))
                 TextButton(dismiss) { Text("Đóng", color = Color.Black) }
@@ -396,11 +404,11 @@ private fun Members(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) 
                 MemberName(person.name, person.role)
                 if (manage) {
                     val descriptions = mapOf("editor" to "Sửa chặng, chọn bìa, làm sách.",
-                        "contributor" to "Gửi ảnh.", "viewer" to "Chỉ xem.")
+                        "contributor" to "Gửi ảnh.")
                     descriptions.forEach { (role, description) ->
                         ListItem(headlineContent = { Text(roles.getValue(role)) },
                             supportingContent = { Text(description) },
-                            trailingContent = { RadioButton(selected = person.role == role, onClick = null) },
+                            trailingContent = { RadioButton(selected = roleLabel(person.role) == roles.getValue(role), onClick = null) },
                             modifier = Modifier.clickable(enabled = !ui.busy) {
                                 personId = null
                                 if (person.role != role) action(TripAction.Role(person, role))
@@ -441,6 +449,24 @@ private fun Members(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) 
 }
 
 @Composable
+private fun TermPicker(info: TripInfo, term: InviteTerm, pick: (InviteTerm) -> Unit) {
+    val now = remember { Instant.now() }
+    val zone = remember(info.zone) { runCatching { ZoneId.of(info.zone) }.getOrDefault(ZoneId.systemDefault()) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (option in InviteTerm.entries) {
+            val until = info.inviteUntil(option, now) ?: continue
+            val label = when (option) {
+                InviteTerm.DAY -> "24 giờ"
+                InviteTerm.WEEK -> "7 ngày"
+                // Ngày cuối còn dùng được, đã tính mức trần 30 ngày.
+                InviteTerm.TRIP -> "Hết chuyến · " + tripDates(until.minusSeconds(1).atZone(zone).toLocalDate().toString())
+            }
+            FilterChip(selected = term == option, onClick = { pick(option) }, label = { Text(label) })
+        }
+    }
+}
+
+@Composable
 private fun OfferToMe(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) {
     var confirm by remember { mutableStateOf(false) }
     if (group.info.closed || group.offer?.to != group.me.uid) return
@@ -456,7 +482,8 @@ private fun OfferToMe(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit
 }
 
 internal fun TripAlbum.shareRecipients(photo: TripPhoto): List<TripMember> {
-    if (photo.authorJoin != me.joinId) return emptyList()
+    // Album mở ảnh cũ thì ai trong nhóm cũng xem được, không có quyền riêng nào để cấp.
+    if (photo.authorJoin != me.joinId || info.openHistory) return emptyList()
     return members.filter {
         it.active && it.approved > photo.submittedAt &&
             (!info.closed || TripGrant(it.joinId, photo.authorJoin, photo.id) in shared)
@@ -517,9 +544,12 @@ private fun PhotoDialog(group: TripAlbum, photo: TripPhoto, busy: Boolean, close
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Text("Ai xem được ảnh này", style = MaterialTheme.typography.titleLarge)
-                    Text("Thành viên đã ở trong nhóm khi ảnh được gửi có thể xem ảnh.")
-                    if (group.info.closed) Text("Album đã đóng. Bạn chỉ có thể rút quyền đã cấp.")
-                    if (recipients.isEmpty()) Text("Không có quyền xem nào cần điều chỉnh.")
+                    if (group.info.openHistory) Text("Mọi thành viên xem được, kể cả người vào sau.")
+                    else {
+                        Text("Thành viên đã ở trong nhóm khi ảnh được gửi có thể xem ảnh.")
+                        if (group.info.closed) Text("Album đã đóng. Bạn chỉ có thể rút quyền đã cấp.")
+                        if (recipients.isEmpty()) Text("Không có quyền xem nào cần điều chỉnh.")
+                    }
                 }
                 items(recipients, key = { it.joinId }) { recipient ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -555,7 +585,7 @@ private fun PhotoDialog(group: TripAlbum, photo: TripPhoto, busy: Boolean, close
 
 @Composable
 private fun HistoryMenu(group: TripAlbum, busy: Boolean, action: (TripAction) -> Unit) {
-    if (group.members.size < 2 || group.stages.isEmpty()) return
+    if (group.info.openHistory || group.members.size < 2 || group.stages.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
     TextButton({ expanded = true }, enabled = !busy) { Text("Xin ảnh cũ theo chặng") }
     if (!expanded) return

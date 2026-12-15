@@ -19,8 +19,8 @@ export function createTripSigner({verifyIdToken, cloudinary, reserve, limiter=cr
     try {
       const permitted = await reserve({tripId,mediaId,binding}, ({trip,member,profile,blocked,stage,existing,used}) =>
         profile && !blocked && stage && !used && trip?.state === 'OPEN' && trip.intakeId === intakeId &&
+        // 15/12: bỏ vai trò Người xem, mọi thành viên còn trong nhóm đều góp ảnh (khớp firestore.rules).
         member?.active === true && member.joinId === joinId &&
-        ['owner','editor','contributor'].includes(member.role) &&
         (!existing || Object.keys(binding).every(k=>binding[k] === existing[k])));
       if (!permitted) return jsonError(403,'forbidden');
     } catch {

@@ -923,7 +923,9 @@ service cloud.firestore {
     function tripInviteValid(t,u,key) {
       let i = get(docPath('tripInvites',key)).data;
       let m = /databases/$(database)/documents/trips/$(t)/members/$(u);
-      return i.tripId == t && i.ownerId == tripOwner(t) && !i.revoked && request.time < i.createdAt + duration.value(24,'h')
+      // 16/12: mã có hạn do chủ chọn (tối đa 30 ngày, xem tripInvites). Lời mời cũ chưa có expiresAt tính 24 giờ.
+      return i.tripId == t && i.ownerId == tripOwner(t) && !i.revoked
+        && request.time < i.get('expiresAt', i.createdAt + duration.value(24,'h'))
         && (i.targetUid == '' || i.targetUid == u) && u != i.ownerId
         && !blockedEitherWay(i.ownerId,u)
         && (!exists(m) || (!get(m).data.active && get(m).data.endedAt < i.createdAt));
@@ -934,7 +936,10 @@ service cloud.firestore {
       allow list: if tripUser() && (resource.data.ownerId == uid() || resource.data.targetUid == uid());
       allow create: if key.matches('[0-9a-f]{64}') && tripAdmin(request.resource.data.tripId)
         && get(tripPath(request.resource.data.tripId)).data.state != 'CLOSED'
-        && request.resource.data.keys().hasOnly(['tripId','ownerId','targetUid','createdAt','revoked'])
+        && request.resource.data.keys().hasOnly(['tripId','ownerId','targetUid','createdAt','revoked','expiresAt'])
+        && (!('expiresAt' in request.resource.data) || (request.resource.data.expiresAt is timestamp
+          && request.resource.data.expiresAt > request.time
+          && request.resource.data.expiresAt <= request.time + duration.value(30,'d')))
         && request.resource.data.ownerId == uid() && request.resource.data.createdAt == request.time
         && request.resource.data.revoked == false
         && (request.resource.data.targetUid == '' ||
@@ -980,7 +985,10 @@ service cloud.firestore {
       function openTrip() { return get(tripPath(t)).data.state == 'OPEN'; }
       function owner() { return tripAdmin(t); }
       function active() { return tripActive(t); }
-      function allowedRole(r) { return r in ['editor','contributor','viewer']; }
+      // Chọn lúc tạo album, không đổi được. Album cũ không có cờ: người vào sau chỉ thấy ảnh từ lúc vào.
+      function openHistory() { return get(tripPath(t)).data.get('openHistory',false) == true; }
+      // 15/12: bỏ vai trò Người xem, mọi thành viên đều góp ảnh.
+      function allowedRole(r) { return r in ['editor','contributor']; }
       function albumFields(d) {
         return tripText(d.title,80) && tripText(d.zoneId,64) && d.startDate.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
           && d.endDate.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') && d.startDate <= d.endDate;
@@ -988,7 +996,8 @@ service cloud.firestore {
       allow get: if active();
       allow list: if tripUser() && resource.data.ownerId == uid();
       allow create: if tripUser() && tripUuid(t) && request.resource.data.ownerId == uid()
-        && request.resource.data.keys().hasOnly(['ownerId','title','startDate','endDate','zoneId','state','intakeId','createdAt'])
+        && request.resource.data.keys().hasOnly(['ownerId','title','startDate','endDate','zoneId','state','intakeId','createdAt','openHistory'])
+        && request.resource.data.get('openHistory',false) is bool
         && albumFields(request.resource.data) && request.resource.data.state == 'OPEN'
         && request.resource.data.intakeId == t && request.resource.data.createdAt == request.time
         && getAfter(memberPath(uid())).data.role == 'owner'
@@ -1033,7 +1042,7 @@ service cloud.firestore {
         let me = seat(uid());
         return pic.state == 'active' && !blockedEitherWay(uid(),pic.authorId)
           && (pic.keepOnLeave == true || (seat(pic.authorId).active && seat(pic.authorId).joinId == aj))
-          && (pic.submittedAt >= me.approvedAt || allowedOld(me.joinId,aj,p,pic.mediaVersion));
+          && (openHistory() || pic.submittedAt >= me.approvedAt || allowedOld(me.joinId,aj,p,pic.mediaVersion));
       }
       function allowedOld(mine,aj,p,version) {
         let g = get(/databases/$(database)/documents/trips/$(t)/tenures/$(mine)/grants/$(p)).data;
@@ -1078,7 +1087,7 @@ service cloud.firestore {
       }
       match /ballots/{b} {
         function ballot(d) {
-          return seat(uid()).joinId == b && seat(uid()).role != 'viewer' && get(tripPath(t)).data.state != 'CLOSED'
+          return seat(uid()).joinId == b && get(tripPath(t)).data.state != 'CLOSED'
             && d.keys().hasOnly(['mediaId','authorJoin','createdAt']) && d.createdAt == request.time;
         }
         allow get: if active() && sees(resource.data.authorJoin,resource.data.mediaId);
@@ -1154,7 +1163,7 @@ service cloud.firestore {
       match /words/{w} {
         allow get: if active() && !blockedEitherWay(uid(),resource.data.authorId)
           && seat(resource.data.authorId).active && seat(resource.data.authorId).joinId == w;
-        allow create, update: if active() && !closed() && seat(uid()).joinId == w && seat(uid()).role != 'viewer'
+        allow create, update: if active() && !closed() && seat(uid()).joinId == w
           && request.resource.data.keys().hasOnly(['authorId','text','updatedAt'])
           && request.resource.data.authorId == uid() && request.resource.data.updatedAt == request.time
           && tripText(request.resource.data.text,280);
@@ -1209,6 +1218,12 @@ service cloud.firestore {
                 && getAfter(askPath(u)).data.requestedAt <= request.time
                 && getAfter(askPath(u)).data.status == 'approved'
                 && getAfter(askPath(u)).data.joinId == d.joinId
+                && getAfter(askPath(u)).data.decidedAt == request.time) ||
+              // Vào thẳng bằng lời mời: joinRequests (hàm enter) kiểm lời mời trong cùng lần ghi.
+              (u == uid() && d.role == 'contributor' && exists(tripPath(t))
+                && getAfter(askPath(u)).data.status == 'approved'
+                && getAfter(askPath(u)).data.joinId == d.joinId
+                && getAfter(askPath(u)).data.requestedAt == request.time
                 && getAfter(askPath(u)).data.decidedAt == request.time));
         }
         allow read: if active();
@@ -1241,15 +1256,26 @@ service cloud.firestore {
               && getAfter(memberPath(u)).data.joinId == d.joinId
               && getAfter(memberPath(u)).data.approvedAt == request.time));
         }
+        // 15/12: có lời mời hợp lệ thì vào thẳng, không chờ chủ duyệt. Ghi cùng members + tenures + tripUsers.
+        function enter(d) {
+          return tripUser() && u == uid() && d.status == 'approved'
+            && d.requestedAt == request.time && d.decidedAt == request.time
+            && d.keys().hasOnly(['inviteId','joinId','status','requestedAt','decidedAt']) && tripUuid(d.joinId)
+            && !exists(tenurePath(d.joinId)) && openTrip() && tripInviteValid(t,u,d.inviteId)
+            && getAfter(memberPath(u)).data.joinId == d.joinId
+            && getAfter(memberPath(u)).data.approvedAt == request.time;
+        }
         allow get: if (tripUser() && u == uid()) || owner();
         allow list: if owner();
-        allow create: if apply(request.resource.data);
+        allow create: if apply(request.resource.data) || enter(request.resource.data);
         allow update: if decide(request.resource.data) ||
-          // Chỉ lời mời đích danh hợp lệ trong apply mới được thay yêu cầu QR đang chờ bằng approved.
+          // Lời mời đích danh hợp lệ trong apply được thay yêu cầu QR đang chờ bằng approved.
           (apply(request.resource.data) && (
             (resource.data.status == 'pending' && request.resource.data.status == 'approved') ||
             get(docPath('tripInvites',request.resource.data.inviteId)).data.createdAt >
-              (resource.data.status == 'pending' ? resource.data.requestedAt : resource.data.decidedAt)));
+              (resource.data.status == 'pending' ? resource.data.requestedAt : resource.data.decidedAt))) ||
+          (enter(request.resource.data) && (resource.data.status == 'pending' ||
+            get(docPath('tripInvites',request.resource.data.inviteId)).data.createdAt > resource.data.decidedAt));
       }
       // Nhãn tối thiểu để chọn chặng. Thông tin hành trình cũ ở details, không gắn vào nhãn.
       match /stages/{s} {
@@ -1260,13 +1286,20 @@ service cloud.firestore {
             && tripText(d.name,64) && d.position is int && d.position >= 0 && d.position < 10000
             && d.day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') && d.day >= album.startDate && d.day <= album.endDate;
         }
+        // Chặng "Chung" mã = mã album: ai trong nhóm cũng tạo được để góp ảnh khi album chưa có chặng.
+        function defaultLeg(d) {
+          let album = get(tripPath(t)).data;
+          return s == t && active() && album.state == 'OPEN'
+            && d.keys().hasOnly(['name','day','position','authorId','createdAt'])
+            && d.name == 'Chung' && d.position == 0 && d.day == album.startDate;
+        }
         allow read: if active();
-        allow create: if tripUuid(s) && editLeg(request.resource.data)
+        allow create: if tripUuid(s) && (editLeg(request.resource.data) || defaultLeg(request.resource.data))
           && request.resource.data.authorId == uid() && request.resource.data.createdAt == request.time;
         allow update: if editLeg(request.resource.data)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','position','day']);
         match /details/{key} {
-          allow get: if active() && resource.data.createdAt >= tripMember(t,uid()).approvedAt;
+          allow get: if active() && (openHistory() || resource.data.createdAt >= tripMember(t,uid()).approvedAt);
           allow create: if key == 'place' && active() && tripMember(t,uid()).role in ['owner','editor']
             && getAfter(/databases/$(database)/documents/trips/$(t)/stages/$(s)).data.createdAt == request.time
             && request.resource.data.keys().hasOnly(['place','createdAt']) && tripText(request.resource.data.place,80)
@@ -1313,14 +1346,18 @@ service cloud.firestore {
               && d.intakeId == get(tripPath(t)).data.intakeId && exists(/databases/$(database)/documents/trips/$(t)/stages/$(d.stageId))
               && upload.uid == uid() && upload.joinId == j && upload.intakeId == d.intakeId && upload.stageId == d.stageId;
           }
-          allow list: if readable() && resource.data.submittedAt >= tripMember(t,uid()).approvedAt;
-          // Không thêm lần đọc tài liệu vào đường xem ảnh cũ.
+          // Album bật openHistory thì người vào sau thấy cả ảnh cũ. Tài liệu chuyến đã được active() đọc,
+          // nên không thêm lần đọc tài liệu vào đường xem ảnh cũ.
+          allow list: if readable() && (openHistory() || resource.data.submittedAt >= tripMember(t,uid()).approvedAt);
+          // Tác giả đã rời nhóm vẫn đọc và rút được ảnh mình chọn giữ lại.
           function myKept() {
             return tripUser() && resource.data.authorId == uid() && resource.data.keepOnLeave == true
               && resource.data.state == 'active';
           }
-          allow get: if myKept() || (readable() && (resource.data.submittedAt >= tripMember(t,uid()).approvedAt || granted()));
-          allow create: if mine() && openTrip() && tripMember(t,uid()).role != 'viewer' && validPhoto(request.resource.data);
+          allow get: if myKept() || (readable() && (openHistory()
+            || resource.data.submittedAt >= tripMember(t,uid()).approvedAt || granted()));
+          // Mọi thành viên đều góp, kể cả người còn mang vai trò cũ viewer.
+          allow create: if mine() && openTrip() && validPhoto(request.resource.data);
           allow update: if myKept() &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state','previewUrl'])
             && request.resource.data.state == 'withdrawn' && request.resource.data.previewUrl == '';

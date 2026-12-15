@@ -27,8 +27,22 @@ object TripQr {
 }
 
 data class TripInvite(val key: String, val tripId: String, val target: String, val created: Instant, val revoked: Boolean,
-    val ownerName: String = "", val targetName: String = "") {
-    fun validAt(now: Instant) = !revoked && now < created.plusSeconds(86400)
+    val ownerName: String = "", val targetName: String = "",
+    /** Lời mời tạo trước 16/12 không ghi hạn, tính 24 giờ. */
+    val expires: Instant = created.plusSeconds(86400)) {
+    fun validAt(now: Instant) = !revoked && now < expires
+}
+
+enum class InviteTerm { DAY, WEEK, TRIP }
+
+/** null khi chuyến đã kết thúc. Rules chỉ nhận tối đa 30 ngày theo giờ máy chủ, nên chừa 1 giờ cho đồng hồ máy lệch. */
+fun TripInfo.inviteUntil(term: InviteTerm, now: Instant): Instant? {
+    val until = when (term) {
+        InviteTerm.DAY -> now.plusSeconds(86400)
+        InviteTerm.WEEK -> now.plusSeconds(7 * 86400)
+        InviteTerm.TRIP -> runCatching { LocalDate.parse(end).plusDays(1).atStartOfDay(ZoneId.of(zone)).toInstant() }.getOrNull()
+    }
+    return until?.takeIf { it > now }?.coerceAtMost(now.plusSeconds(30 * 86400L - 3600))
 }
 
 data class TripInfo(
@@ -37,8 +51,13 @@ data class TripInfo(
     /** Đã đóng vĩnh viễn. Khi đó [locked] cũng là true, nên mọi chỗ chặn góp ảnh vẫn đúng. */
     val closed: Boolean = false,
     /** Số bản bìa hiện tại, 0 là chưa chọn. Có số mà [TripAlbum.cover] null nghĩa là không được xem ảnh đó. */
-    val cover: Int = 0
+    val cover: Int = 0,
+    /** Người vào sau xem được ảnh gửi trước đó. Chọn lúc tạo, không đổi được. */
+    val openHistory: Boolean = false
 ) {
+    /** Mã trùng mã album nên cả nhóm chỉ có một. Ai cũng tạo được để góp ảnh khi album chưa có chặng. */
+    val defaultStage get() = TripStage(id, DEFAULT_STAGE, start, 0)
+
     fun validate() {
         require(title.isNotBlank() && title.length <= 80 && ZoneId.of(zone).id == zone &&
             LocalDate.parse(start) <= LocalDate.parse(end)) { "Kiểm tra tên, ngày và múi giờ" }
@@ -51,8 +70,10 @@ data class TripMember(
 ) {
     val canApprove get() = active && role == "owner"
     val canEdit get() = canApprove || (active && role == "editor")
-    val canSend get() = canEdit || (active && role == "contributor")
+    /** Không còn vai trò Người xem: thành viên viewer cũ cũng góp được. */
+    val canSend get() = active
 }
+const val DEFAULT_STAGE = "Chung"
 data class TripStage(val id: String, val name: String, val day: String, val position: Int, val place: String = "")
 data class Application(val uid: String, val joinId: String, val name: String, val invite: TripInvite?)
 data class TripPhoto(
@@ -66,8 +87,10 @@ data class OnlineTripUpload(val uid: String, val joinId: String, val intake: Str
         uid == current && uid == member.uid && joinId == member.joinId && member.canSend && intake == round
 }
 
-fun visibleTripPhotos(me: TripMember, photos: List<TripPhoto>, grants: Set<TripGrant>): List<TripPhoto> =
-    photos.filter { me.active && (it.submittedAt >= me.approved ||
+fun visibleTripPhotos(
+    me: TripMember, photos: List<TripPhoto>, grants: Set<TripGrant>, openHistory: Boolean = false
+): List<TripPhoto> =
+    photos.filter { me.active && (openHistory || it.submittedAt >= me.approved ||
         TripGrant(me.joinId, it.authorJoin, it.id) in grants) }
         .distinctBy { it.id }.sortedByDescending { it.submittedAt }
         .groupBy { it.authorJoin to it.batch }.values.flatMap { batch -> batch.sortedBy { it.position } }
@@ -75,7 +98,9 @@ fun visibleTripPhotos(me: TripMember, photos: List<TripPhoto>, grants: Set<TripG
 data class KeptPhoto(val trip: String, val photo: TripPhoto)
 data class TripHome(
     val albums: List<TripInfo> = emptyList(), val invites: List<TripInvite> = emptyList(),
-    val notices: List<String> = emptyList(), val kept: List<KeptPhoto> = emptyList()
+    val notices: List<String> = emptyList(), val kept: List<KeptPhoto> = emptyList(),
+    /** Mã album → URL ảnh. Tải sau danh sách, album không có thì dùng hình vẽ. */
+    val covers: Map<String, String> = emptyMap()
 )
 data class HistoryRequest(val authorJoin: String, val recipientJoin: String, val stageId: String) {
     val key get() = "${recipientJoin}_$stageId"
@@ -106,13 +131,18 @@ fun TripAlbum.withMembers(viewer: TripMember, all: List<TripMember>): TripAlbum?
 
 interface TripRepository {
     suspend fun home(uid: String): TripHome
+    /** Bìa đã chọn, chưa chọn thì ảnh mới nhất người này được xem. */
+    suspend fun covers(uid: String, albums: List<TripInfo>): Map<String, String>
     fun observe(uid: String, tripId: String, pages: StateFlow<Int>): Flow<TripAlbum?>
     suspend fun save(uid: String, trip: TripInfo, create: Boolean)
     suspend fun saveStage(uid: String, t: String, stage: TripStage, create: Boolean)
-    suspend fun invite(uid: String, t: String, key: String, username: String)
+    /** Tạo chặng "Chung" nếu album chưa có. */
+    suspend fun ensureDefaultStage(uid: String, info: TripInfo)
+    suspend fun invite(uid: String, t: String, key: String, username: String, expires: Instant)
     suspend fun invitation(uid: String, key: String): TripInvite
     suspend fun revoke(uid: String, key: String)
-    suspend fun apply(uid: String, invite: TripInvite)
+    /** Lời mời còn hạn là vào thẳng làm Người góp. Đang ở trong nhóm thì không ghi gì. */
+    suspend fun join(uid: String, invite: TripInvite)
     suspend fun decide(uid: String, t: String, applicant: Application, approve: Boolean)
     suspend fun change(uid: String, t: String, member: TripMember, role: String?)
     suspend fun history(uid: String, t: String, request: HistoryRequest, recipient: String, dismiss: Boolean)
