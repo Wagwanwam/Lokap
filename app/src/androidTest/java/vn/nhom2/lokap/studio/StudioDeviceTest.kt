@@ -47,11 +47,23 @@ class StudioDeviceTest {
         assertEquals("x", dao.draft("c", "b")?.content)
     }
 
+    @Test fun photosComeInCaptureOrderAndUndatedOnesKeepTheirPickOrder() = runBlocking {
+        for ((id, at) in listOf("z" to null, "m" to 20L, "a" to null, "t" to 10L)) dao.insert(PhotoRow("u", id, "b", null, at, 10, 10))
+        assertEquals(listOf("t", "m", "z", "a"), dao.photos("u", "b").first().map { it.id })
+    }
+
     @Test fun longTextOverflowsAndShortTextFitsOnBothPapers() {
         for (paper in Paper.entries) {
             val page = Page("a", Layout.SOLO, lines = mapOf(1 to Line("Ngắn")))
             assertFalse(BookPainter.overflows(paper, page, 1, emptyMap()))
             assertTrue(BookPainter.overflows(paper, page.copy(lines = mapOf(1 to Line("Rất dài ".repeat(300)))), 1, emptyMap()))
+        }
+    }
+
+    @Test fun sampleTextFitsOnBothPapers() {
+        for (paper in Paper.entries) for (template in Template.entries) {
+            val page = template.sample()
+            for (line in page.lines.keys) assertFalse("$template $paper $line", BookPainter.overflows(paper, page, line, emptyMap()))
         }
     }
 

@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -14,7 +13,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,7 +31,7 @@ internal val purposes = mapOf(UsagePurpose.EXPORT_FILE to "PDF gia đình", Usag
 @Composable
 fun StudioDestination(trip: String?, back: () -> Unit, open: (String) -> Unit, vm: StudioViewModel = hiltViewModel()) {
     val ui by vm.ui.collectAsStateWithLifecycle()
-    var making by rememberSaveable { mutableStateOf(false) }
+    var making by rememberSaveable { mutableStateOf<Template?>(null) }
     var wanted by rememberSaveable { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(vm, trip) { vm.load(trip) }
     LaunchedEffect(ui.created) { ui.created?.let { vm.opened(); open(it) } }
@@ -44,21 +42,21 @@ fun StudioDestination(trip: String?, back: () -> Unit, open: (String) -> Unit, v
         wanted = null
     }
     StudioFrame(if (trip == null) "Studio" else "Sách", back, ui.busy, ui.notice) {
-        StudioContent(ui, { making = true }, open, vm::delete, vm::answer, vm::say)
+        StudioContent(ui, { making = it }, open, vm::delete, vm::answer, vm::say)
     }
-    if (making) CreateForm(trip != null, ui.album?.info?.title.orEmpty(), { making = false }) { template, title, paper ->
-        making = false
+    making?.let { template -> CreateForm(template, ui.album?.info?.title.orEmpty(), { making = null }) { title, paper ->
+        making = null
         val choice = listOf(template.name, title, paper.name)
         if (trip == null) {
             wanted = choice
             picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         } else make(choice, emptyList())
-    }
+    } }
 }
 
 @Composable
 private fun StudioContent(
-    ui: StudioUi, make: () -> Unit, open: (String) -> Unit, delete: (String) -> Unit, answer: (String, ConsentState) -> Unit,
+    ui: StudioUi, make: (Template) -> Unit, open: (String) -> Unit, delete: (String) -> Unit, answer: (String, ConsentState) -> Unit,
     say: (String) -> Unit
 ) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -67,13 +65,16 @@ private fun StudioContent(
             return@LazyColumn
         }
         if (ui.canCreate) item {
-            Button(onClick = make, enabled = !ui.busy) { Icon(Icons.Rounded.Add, null); Text("Làm sách") }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Làm sách mới", style = MaterialTheme.typography.titleMedium)
+                TemplateGrid(Template.entries.filter { ui.trip == null || it.forGroup }, null) { if (!ui.busy) make(it) }
+            }
         }
         if (ui.canWrite) item { MyWords(ui, say) }
         val waiting = ui.asks.filter { it.state == ConsentState.PENDING }
         if (waiting.isNotEmpty()) item { Text("Chờ bạn cho phép", style = MaterialTheme.typography.titleMedium) }
         items(waiting, key = { it.id }) { AskCard(it, ui, answer) }
-        if (ui.books.isEmpty()) item { Text("Chưa có sách") }
+        item { Text(if (ui.books.isEmpty()) "Chưa có sách" else "Sách đã làm", style = MaterialTheme.typography.titleMedium) }
         items(ui.books, key = { it.id }) { BookCard(it, ui, open, delete) }
         val answered = ui.asks - waiting.toSet()
         if (answered.isNotEmpty()) item { Text("Đã trả lời", style = MaterialTheme.typography.titleMedium) }
@@ -138,27 +139,14 @@ private fun AskCard(ask: Ask, ui: StudioUi, answer: (String, ConsentState) -> Un
 }
 
 @Composable
-private fun CreateForm(group: Boolean, album: String, close: () -> Unit, make: (Template, String, Paper) -> Unit) {
-    val options = Template.entries.filter { !group || it.forGroup }
-    var template by rememberSaveable { mutableStateOf(if (group) Template.PASSPORT else Template.LOVE) }
+private fun CreateForm(template: Template, album: String, close: () -> Unit, make: (String, Paper) -> Unit) {
     var title by rememberSaveable { mutableStateOf(album) }
     var paper by rememberSaveable { mutableStateOf(Paper.SQUARE) }
-    Form("Làm sách", close, { make(template, title.trim(), paper) }, title.isNotBlank()) {
+    Form(template.title, close, { make(title.trim(), paper) }, title.isNotBlank()) {
         Field("Tên sách", title) { title = it.take(80) }
-        TemplateList(options, template) { template = it }
         PaperChips(paper) { paper = it }
-    }
-}
-
-@Composable
-internal fun TemplateList(options: List<Template>, chosen: Template, choose: (Template) -> Unit) = Column {
-    for (item in options) Row(Modifier.fillMaxWidth().selectable(item == chosen, role = Role.RadioButton) { choose(item) }
-        .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(item == chosen, null)
-        Column(Modifier.padding(start = 12.dp)) {
-            Text(item.title)
-            Text(item.hint, style = MaterialTheme.typography.bodySmall)
-        }
+        Text(template.hint)
+        SampleView(template, paper, Modifier.fillMaxWidth())
     }
 }
 

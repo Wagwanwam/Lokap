@@ -109,11 +109,11 @@ internal fun AlbumContent(
 }
 
 @Composable
-internal fun PrivateImage(path: String, modifier: Modifier) {
+internal fun PrivateImage(path: String, modifier: Modifier, label: String = "Ảnh chuyến đi") {
     val model = if (path.startsWith("/")) java.io.File(path) else path
     AsyncImage(model=ImageRequest.Builder(LocalContext.current).data(model)
         .diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.ENABLED).build(),
-        contentDescription="Ảnh chuyến đi",contentScale=ContentScale.Crop,modifier=modifier)
+        contentDescription=label,contentScale=ContentScale.Crop,modifier=modifier)
 }
 
 private fun TripAlbum.author(photo: TripPhoto) = members.find { it.uid==photo.author }?.name ?: "Đã rời nhóm"

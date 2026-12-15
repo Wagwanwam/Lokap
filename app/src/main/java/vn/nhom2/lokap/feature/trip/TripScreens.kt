@@ -114,7 +114,7 @@ fun TripDestination(
     BackHandler(enabled=scanner || camera || drafts || page != TripPage.ALBUM || (image != null && selected != null)) { close() }
     Column(Modifier.fillMaxSize().background(LokapTheme.colors.background)
         .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
-        .padding(bottom=LocalTabBarSpace.current).centeredMaxWidth(ListMaxWidth)) {
+        .centeredMaxWidth(ListMaxWidth)) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             IconButton(onClick={ close() }) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack,"Quay lại",Modifier.size(28.dp))
@@ -236,8 +236,9 @@ private fun TripList(
 
 @Composable
 internal fun Form(title: String, dismiss: () -> Unit, confirm: () -> Unit, valid: Boolean, fields: @Composable ColumnScope.() -> Unit) {
-    AlertDialog(onDismissRequest=dismiss, title={ Text(title) },
-        text={ Column(Modifier.widthIn(max=FormMaxWidth).imePadding().verticalScroll(rememberScrollState()),
+    // Đệm bàn phím cho cả hộp thoại, không chỉ phần chữ, để hai nút không nằm sau bàn phím.
+    AlertDialog(onDismissRequest=dismiss, modifier=Modifier.imePadding(), containerColor=LokapTheme.colors.surface, title={ Text(title) },
+        text={ Column(Modifier.widthIn(max=FormMaxWidth).verticalScroll(rememberScrollState()),
             verticalArrangement=Arrangement.spacedBy(8.dp),content=fields) },
         confirmButton={ TextButton(onClick=confirm,enabled=valid) { Text("Xác nhận") } },
         dismissButton={ TextButton(onClick=dismiss) { Text("Huỷ") } })

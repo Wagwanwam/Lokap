@@ -188,7 +188,7 @@ class BookTest {
         val two = one.retake(first, "2028-01-20", PhotoRef("lan-2"), LocalDate.parse("2029-12-15"))
         val compares = two.pages.filter { it.layout == Layout.COMPARE }
         assertEquals(listOf("moc", "lan-1"), compares.map { it.photos[0]?.photo?.id })
-        assertEquals("ngày chụp thật, không phải ngày hẹn", "2028-01-20", compares[0].lines[1]?.text)
+        assertEquals("ngày chụp thật, không phải ngày hẹn", "20/01/2028", compares[0].lines[1]?.text)
         assertEquals(one.pages.filter { it.layout == Layout.COMPARE }, compares.take(1))
         assertEquals(Layout.END, two.pages.last().layout)
     }

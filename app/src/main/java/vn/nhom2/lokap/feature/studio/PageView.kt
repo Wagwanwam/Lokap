@@ -81,7 +81,7 @@ internal fun StudioFrame(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(Modifier.fillMaxSize().background(LokapTheme.colors.background).windowInsetsPadding(WindowInsets.safeDrawing)
-        .imePadding().padding(bottom = LocalTabBarSpace.current).centeredMaxWidth(ListMaxWidth)) {
+        .imePadding().centeredMaxWidth(ListMaxWidth)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Quay lại", Modifier.size(28.dp)) }
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)

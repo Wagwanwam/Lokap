@@ -423,7 +423,7 @@ class BookViewModelTest {
         assertEquals(Every.YEAR, mine.shelf.infos.value.single { it.id == "r" }.plan?.every)
         vm.retake("lan-1")
         val first = vm.now.book!!.pages.single { it.layout == Layout.COMPARE }
-        assertEquals(LocalDate.now().toString(), first.lines[1]?.text)
+        assertEquals(readable(LocalDate.now().toString()), first.lines[1]?.text)
         vm.anchor(PhotoRef("own-lan-1"), Every.YEAR)
         vm.retake("lan-2")
         val pages = vm.now.book!!.pages.filter { it.layout == Layout.COMPARE }
