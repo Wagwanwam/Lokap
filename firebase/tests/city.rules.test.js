@@ -268,9 +268,11 @@ describe('4a · Rút tư liệu (A06)', () => {
 });
 
 describe('4a · Báo sai', () => {
-  const report = (uid, id = H1, reason = 'Sai năm chụp') =>
+  const report = (uid, id = H1, reason = 'Sai năm chụp', over = {}) =>
     setDoc(doc(as(uid), `${path(id)}/historyReports/${uid}`),
-      { landmarkId: LM, historyId: id, reason, createdAt: serverTimestamp() });
+      { landmarkId: LM, historyId: id, reporterId: uid, reason, createdAt: serverTimestamp(), ...over });
+  const mine = (uid, who = uid) =>
+    getDocs(query(collectionGroup(as(uid), 'historyReports'), where('reporterId', '==', who)));
 
   beforeEach(async () => {
     await submit('alice', H1);
@@ -286,6 +288,28 @@ describe('4a · Báo sai', () => {
     await assertFails(report('carol', H1, ''));
   });
 
+  test('phiếu phải ghi đúng người báo', async () => {
+    const db = as('dung');
+    const ref = doc(db, `${path(H1)}/historyReports/dung`);
+    await assertFails(setDoc(ref, { landmarkId: LM, historyId: H1, reason: 'Thiếu', createdAt: serverTimestamp() }));
+    await assertFails(report('dung', H1, 'Giả danh', { reporterId: 'carol' }));
+    await assertSucceeds(report('dung'));
+  });
+
+  test('người báo tìm và rút phiếu của chính mình (xoá tài khoản), không đụng phiếu người khác', async () => {
+    await report('dung');
+    await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'users/erin'), profile('erin')));
+    await report('erin');
+    const own = await assertSucceeds(mine('dung'));
+    assert.deepEqual(own.docs.map((d) => d.id), ['dung']);
+    await assertFails(mine('dung', 'erin'));
+    await assertFails(mine('alice', 'dung'));
+    await assertFails(deleteDoc(doc(as('dung'), `${path(H1)}/historyReports/erin`)));
+    await assertFails(deleteDoc(doc(as('alice'), `${path(H1)}/historyReports/dung`)));
+    await assertSucceeds(deleteDoc(doc(as('dung'), `${path(H1)}/historyReports/dung`)));
+    assert.equal((await assertSucceeds(mine('dung'))).size, 0);
+  });
+
   test('người duyệt đọc và xử lý phiếu, người thường không thấy phiếu của người khác', async () => {
     await report('dung');
     await assertFails(getDocs(collectionGroup(as('alice'), 'historyReports')));
@@ -295,7 +319,6 @@ describe('4a · Báo sai', () => {
     assert.equal(all.size, 1);
     // Phiếu không tự ẩn tư liệu
     await assertSucceeds(getDoc(doc(as('carol'), path(H1))));
-    await assertFails(deleteDoc(doc(as('dung'), `${path(H1)}/historyReports/dung`)));
     await assertSucceeds(deleteDoc(doc(as('bob'), `${path(H1)}/historyReports/dung`)));
   });
 });
@@ -490,5 +513,73 @@ describe('4c · Chụp tiếp góc này: nhờ bạn chụp, chỉ gửi cho ng�
       }
     });
     assert.equal((await inbox('an', friends.map((f) => `an_${f}`))).size, 10);
+  });
+});
+
+describe('Xoá tài khoản trong app (relay không trả lời): dọn phần của Thành phố', () => {
+  const R1 = 'e'.repeat(32);
+  const R2 = 'f'.repeat(32);
+  const approved = { status: 'approved', version: 1, reviewedVersion: 1, submittedAt: ago(DAY), updatedAt: ago(DAY) };
+  const reply = (uid, id) => ({
+    authorId: uid,
+    imageUrl: `https://res.cloudinary.com/demo/image/upload/v1765700000/lokap/reshoot/${uid}/${id}.jpg`,
+    imagePublicId: `lokap/reshoot/${uid}/${id}`, angle: 'same', note: '', createdAt: ago(1000)
+  });
+  const ask = (fromId, toId) => ({
+    fromId, toId, pairId: [fromId, toId].sort().join('_'), fromName: fromId.toUpperCase(), landmarkId: LM,
+    landmarkName: 'Cầu Rồng', historyId: H1, message: '', status: 'accepted', createdAt: ago(1000), respondedAt: ago(500)
+  });
+
+  beforeEach(async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      for (const u of ['an', 'binh']) await setDoc(doc(db, `users/${u}`), profile(u));
+      await setDoc(doc(db, 'friendships/an_binh'), { users: ['an', 'binh'], status: 'accepted' });
+      await setDoc(doc(db, path(H1)), history('an', H1, approved));
+      await setDoc(doc(db, path(H2)), history('alice', H2, approved));
+      await setDoc(doc(db, `${path(H1)}/historyReports/dung`),
+        { landmarkId: LM, historyId: H1, reporterId: 'dung', reason: 'Sai', createdAt: ago(1000) });
+      await setDoc(doc(db, `${path(H2)}/historyReports/an`),
+        { landmarkId: LM, historyId: H2, reporterId: 'an', reason: 'Sai', createdAt: ago(1000) });
+      await setDoc(doc(db, 'cityQuota/an'), { windowStart: ago(1000), count: 1, lastLandmarkId: LM, lastHistoryId: H1,
+        updatedAt: ago(1000) });
+      // R1: An nhờ Bình, cả hai đã gửi ảnh. R2: Bình nhờ An, An đã trả lời.
+      await setDoc(doc(db, `reshootRequests/${R1}`), ask('an', 'binh'));
+      await setDoc(doc(db, `reshootRequests/${R1}/replies/binh`), reply('binh', R1));
+      await setDoc(doc(db, `reshootRequests/${R1}/replies/an`), reply('an', R1));
+      await setDoc(doc(db, `reshootRequests/${R2}`), ask('binh', 'an'));
+      await setDoc(doc(db, `reshootRequests/${R2}/replies/an`), reply('an', R2));
+    });
+  });
+
+  test('An xoá tư liệu, phiếu, lời nhờ và ảnh trả lời của mình; xong người khác không đọc được tư liệu', async () => {
+    const a = as('an');
+    // Lời nhờ chỉ đọc được khi còn là bạn: app dọn trước khi xoá quan hệ bạn
+    const pairs = await assertSucceeds(getDocs(query(collection(a, 'reshootRequests'), where('pairId', 'in', ['an_binh']))));
+    assert.equal(pairs.size, 2);
+    await assertSucceeds(deleteDoc(doc(a, `reshootRequests/${R1}/replies/an`)));
+    await assertSucceeds(deleteDoc(doc(a, `reshootRequests/${R2}/replies/an`)));
+    await assertFails(deleteDoc(doc(a, `reshootRequests/${R1}/replies/binh`)));
+    await assertFails(deleteDoc(doc(a, `reshootRequests/${R2}`)));
+    await assertSucceeds(deleteDoc(doc(a, `reshootRequests/${R1}`)));
+
+    const own = await assertSucceeds(getDocs(query(collectionGroup(a, 'history'), where('authorId', '==', 'an'))));
+    assert.deepEqual(own.docs.map((d) => d.id), [H1]);
+    await assertSucceeds(deleteDoc(own.docs[0].ref));
+    const filed = await assertSucceeds(getDocs(query(collectionGroup(a, 'historyReports'), where('reporterId', '==', 'an'))));
+    assert.deepEqual(filed.docs.map((d) => d.ref.path), [`${path(H2)}/historyReports/an`]);
+    await assertSucceeds(deleteDoc(filed.docs[0].ref));
+
+    // Hạn mức chỉ xoá cùng lệnh xoá hồ sơ (kèm bia mộ), như giao dịch cuối của app
+    await assertFails(deleteDoc(doc(a, 'cityQuota/an')));
+    const last = writeBatch(a);
+    last.delete(doc(a, 'cityQuota/an'));
+    last.delete(doc(a, 'users/an'));
+    last.set(doc(a, 'deletedAccounts/an'), { deletedAt: serverTimestamp() });
+    await assertSucceeds(last.commit());
+
+    for (const viewer of ['binh', 'dung']) await assertFails(getDoc(doc(as(viewer), path(H1))));
+    const list = await assertSucceeds(getDocs(query(collectionGroup(as('dung'), 'history'), where('status', '==', 'approved'))));
+    assert.deepEqual(list.docs.map((d) => d.id), [H2]);
   });
 });

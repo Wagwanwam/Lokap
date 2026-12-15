@@ -380,7 +380,7 @@ Tư liệu ảnh cũ của địa danh. Rules ở khu THÀNH PHỐ, test ở `fi
 | --- | --- |
 | `reviewers/{uid}` | Tạo tay trên Firebase Console. Mỗi người chỉ `get` được document của chính mình; app dùng để hiện nút "Duyệt tư liệu". |
 | `landmarks/{landmarkId}/history/{historyId}` | `landmarkId, authorId, author{username, displayName, avatarUrl}, imageUrl, imagePublicId (lokap/history/<uid>/<historyId>), yearKind (exact, approx, range, unknown), yearFrom, yearTo, angle, story, originalAuthor, source, edition (original, restored, colorized), allowReshoot, status (pending, needs_info, approved, withdrawn), version, reviewedVersion, reviewNote, reviewedBy, reviewedAt, submittedAt, updatedAt, withdrawnBy, withdrawReason`. Không có trường vị trí nào. `historyId` là UUID bỏ gạch (32 ký tự hex) và cũng là public_id của ảnh. |
-| `landmarks/{landmarkId}/history/{historyId}/historyReports/{uid}` | `landmarkId, historyId, reason, createdAt`. Báo sai tư liệu đã duyệt: mỗi người một phiếu, không báo tư liệu của mình, không tự ẩn. Người duyệt đọc theo nhóm và xoá phiếu sau khi xử lý. |
+| `landmarks/{landmarkId}/history/{historyId}/historyReports/{uid}` | `landmarkId, historyId, reporterId (= uid, từ 15/12), reason, createdAt`. Báo sai tư liệu đã duyệt: mỗi người một phiếu, không báo tư liệu của mình, không tự ẩn. Người duyệt đọc theo nhóm và xoá phiếu sau khi xử lý. Người báo tìm (`reporterId == uid`, index nhóm) và rút được phiếu của mình. |
 | `cityQuota/{uid}` | `windowStart, count, lastLandmarkId, lastHistoryId, updatedAt`. Tối đa 10 tư liệu mỗi 24 giờ, tăng trong cùng lệnh ghi tạo tư liệu. |
 
 Vòng đời một tư liệu:
@@ -401,7 +401,7 @@ Index: `history (status, submittedAt)` phạm vi COLLECTION_GROUP cho hàng ch�
 
 Relay `sign-upload` nhận thêm `kind: history` và `kind: reshoot` (public_id là UUID bỏ gạch). Chưa deploy relay thì bản có relay sẽ báo "yêu cầu không hợp lệ" khi gửi tư liệu; chế độ Firebase Emulator dùng preset Unsigned như ảnh bài.
 
-Để sau: xoá tư liệu, phiếu báo sai và `cityQuota` khi xoá tài khoản (chờ Chuyến đi 2c gộp `account-deletion.js`); thông báo kết quả duyệt; làm mờ khuôn mặt hoặc biển số trong ảnh trước khi công khai.
+Xoá tài khoản (15/12, xem mục "Xoá tài khoản · dữ liệu Thành phố" ở phần 4c). Để sau: thông báo kết quả duyệt; làm mờ khuôn mặt hoặc biển số trong ảnh trước khi công khai.
 
 ## Thành phố đổi thay · phần 4b (15/12/2026)
 
@@ -435,4 +435,16 @@ Nơi cũ, tên cũ và gợi ý địa danh sau khi chụp.
 - **Camera**: CameraX riêng trong `feature/city` (không đụng màn Camera chính): ảnh cũ chồng lên với thanh độ mờ, "Góc khác" tắt ảnh chồng. Ảnh chụp ghi vào file tạm (`newImageDraft`), vẽ lại bỏ EXIF/GPS trước khi tải lên.
 - **Hộp thư**: dòng "Nhờ chụp tiếp" (số lời nhờ cần trả lời) phía trên danh sách hội thoại, không đổi `InboxViewModel`. Không có push cho lời nhờ ở bản đầu.
 
-Để sau: rút lời nhờ chỉ xoá document lời nhờ, ảnh trả lời trên Cloudinary và document `replies` của người kia còn lại (không ai đọc được nữa); xoá khi xoá tài khoản chờ Chuyến đi 2c; đăng bản ghép nhiều ảnh (cần xin phép các chủ ảnh) chưa làm.
+Để sau: rút lời nhờ chỉ xoá document lời nhờ, ảnh trả lời trên Cloudinary và document `replies` của người kia còn lại (không ai đọc được nữa); đăng bản ghép nhiều ảnh (cần xin phép các chủ ảnh) chưa làm.
+
+### Xoá tài khoản · dữ liệu Thành phố (15/12/2026)
+
+| Dữ liệu | Relay (`account-deletion.js`, bước `city`) | App tự xoá (relay không trả lời) |
+| --- | --- | --- |
+| Tư liệu của mình | Xoá cả cây, kèm phiếu người khác báo về tư liệu đó | Xoá document (truy vấn nhóm `history.authorId`); phiếu của người khác còn lại, người duyệt bỏ qua được |
+| Phiếu mình đã gửi | Theo `reporterId`, rồi quét thêm phiếu cũ chưa có trường này (id = uid) | Theo `reporterId` |
+| Lời nhờ "Chụp tiếp" | Lời nhờ mình gửi hoặc nhận: xoá cả lời nhờ lẫn mọi ảnh trả lời | Chạy **trước** khi xoá quan hệ bạn (chỉ liệt kê được theo cặp bạn còn): xoá ảnh trả lời của mình, xoá lời nhờ mình gửi; ảnh trả lời của bạn dưới lời nhờ đó còn lại nhưng không ai mở được |
+| `cityQuota/{uid}` | Xoá | Cùng giao dịch xoá hồ sơ (rules chỉ cho xoá khi hồ sơ biến mất) |
+| Ảnh Cloudinary | `lokap/history/<uid>/`, `lokap/reshoot/<uid>/`; ảnh của bạn bè giữ nguyên | Không xoá được (chưa có quyền quản trị) |
+
+Giữ lại: `reviewers` và `placeProfiles` kèm lịch sử sửa `changes` (hồ sơ nơi chung, không thuộc riêng ai). Phiếu gửi từ bản app cũ (không có `reporterId`) bị rules từ chối sau khi deploy rules 15/12.
