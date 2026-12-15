@@ -25,3 +25,11 @@ data object CityMineRoute : Route
 
 @Serializable
 data object CityReviewRoute : Route
+
+/** "Nơi cũ": địa danh đã đóng cửa hoặc từng có tên khác (Đợt 4b). */
+@Serializable
+data object CityGhostRoute : Route
+
+/** Người duyệt sửa hồ sơ nơi. */
+@Serializable
+data class CityPlaceProfileRoute(val landmarkId: String, val landmarkName: String) : Route

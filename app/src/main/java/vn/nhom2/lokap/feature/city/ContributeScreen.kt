@@ -177,6 +177,8 @@ private fun InfoStep(state: ContributeUiState, onAction: (ContributeAction) -> U
         modifier = Modifier.fillMaxWidth())
     OutlinedTextField(c.story, { update { copy(story = it.take(HistoryContent.STORY_MAX)) } },
         label = { Text("Câu chuyện") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(c.placeNote, { update { copy(placeNote = it.take(HistoryContent.PLACE_NOTE_MAX)) } },
+        label = { Text("Nơi này đã đổi tên hoặc đóng cửa? (nếu biết)") }, modifier = Modifier.fillMaxWidth())
     Text("Ảnh đã chỉnh?", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.sm), verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
         listOf(Edition.ORIGINAL to "Ảnh gốc", Edition.RESTORED to "Bản phục hồi", Edition.COLORIZED to "Bản tô màu")

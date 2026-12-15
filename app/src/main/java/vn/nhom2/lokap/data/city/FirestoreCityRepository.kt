@@ -42,6 +42,16 @@ import vn.nhom2.lokap.domain.city.YearKind
 import vn.nhom2.lokap.domain.city.YearSpan
 import vn.nhom2.lokap.domain.repository.AppException
 import vn.nhom2.lokap.domain.repository.SocialRepository
+import com.google.firebase.firestore.WriteBatch
+import vn.nhom2.lokap.domain.city.GhostSearch
+import vn.nhom2.lokap.domain.city.PlaceName
+import vn.nhom2.lokap.domain.city.PlaceProfile
+import vn.nhom2.lokap.domain.city.PlaceStatus
+import vn.nhom2.lokap.domain.model.Landmark
+import vn.nhom2.lokap.domain.model.Place
+import vn.nhom2.lokap.domain.repository.LandmarkDraft
+import vn.nhom2.lokap.domain.repository.LandmarkRepository
+import vn.nhom2.lokap.domain.repository.ResolvedRegion
 
 /**
  * Tư liệu địa danh trên Firestore (`landmarks/{id}/history`). Truy vấn khớp rules khu THÀNH PHỐ:
@@ -55,7 +65,8 @@ class FirestoreCityRepository @Inject constructor(
     private val social: SocialRepository,
     private val drafts: CityDraftDao,
     private val images: CityImageStore,
-    private val cloud: CloudinaryUploader
+    private val cloud: CloudinaryUploader,
+    private val landmarks: LandmarkRepository
 ) : CityRepository {
 
     private val reviewerCache = ConcurrentHashMap<String, Boolean>()
@@ -251,6 +262,78 @@ class FirestoreCityRepository @Inject constructor(
         historyRef(report.landmarkId, report.historyId).collection(REPORTS).document(report.reporterId).delete().await()
     }
 
+    // ---------- Đợt 4b · hồ sơ nơi ----------
+
+    override fun observeProfiles(): Flow<Map<String, PlaceProfile>> =
+        db.collection(PROFILES).limit(PROFILE_LIMIT).watch()
+            .map { docs -> docs.mapNotNull { it.toProfile() }.associateBy { it.landmarkId } }
+            .retryListen(emptyMap())
+
+    override fun observeProfile(landmarkId: String): Flow<PlaceProfile?> =
+        db.collection(PROFILES).document(landmarkId).watch()
+            .map { it.toProfile() }
+            .catch { error -> if (error is CancellationException) throw error else emit(null) }
+
+    override suspend fun saveProfile(profile: PlaceProfile, note: String?): Result<Unit> =
+        attempt("Chỉ người duyệt mới sửa được hồ sơ nơi") {
+            val uid = uid()
+            val batch = db.batch()
+            writeProfile(batch, uid, profile, note)
+            batch.commit().await()
+        }
+
+    override suspend fun createSuccessor(old: Landmark, oldProfile: PlaceProfile, newName: String): Result<String> =
+        attempt("Chỉ người duyệt mới tạo được hồ sơ nơi kế tiếp") {
+            val uid = uid()
+            if (!oldProfile.status.isGone) throw AppException("Đánh dấu nơi cũ đã đóng cửa trước")
+            val name = newName.trim()
+            val snap = db.collection(LANDMARKS).document(old.id).get(Source.SERVER).await()
+            val ref = snap.getString("vietmapRef")?.takeIf { it.isNotBlank() } ?: "${old.name}@${old.lat},${old.lng}"
+            val created = landmarks.createLandmark(
+                LandmarkDraft(
+                    place = Place(id = "$ref#2", name = name, address = old.address, lat = old.lat, lng = old.lng),
+                    name = name,
+                    description = null,
+                    region = ResolvedRegion(old.provinceCode, old.provinceName, old.wardCode, old.wardName)
+                )
+            ).getOrThrow()
+            if (created.id == old.id) throw AppException("Tên nơi mới trùng tên nơi cũ")
+            val batch = db.batch()
+            writeProfile(batch, uid, oldProfile.copy(successorId = created.id), "Nơi kế tiếp: $name")
+            writeProfile(batch, uid, PlaceProfile(landmarkId = created.id, predecessorId = old.id,
+                source = oldProfile.source, radiusM = oldProfile.radiusM), "Kế tiếp ${old.name}")
+            batch.commit().await()
+            created.id
+        }
+
+    private fun writeProfile(batch: WriteBatch, uid: String, profile: PlaceProfile, note: String?) {
+        val changeId = newId()
+        val ref = db.collection(PROFILES).document(profile.landmarkId)
+        val open = profile.status == PlaceStatus.OPEN
+        batch.set(ref, mapOf(
+            "names" to profile.names.take(PlaceProfile.MAX_NAMES).map {
+                mapOf("name" to it.name.trim(), "searchName" to GhostSearch.normalize(it.name),
+                    "fromYear" to it.fromYear?.toLong(), "toYear" to it.toYear?.toLong())
+            },
+            STATUS to profile.status.wire,
+            "closedFrom" to profile.closedFrom?.takeIf { !open }?.toLong(),
+            "closedTo" to profile.closedTo?.takeIf { !open && profile.closedFrom != null }?.toLong(),
+            "successorId" to profile.successorId,
+            "predecessorId" to profile.predecessorId,
+            "source" to profile.source.trim().take(200),
+            "radiusM" to profile.radiusM.coerceIn(PlaceProfile.MIN_RADIUS_M, PlaceProfile.MAX_RADIUS_M).toLong(),
+            "lastChangeId" to changeId,
+            "updatedBy" to uid,
+            UPDATED_AT to FieldValue.serverTimestamp()
+        ))
+        batch.set(ref.collection("changes").document(changeId), mapOf(
+            "by" to uid,
+            "at" to FieldValue.serverTimestamp(),
+            STATUS to profile.status.wire,
+            "note" to note?.trim()?.take(300)?.takeIf { it.isNotEmpty() }
+        ))
+    }
+
     private suspend fun <T> attempt(denied: String, block: suspend () -> T): Result<T> = try {
         Result.success(block())
     } catch (e: CancellationException) {
@@ -279,6 +362,8 @@ class FirestoreCityRepository @Inject constructor(
         private const val REPORTS = "historyReports"
         private const val REVIEWERS = "reviewers"
         private const val QUOTA = "cityQuota"
+        private const val PROFILES = "placeProfiles"
+        private const val PROFILE_LIMIT = 500L
         private const val USERS = "users"
         private const val STATUS = "status"
         private const val AUTHOR_ID = "authorId"
@@ -301,7 +386,8 @@ class FirestoreCityRepository @Inject constructor(
                 "originalAuthor" to c.originalAuthor.trim().takeIf { it.isNotEmpty() },
                 "source" to c.source.trim(),
                 "edition" to c.edition.wire,
-                "allowReshoot" to c.allowReshoot
+                "allowReshoot" to c.allowReshoot,
+                "placeNote" to c.placeNote.trim().takeIf { it.isNotEmpty() }
             )
         }
 
@@ -345,13 +431,34 @@ class FirestoreCityRepository @Inject constructor(
                     originalAuthor = getString("originalAuthor").orEmpty(),
                     source = getString("source").orEmpty(),
                     edition = Edition.of(getString("edition")),
-                    allowReshoot = getBoolean("allowReshoot") ?: false
+                    allowReshoot = getBoolean("allowReshoot") ?: false,
+                    placeNote = getString("placeNote").orEmpty()
                 ),
                 status = HistoryStatus.of(getString(STATUS)),
                 version = getLong(VERSION)?.toInt() ?: 1,
                 reviewNote = getString("reviewNote"),
                 withdrawReason = getString("withdrawReason"),
                 submittedAt = getTimestamp(SUBMITTED_AT)?.toInstant()
+            )
+        }
+
+        internal fun DocumentSnapshot.toProfile(): PlaceProfile? {
+            if (!exists()) return null
+            @Suppress("UNCHECKED_CAST")
+            val names = (get("names") as? List<Map<String, Any?>>).orEmpty().mapNotNull { m ->
+                val name = (m["name"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                PlaceName(name, (m["fromYear"] as? Number)?.toInt(), (m["toYear"] as? Number)?.toInt())
+            }
+            return PlaceProfile(
+                landmarkId = id,
+                names = names,
+                status = PlaceStatus.of(getString(STATUS)),
+                closedFrom = getLong("closedFrom")?.toInt(),
+                closedTo = getLong("closedTo")?.toInt(),
+                successorId = getString("successorId"),
+                predecessorId = getString("predecessorId"),
+                source = getString("source").orEmpty(),
+                radiusM = getLong("radiusM")?.toInt() ?: PlaceProfile.DEFAULT_RADIUS_M
             )
         }
 

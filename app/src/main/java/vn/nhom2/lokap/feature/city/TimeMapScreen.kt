@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.EditLocationAlt
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material3.MaterialTheme
@@ -58,10 +59,11 @@ fun TimeMapRoute(
     onOpenItem: (HistoryItem) -> Unit,
     onMine: () -> Unit,
     onReview: () -> Unit,
+    onEditPlace: () -> Unit = {},
     vm: TimeMapViewModel = hiltViewModel()
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
-    TimeMapScreen(state, vm::onAction, onBack, onContribute, onOpenItem, onMine, onReview)
+    TimeMapScreen(state, vm::onAction, onBack, onContribute, onOpenItem, onMine, onReview, onEditPlace)
 }
 
 @Composable
@@ -72,13 +74,17 @@ internal fun TimeMapScreen(
     onContribute: () -> Unit,
     onOpenItem: (HistoryItem) -> Unit,
     onMine: () -> Unit,
-    onReview: () -> Unit
+    onReview: () -> Unit,
+    onEditPlace: () -> Unit = {}
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
     Column(Modifier.fillMaxSize().background(colors.background)) {
         CityTopBar(title = state.landmarkName, subtitle = state.countLabel.takeIf { !state.isEmpty }, onBack = onBack) {
-            if (state.isReviewer) LokapCircleIconButton(Icons.Rounded.RateReview, "Duyệt tư liệu", onReview)
+            if (state.isReviewer) {
+                LokapCircleIconButton(Icons.Rounded.EditLocationAlt, "Sửa hồ sơ nơi", onEditPlace)
+                LokapCircleIconButton(Icons.Rounded.RateReview, "Duyệt tư liệu", onReview)
+            }
             LokapCircleIconButton(Icons.Rounded.Inventory2, "Tư liệu của tôi", onMine)
             LokapCircleIconButton(Icons.Rounded.AddPhotoAlternate, "Góp tư liệu", onContribute,
                 containerColor = colors.primary, contentColor = colors.onPrimary)

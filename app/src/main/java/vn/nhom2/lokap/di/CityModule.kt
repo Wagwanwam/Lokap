@@ -1,6 +1,7 @@
 package vn.nhom2.lokap.di
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.room.Room
 import dagger.Binds
 import dagger.Module
@@ -10,14 +11,21 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import javax.inject.Singleton
 import vn.nhom2.lokap.data.city.CityDatabase
+import vn.nhom2.lokap.data.city.CityPrefs
+import vn.nhom2.lokap.data.city.SharedCityPrefs
 import vn.nhom2.lokap.data.city.CityDraftDao
 import vn.nhom2.lokap.data.city.FirestoreCityRepository
 import vn.nhom2.lokap.domain.city.CityRepository
+import vn.nhom2.lokap.domain.city.ElapsedClock
 
 /** Đợt 4 · Thành phố đổi thay. Room riêng `city.db`, không đổi LokapDatabase. */
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class CityModule {
+    @Binds
+    @Singleton
+    abstract fun cityPrefs(impl: SharedCityPrefs): CityPrefs
+
     @Binds abstract fun city(repo: FirestoreCityRepository): CityRepository
 
     companion object {
@@ -28,5 +36,8 @@ abstract class CityModule {
 
         @Provides
         fun cityDrafts(db: CityDatabase): CityDraftDao = db.draftDao()
+
+        @Provides
+        fun elapsedClock(): ElapsedClock = ElapsedClock { SystemClock.elapsedRealtime() }
     }
 }
