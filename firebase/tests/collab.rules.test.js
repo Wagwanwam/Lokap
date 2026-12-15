@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
 import { assertFails as deny, assertSucceeds as ok, initializeTestEnvironment } from '@firebase/rules-unit-testing';
@@ -624,4 +625,136 @@ test('D08 chỉ chủ tự tìm được album mình đang giữ để xử lý 
   await ok(owned(as('binh'),'binh'));
   await deny(owned(as('binh'),'an'));
   await deny(getDocs(collection(as('an'),'trips')));
+});
+
+// ---------- 2c-2: bìa có phiên bản, bình chọn, quyền in ----------
+const fresh = {...picture, submittedAt:Timestamp.fromMillis(Date.now()-30000)};
+const print = n => 'covers/'+n+'/consents/PRINT';
+const asked = {ownerId:'binh',mediaId:id,state:'PENDING',updatedAt:now()};
+const vote = {mediaId:id,authorJoin:j,createdAt:now()};
+const coverOf = uid => ({mediaId:id,authorJoin:j,authorId:'binh',by:uid,createdAt:old});
+function choose(uid,n,change={}){
+  const db=as(uid), b=writeBatch(db);
+  b.update(doc(db,root),{cover:n});
+  b.set(R(db,'covers/'+n),{...coverOf(uid),createdAt:now(),...change});
+  return b.commit();
+}
+/** An chủ, Chi chủ biên, Bình góp tấm ảnh, Dũng người xem vào sau. Ai cũng xem được ảnh. */
+async function choosing(cover=0){
+  await group();
+  await atTrip({[photo]:fresh});
+  if(cover) await seed({[root]:{...album,cover},[root+'/covers/'+cover]:coverOf('an')});
+}
+test('D05 hai người cùng sửa bản 4: một người thành bản 5, người sau bị từ chối',async()=>{
+  await choosing(4);
+  await ok(choose('an',5));
+  await deny(choose('chi',5));
+  await ok(choose('chi',6));
+  await ok(getDoc(R(as('an'),'covers/5')));
+  await deny(updateDoc(R(as('an'),'covers/6'),{by:'an'}));
+  await deny(deleteDoc(R(as('an'),'covers/6')));
+});
+test('D05 bìa và số bản phải ghi cùng lúc, không nhảy bản, không trỏ bừa',async()=>{
+  await choosing();
+  const c=as('chi');
+  await deny(setDoc(R(c,'covers/1'),{...coverOf('chi'),createdAt:now()}));
+  await deny(updateDoc(doc(c,root),{cover:1}));
+  await deny(choose('chi',2));
+  await deny(choose('chi',1,{authorId:'chi'}));
+  await deny(choose('chi',1,{by:'an'}));
+  await deny(choose('chi',1,{mediaId:k}));
+  await deny(choose('chi',1,{previewUrl:'https://x'}));
+  await deny(choose('binh',1));
+  await deny(choose('dung',1));
+  await ok(choose('chi',1));
+  await deny(updateDoc(doc(c,root),{cover:0}));
+});
+test('D02 bìa và phiếu theo quyền xem ảnh: vào sau thì không thấy, được cấp thì thấy, rút là hết',async()=>{
+  await choosing(1);
+  await atTrip({[photo]:picture,['ballots/'+j]:{...vote,createdAt:old}});
+  const d=as('dung');
+  for(const path of ['covers/1','ballots/'+j,'covers/9']) await deny(getDoc(R(d,path)));
+  for(const path of ['covers','ballots']) await deny(getDocs(collection(d,root+'/'+path)));
+  await atTrip({[grant]:{...access,updatedAt:old}});
+  for(const path of ['covers/1','ballots/'+j]) await ok(getDoc(R(d,path)));
+  await seed({'blocks/binh_dung':{blockerId:'binh',blockedId:'dung'}});
+  await deny(getDoc(R(d,'covers/1')));
+  await ok(getDoc(R(as('chi'),'covers/1')));
+  await atTrip({[photo]:{...picture,state:'withdrawn',previewUrl:''}});
+  for(const uid of ['an','chi','binh']) await deny(getDoc(R(as(uid),'covers/1')));
+});
+test('D02 tác giả rời nhóm: bìa chỉ còn khi ảnh được chọn giữ',async()=>{
+  await choosing(1);
+  await atTrip({[member]:{...seat(j,'contributor'),active:false,endedAt:recent}});
+  await deny(getDoc(R(as('an'),'covers/1')));
+  await deny(getDoc(R(as('binh'),'covers/1')));
+  await atTrip({[photo]:{...fresh,keepOnLeave:true}});
+  await ok(getDoc(R(as('an'),'covers/1')));
+});
+test('D06 chủ biên vào sau vẫn chọn được ảnh cũ đã được cấp làm bìa',async()=>{
+  await choosing(5);
+  await atTrip({[photo]:picture,'members/chi':seat(stage,'editor',recent)});
+  await deny(choose('chi',6));
+  await deny(setDoc(R(as('chi'),'ballots/'+stage),vote));
+  await atTrip({['tenures/'+stage+'/grants/'+id]:{...access,recipientId:'chi',updatedAt:old}});
+  await ok(setDoc(R(as('chi'),'ballots/'+stage),vote));
+  await ok(choose('chi',6));
+});
+test('D06 mỗi người một phiếu của mình, người xem không bầu, có phiếu không thành quyền in',async()=>{
+  await choosing(1);
+  const b=as('binh'), c=as('chi');
+  await ok(setDoc(R(b,'ballots/'+j),vote));
+  await ok(setDoc(R(c,'ballots/'+stage),vote));
+  await ok(setDoc(R(c,'ballots/'+stage),vote));
+  await ok(getDoc(R(as('an'),'ballots/'+stage)));
+  await deny(setDoc(R(c,'ballots/'+j),vote));
+  await deny(deleteDoc(R(c,'ballots/'+j)));
+  await deny(setDoc(R(as('dung'),'ballots/'+k),vote));
+  await deny(setDoc(R(b,'ballots/'+j),{...vote,mediaId:k}));
+  await deny(setDoc(R(b,'ballots/'+j),{...vote,createdAt:old}));
+  assert.equal((await getDoc(R(c,print(1)))).exists(),false);
+  await ok(deleteDoc(R(b,'ballots/'+j)));
+});
+test('D06 chỉ chủ ảnh trả lời việc in, đúng bản bìa và đúng mục đích',async()=>{
+  await choosing(1);
+  const a=as('an'), b=as('binh'), c=as('chi'), d=as('dung');
+  await deny(setDoc(R(c,print(1)),{...asked,state:'GRANTED'}));
+  await deny(setDoc(R(c,print(1)),{...asked,ownerId:'chi'}));
+  await deny(setDoc(R(c,'covers/1/consents/PUBLISH'),asked));
+  await deny(setDoc(R(c,print(2)),asked));
+  await deny(setDoc(R(d,print(1)),asked));
+  assert.equal((await getDoc(R(b,print(1)))).exists(),false);
+  await deny(getDoc(R(d,print(1))));
+  await ok(setDoc(R(c,print(1)),asked));
+  const reply=(db,state)=>updateDoc(R(db,print(1)),{state,updatedAt:now()});
+  await deny(reply(a,'GRANTED'));
+  await deny(reply(c,'GRANTED'));
+  await deny(reply(b,'PENDING'));
+  await deny(updateDoc(R(b,print(1)),{mediaId:k,updatedAt:now()}));
+  await ok(reply(b,'DECLINED'));
+  await deny(setDoc(R(c,print(1)),asked));
+  await ok(reply(b,'GRANTED'));
+  await ok(getDoc(R(a,print(1))));
+  await ok(getDoc(R(b,print(1))));
+  await deny(getDoc(R(d,print(1))));
+  // Đổi bìa: đồng ý cho bản 1 không theo sang bản 2, và không xin lại được cho bản cũ.
+  await ok(choose('chi',2));
+  assert.equal((await getDoc(R(a,print(2)))).exists(),false);
+  await ok(setDoc(R(c,print(2)),asked));
+});
+test('D08 đã đóng thì không chọn bìa, bầu hay xin in, chủ ảnh vẫn rút được kể cả khi đã rời',async()=>{
+  await choosing(1);
+  await atTrip({[print(1)]:{...asked,state:'GRANTED',updatedAt:old}});
+  await seed({[root]:{...album,cover:1,state:'LOCKED'}});
+  await ok(setDoc(R(as('binh'),'ballots/'+j),vote));
+  await ok(choose('chi',2));
+  await seed({[root]:{...album,cover:2,state:'CLOSED'}});
+  await deny(choose('chi',3));
+  await deny(setDoc(R(as('binh'),'ballots/'+j),vote));
+  await deny(setDoc(R(as('chi'),print(2)),asked));
+  await ok(getDoc(R(as('dung'),'covers/2')));
+  await atTrip({[member]:{...seat(j,'contributor'),active:false,endedAt:recent}});
+  const reply=state=>updateDoc(R(as('binh'),print(1)),{state,updatedAt:now()});
+  await ok(reply('REVOKED'));
+  await deny(reply('GRANTED'));
 });

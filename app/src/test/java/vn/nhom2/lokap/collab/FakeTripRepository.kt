@@ -6,6 +6,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import vn.nhom2.lokap.domain.model.ConsentState
 import vn.nhom2.lokap.domain.collab.Application
 import vn.nhom2.lokap.domain.collab.HistoryRequest
 import vn.nhom2.lokap.domain.collab.TripAlbum
@@ -72,6 +74,36 @@ class FakeTripRepository(album: TripAlbum?) : TripRepository, TripQueue, TripTra
     override suspend fun close(uid: String, t: String) {
         albums.value = albums.value?.let { it.copy(info=it.info.copy(locked=true,closed=true)) }
     }
+    private val held = MutableStateFlow<Map<String, CoverDraft>>(emptyMap())
+    val ballots = mutableMapOf<String, String>()
+    val printAsks = mutableListOf<Int>()
+    val printAnswers = mutableListOf<Pair<Int, ConsentState>>()
+    var coverFailure: Failure? = null
+    override fun cover(uid: String, trip: String) = held.map { it["$uid/$trip"] }
+    override suspend fun holdCover(uid: String, trip: String, draft: CoverDraft?) {
+        held.value = if (draft == null) held.value - "$uid/$trip" else held.value + ("$uid/$trip" to draft)
+    }
+    /** Người khác vừa lưu bìa mới. */
+    fun coverBy(uid: String, photo: TripPhoto) {
+        albums.value = albums.value?.let {
+            val next = it.info.cover + 1
+            it.copy(info=it.info.copy(cover=next),cover=TripCover(next,photo,uid))
+        }
+    }
+    override suspend fun saveCover(uid: String, draft: CoverDraft): CoverState {
+        val album = checkNotNull(albums.value)
+        if (coverFailure == Failure.BEFORE_SAVE) throw IOException("mất mạng")
+        if (album.info.cover != draft.base) return draft.against(album.info.cover,album.cover)
+        coverBy(uid,album.photos.first { it.id == draft.photo })
+        if (coverFailure == Failure.AFTER_SAVE) throw IOException("mất phản hồi")
+        return CoverState.SAVED
+    }
+    override suspend fun votes(uid: String, album: TripAlbum) = ballots.toMap()
+    override suspend fun vote(uid: String, album: TripAlbum, photo: TripPhoto?) {
+        if (photo == null) ballots -= album.me.joinId else ballots[album.me.joinId] = photo.id
+    }
+    override suspend fun askPrint(uid: String, t: String, cover: TripCover) { printAsks += cover.version }
+    override suspend fun answerPrint(uid: String, t: String, version: Int, state: ConsentState) { printAnswers += version to state }
     suspend fun deliver(key: String, valid: () -> Boolean = { true }) =
         TripDelivery(this).run(row(key),valid) { save(it) }
 

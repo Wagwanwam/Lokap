@@ -29,17 +29,21 @@ import vn.nhom2.lokap.core.designsystem.adaptive.*
 import vn.nhom2.lokap.domain.collab.*
 import vn.nhom2.lokap.feature.addfriend.FriendQrCode
 
+internal enum class TripPage(val title: String?) { ALBUM(null), PEOPLE("Thành viên"), COVER("Bìa"), BOOK("Xem trước sách") }
+
 @Composable
 internal fun AlbumContent(
     group: TripAlbum, ui: TripUi, choosing: Boolean, camera: () -> Unit, pick: () -> Unit, action: (TripAction) -> Unit,
-    people: Boolean, setPeople: (Boolean) -> Unit
+    page: TripPage, show: (TripPage) -> Unit
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
     var stage by rememberSaveable { mutableStateOf<String?>(null) }
     var photo by rememberSaveable { mutableStateOf<String?>(null) }
-    if (people) {
-        Members(group,ui,{ setPeople(false) },action)
-        return
+    when (page) {
+        TripPage.PEOPLE -> return Members(group,ui,{ show(TripPage.ALBUM) },action)
+        TripPage.COVER -> return CoverChooser(group,ui,{ show(TripPage.ALBUM) },action)
+        TripPage.BOOK -> return PassportBook(group)
+        TripPage.ALBUM -> Unit
     }
     LazyVerticalGrid(columns=PhotoGridCells,contentPadding=PaddingValues(12.dp),
         horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -48,6 +52,7 @@ internal fun AlbumContent(
                 Text(if (choosing) group.info.title else "${group.info.start} – ${group.info.end} · ${group.info.zone}")
                 Text("${roles[group.me.role]} · ${group.photos.size} ảnh đã tải")
                 if (!choosing) {
+                    CoverHeader(group,ui,{ show(TripPage.COVER) },{ show(TripPage.BOOK) },action)
                     IntakeControl(group,ui,action)
                     OfferToMe(group,ui,action)
                     for (request in group.history) {
@@ -58,7 +63,7 @@ internal fun AlbumContent(
                         TextButton(onClick={ action(TripAction.History(request,"",true)) }) { Text("Đóng yêu cầu") }
                     }
                     Row(verticalAlignment=Alignment.CenterVertically) {
-                        TextButton(onClick={ setPeople(true) }) { Icon(Icons.Rounded.Group,null); Text("Thành viên") }
+                        TextButton(onClick={ show(TripPage.PEOPLE) }) { Icon(Icons.Rounded.Group,null); Text("Thành viên") }
                         if (!group.info.locked && group.me.canApprove) IconButton(onClick={ editing=true }) { Icon(Icons.Rounded.Edit,"Sửa album") }
                         if (!group.info.locked && group.me.canEdit) IconButton(onClick={ stage="" }) { Icon(Icons.Rounded.Add,"Thêm chặng") }
                     }

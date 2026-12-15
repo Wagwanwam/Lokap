@@ -4,6 +4,7 @@ import androidx.room.*
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
+import vn.nhom2.lokap.domain.collab.CoverDraft
 import vn.nhom2.lokap.domain.collab.TripDraft
 
 @Entity(tableName = "trip_outbox", primaryKeys = ["uid","key"])
@@ -16,6 +17,10 @@ data class TargetRow(val uid: String, val trip: String, val joinId: String, val 
 // Giữ định danh tệp đã tải nhưng chưa xác nhận ghi, không lưu URL hoặc token vào sổ này.
 @Entity(tableName = "trip_orphans", primaryKeys = ["uid","media"])
 data class Unlinked(val uid: String, val media: String, val trip: String, val joinId: String)
+
+/** Bìa đã chọn mà máy chủ chưa nhận. Còn lại sau khi tắt app. */
+@Entity(tableName = "trip_covers", primaryKeys = ["uid","trip"])
+data class CoverRow(val uid: String, @Embedded val draft: CoverDraft)
 
 @Dao
 abstract class TripDao {
@@ -40,6 +45,13 @@ abstract class TripDao {
     @Query("DELETE FROM trip_targets WHERE uid=:uid AND trip=:trip")
     abstract suspend fun forget(uid: String, trip: String)
 
+    @Query("SELECT * FROM trip_covers WHERE uid=:uid AND trip=:trip")
+    abstract fun cover(uid: String, trip: String): Flow<CoverRow?>
+    @Upsert abstract suspend fun hold(row: CoverRow)
+    @Query("DELETE FROM trip_covers WHERE uid=:uid AND trip=:trip")
+    abstract suspend fun dropCover(uid: String, trip: String)
+    @Query("DELETE FROM trip_covers WHERE uid=:uid") protected abstract suspend fun dropCovers(uid: String)
+
     @Query("DELETE FROM trip_outbox WHERE uid=:uid") protected abstract suspend fun dropDrafts(uid: String)
     @Query("DELETE FROM trip_targets WHERE uid=:uid") protected abstract suspend fun dropTargets(uid: String)
     @Query("DELETE FROM trip_orphans WHERE uid=:uid") protected abstract suspend fun dropOrphans(uid: String)
@@ -49,6 +61,7 @@ abstract class TripDao {
         dropDrafts(uid)
         dropTargets(uid)
         dropOrphans(uid)
+        dropCovers(uid)
     }
 
     /** Chặn worker cũ ghi đè thao tác đổi chặng, huỷ hoặc gửi lại. */
@@ -69,9 +82,15 @@ abstract class TripDao {
     }
 }
 
-@Database(entities=[DraftRow::class,TargetRow::class,Unlinked::class], version=2, exportSchema=false)
+@Database(entities=[DraftRow::class,TargetRow::class,Unlinked::class,CoverRow::class], version=3, exportSchema=false)
 abstract class CollabDatabase : RoomDatabase() {
     abstract fun dao(): TripDao
+}
+
+internal val TRIP_COVERS_3 = object : Migration(2,3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `trip_covers` (`uid` TEXT NOT NULL, `trip` TEXT NOT NULL, `base` INTEGER NOT NULL, `photo` TEXT NOT NULL, `authorJoin` TEXT NOT NULL, `author` TEXT NOT NULL, PRIMARY KEY(`uid`, `trip`))")
+    }
 }
 
 /** Dòng cũ không ghi đã gọi publish hay chưa: coi như chưa rõ để còn hỏi lại máy chủ. */

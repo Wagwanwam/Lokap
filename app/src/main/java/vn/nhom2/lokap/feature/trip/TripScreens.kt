@@ -53,7 +53,7 @@ fun TripDestination(
     val state by vm.ui.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableStateOf(id) }
     var drafts by rememberSaveable { mutableStateOf(false) }
-    var people by rememberSaveable(selected) { mutableStateOf(false) }
+    var page by rememberSaveable(selected) { mutableStateOf(TripPage.ALBUM) }
     var scanner by remember { mutableStateOf(false) }
     var invalid by remember { mutableStateOf(false) }
     var camera by remember { mutableStateOf(false) }
@@ -101,12 +101,12 @@ fun TripDestination(
         when {
             scanner || camera -> { scanner = false; camera = false }
             drafts -> drafts = false
-            people -> people = false
+            page != TripPage.ALBUM -> page = TripPage.ALBUM
             image != null && selected != null -> selected = null
             else -> back()
         }
     }
-    BackHandler(enabled=scanner || camera || drafts || people || (image != null && selected != null)) { close() }
+    BackHandler(enabled=scanner || camera || drafts || page != TripPage.ALBUM || (image != null && selected != null)) { close() }
     Column(Modifier.fillMaxSize().background(LokapTheme.colors.background)
         .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
         .padding(bottom=LocalTabBarSpace.current).centeredMaxWidth(ListMaxWidth)) {
@@ -118,7 +118,7 @@ fun TripDestination(
                 scanner -> "Quét mã mời"
                 camera -> "Chụp ảnh"
                 drafts -> "Ảnh chờ và nháp"
-                people -> "Thành viên"
+                page.title != null -> page.title.orEmpty()
                 token != null -> "Lời mời"
                 image != null -> "Thêm vào chuyến đi"
                 else -> state.album?.info?.title ?: "Album chung"
@@ -164,7 +164,7 @@ fun TripDestination(
             selected != null -> state.album?.let {
                 albumState.SaveableStateProvider(it.me.joinId) { AlbumContent(it,state,image != null,{ activate(false) },{
                     picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },vm::onAction,people,{ value -> people=value }) }
+                },vm::onAction,page,{ value -> page=value }) }
             } ?: if (state.notice == null) {
                 var slow by remember(selected) { mutableStateOf(false) }
                 LaunchedEffect(selected) { kotlinx.coroutines.delay(6000); slow=true }

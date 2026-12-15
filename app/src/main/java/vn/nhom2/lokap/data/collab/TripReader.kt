@@ -8,6 +8,9 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.tasks.await
 import vn.nhom2.lokap.domain.collab.*
+import vn.nhom2.lokap.domain.model.ConsentState
+import vn.nhom2.lokap.domain.model.UsageConsent
+import vn.nhom2.lokap.domain.model.UsagePurpose
 
 /**
  * Chỉ nhận dữ liệu nhóm đã xác minh trên máy chủ, không bao giờ phát dữ liệu từ bộ nhớ đệm.
@@ -158,6 +161,31 @@ internal class TripReader(
         }
     }
 
+    /** Ảnh bìa có thể chưa nằm trong phần album đã tải, nên nghe riêng đúng tài liệu ảnh đó. */
+    private fun cover(me: TripMember): Flow<Pair<TripCover?,UsageConsent?>> =
+        ref.verified().map { it?.info()?.cover ?: 0 }.distinctUntilChanged().flatMapLatest { version ->
+            if (version == 0) return@flatMapLatest flowOf(null to null)
+            val page = ref.collection("covers").document(version.toString())
+            page.verified().orDenied(null).flatMapLatest { doc ->
+                if (doc == null) return@flatMapLatest flowOf(null to null)
+                val join = doc.text("authorJoin")
+                val image = tenures.document(join).collection("photos").document(doc.text("mediaId"))
+                    .verified().orDenied(null).map { snap ->
+                        // Tác giả vẫn đọc được ảnh mình đã rút, nhưng nó không còn là bìa.
+                        snap?.takeIf { it.text("state") == "active" }?.let { TripCover(version,it.photo(join),doc.text("by")) }
+                    }
+                val permit = if (me.canEdit || doc.text("authorId") == uid) consent(page,version) else flowOf(null)
+                combine(image,permit) { cover, print -> cover to print.takeIf { cover != null } }
+            }
+        }
+
+    private fun consent(page: DocumentReference, version: Int) =
+        page.collection("consents").document("PRINT").verified().orDenied(null).map { doc ->
+            val state = ConsentState.entries.find { it.name == doc?.text("state") }
+            if (doc == null || state == null) null else UsageConsent(doc.text("mediaId"),doc.text("ownerId"),
+                UsagePurpose.PRINT,state,version,doc.instant("updatedAt"))
+        }
+
     fun observe(pages: Flow<Int>): Flow<TripAlbum?> {
         val members = ref.collection("members").live().mapLatest { docs ->
             docs?.map {
@@ -180,6 +208,7 @@ internal class TripReader(
                     album?.copy(asked=(other + album.history).toSet())
                 }.combine(shared(me,all)) { album, grants -> album?.copy(shared=grants.toSet()) }
                 .combine(offer(me,all)) { album, pending -> album?.copy(offer=pending) }
+                .combine(cover(me)) { album, (cover, print) -> album?.copy(cover=cover,consent=print) }
         }
     }
 }

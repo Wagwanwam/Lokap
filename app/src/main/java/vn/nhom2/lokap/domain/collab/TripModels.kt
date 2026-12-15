@@ -9,6 +9,8 @@ import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import vn.nhom2.lokap.domain.model.ConsentState
+import vn.nhom2.lokap.domain.model.UsageConsent
 
 fun tripId() = UUID.randomUUID().toString()
 
@@ -33,7 +35,9 @@ data class TripInfo(
     val id: String, val title: String, val start: String, val end: String, val zone: String, val intake: String = id,
     val locked: Boolean = false, val revision: Long = 1,
     /** Đã đóng vĩnh viễn. Khi đó [locked] cũng là true, nên mọi chỗ chặn góp ảnh vẫn đúng. */
-    val closed: Boolean = false
+    val closed: Boolean = false,
+    /** Số bản bìa hiện tại, 0 là chưa chọn. Có số mà [TripAlbum.cover] null nghĩa là không được xem ảnh đó. */
+    val cover: Int = 0
 ) {
     fun validate() {
         require(title.isNotBlank() && title.length <= 80 && ZoneId.of(zone).id == zone &&
@@ -83,7 +87,7 @@ data class TripAlbum(
     val photos: List<TripPhoto>, val invites: List<TripInvite>, val requests: List<Application>,
     val more: Boolean = false, val history: List<HistoryRequest> = emptyList(),
     val asked: Set<HistoryRequest> = emptySet(), val shared: Set<TripGrant> = emptySet(),
-    val offer: TripOffer? = null
+    val offer: TripOffer? = null, val cover: TripCover? = null, val consent: UsageConsent? = null
 )
 
 /** Thành viên vừa đổi mà ảnh chưa tải lại: bỏ ngay ảnh của người đã rời. null khi người xem đã sang lần vào khác. */
@@ -91,7 +95,9 @@ fun TripAlbum.withMembers(viewer: TripMember, all: List<TripMember>): TripAlbum?
     if (viewer.joinId != me.joinId) return null
     val active = all.filter { it.active }
     val joins = active.map { it.joinId }.toSet()
+    val shownCover = cover?.takeIf { it.photo.keep || it.photo.authorJoin in joins }
     return copy(me = viewer, members = active, photos = photos.filter { it.keep || it.authorJoin in joins },
+        cover = shownCover, consent = consent?.takeIf { shownCover != null },
         shared = shared.filterTo(mutableSetOf()) { it.recipientJoin in joins },
         asked = asked.filterTo(mutableSetOf()) { it.authorJoin in joins && it.recipientJoin in joins },
         // Đổi chủ thì đề nghị cũ không còn nghĩa. Người được đề nghị rời rồi vào lại cũng vậy.
@@ -117,6 +123,16 @@ interface TripRepository {
     suspend fun offer(uid: String, t: String, to: TripMember?)
     suspend fun answer(uid: String, t: String, accept: Boolean)
     suspend fun close(uid: String, t: String)
+
+    /** SAVED hoặc CONFLICT. Không bao giờ ghi đè bản mới hơn [CoverDraft.base]. */
+    suspend fun saveCover(uid: String, draft: CoverDraft): CoverState
+    /** Lần vào → mã ảnh. Chỉ gồm phiếu trên ảnh người này được xem. */
+    suspend fun votes(uid: String, album: TripAlbum): Map<String, String>
+    /** null là bỏ phiếu đã bầu. */
+    suspend fun vote(uid: String, album: TripAlbum, photo: TripPhoto?)
+    suspend fun askPrint(uid: String, t: String, cover: TripCover)
+    /** Chỉ chủ ảnh. [state] là GRANTED, DECLINED hoặc REVOKED. */
+    suspend fun answerPrint(uid: String, t: String, version: Int, state: ConsentState)
 }
 
 /** Phần Chuyến đi của việc xoá tài khoản. */

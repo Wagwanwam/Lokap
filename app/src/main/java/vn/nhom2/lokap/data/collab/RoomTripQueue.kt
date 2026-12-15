@@ -102,6 +102,16 @@ class RoomTripQueue @Inject constructor(
         else dao.remember(TargetRow(uid,trip,target.joinId,target.intake,target.stages.joinToString(","),target.zone))
     }
 
+    override fun cover(uid: String, trip: String) = dao.cover(uid,trip).map { row -> row?.draft?.takeIf { valid(uid) } }
+
+    override suspend fun holdCover(uid: String, trip: String, draft: CoverDraft?) {
+        requireOwner(uid)
+        if (draft == null) dao.dropCover(uid,trip) else {
+            require(draft.trip == trip)
+            dao.hold(CoverRow(uid,draft))
+        }
+    }
+
     override suspend fun prepare(uid: String, key: String, path: String, target: TripTarget?) =
         withContext(Dispatchers.IO) {
             requireOwner(uid)

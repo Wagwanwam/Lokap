@@ -26,6 +26,7 @@ import vn.nhom2.lokap.domain.collab.TripInfo
 import vn.nhom2.lokap.domain.collab.TripMember
 import vn.nhom2.lokap.domain.collab.TripPhoto
 import vn.nhom2.lokap.domain.collab.TripStage
+import vn.nhom2.lokap.domain.model.ConsentState
 import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.feature.trip.SelectedImage
@@ -228,5 +229,87 @@ class TripViewModelTest {
         assertTrue("không còn nơi nhận ảnh trong danh sách chọn",vm.ui.value.targets.isEmpty())
         vm.onAction(TripAction.Send("hue",""))
         assertEquals(DraftStatus.LOCAL,repo.outbox.value.single().status)
+    }
+
+    // ---------- 2c-2: bìa, bình chọn, quyền in ----------
+
+    private val editor = me.copy(role = "editor")
+    private fun picture(id: String, at: Long) = TripPhoto(id, "binh", "join", "hue", Instant.ofEpochSecond(at), "url-$id")
+    private val a = picture("a", 1)
+    private val b = picture("b", 2)
+    private fun choosing(version: Int = 4): TripViewModel {
+        repo.albums.value = album.copy(me = editor, members = listOf(editor), photos = listOf(a, b),
+            info = album.info.copy(cover = version))
+        return TripViewModel(repo, auth, repo).apply { load("trip") }
+    }
+
+    @Test fun D05_lateCoverKeepsBothAndIDecide() {
+        val vm = choosing()
+        // Chi mở màn chọn lúc bản 4, An lưu trước thành bản 5.
+        repo.coverBy("an", b)
+        vm.onAction(TripAction.Cover(a, base = 4))
+        assertEquals("bìa của An còn nguyên", "b", vm.ui.value.album?.cover?.photo?.id)
+        assertEquals("a", vm.ui.value.cover?.photo)
+
+        vm.onAction(TripAction.Cover(a, base = 5))
+        assertEquals(6, vm.ui.value.album?.info?.cover)
+        assertEquals("a", vm.ui.value.album?.cover?.photo?.id)
+        assertNull(vm.ui.value.cover)
+    }
+
+    @Test fun D05_keepingTheOtherCoverDropsMine() {
+        val vm = choosing()
+        repo.coverBy("an", b)
+        vm.onAction(TripAction.Cover(a, base = 4))
+        vm.onAction(TripAction.DropCover)
+        assertNull(vm.ui.value.cover)
+        assertEquals(5, vm.ui.value.album?.info?.cover)
+    }
+
+    @Test fun D05_unsavedCoverSurvivesRestart() {
+        val first = choosing()
+        repo.coverFailure = Failure.BEFORE_SAVE
+        first.onAction(TripAction.Cover(a, base = 4))
+        assertEquals(4, repo.albums.value?.info?.cover)
+        val reopened = TripViewModel(repo, auth, repo).apply { load("trip") }
+        assertEquals(CoverDraft("trip", 4, "a", "join", "binh"), reopened.ui.value.cover)
+    }
+
+    @Test fun D05_lostResponseClearsTheDraftByItself() {
+        val vm = choosing()
+        repo.coverFailure = Failure.AFTER_SAVE
+        vm.onAction(TripAction.Cover(a, base = 4))
+        vm.load("trip")
+        assertNull(vm.ui.value.cover)
+        assertEquals("chỉ một bản mới", 5, vm.ui.value.album?.info?.cover)
+    }
+
+    @Test fun D06_contributorCannotSetCover() {
+        val vm = choosing()
+        repo.albums.value = repo.albums.value?.copy(me = me)
+        vm.onAction(TripAction.Cover(a, base = 4))
+        assertEquals(4, repo.albums.value?.info?.cover)
+        assertNull(vm.ui.value.cover)
+    }
+
+    @Test fun D06_votingAgainOnTheSamePhotoTakesTheVoteBack() {
+        val vm = choosing()
+        vm.onAction(TripAction.Votes)
+        assertEquals(emptyMap<String, String>(), vm.ui.value.votes)
+        vm.onAction(TripAction.Vote(a))
+        vm.onAction(TripAction.Vote(b))
+        assertEquals(mapOf("join" to "b"), vm.ui.value.votes)
+        vm.onAction(TripAction.Vote(b))
+        assertEquals(emptyMap<String, String>(), vm.ui.value.votes)
+        assertEquals("bầu không đổi bìa", 4, vm.ui.value.album?.info?.cover)
+    }
+
+    @Test fun D06_askAndAnswerAreForTheCurrentCoverVersion() {
+        val vm = choosing()
+        repo.coverBy("an", a)
+        vm.onAction(TripAction.AskPrint)
+        assertEquals(listOf(5), repo.printAsks)
+        vm.onAction(TripAction.AnswerPrint(ConsentState.DECLINED))
+        assertEquals(listOf(5 to ConsentState.DECLINED), repo.printAnswers)
     }
 }

@@ -8,10 +8,14 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.Instant
 import java.time.LocalDate
 import javax.inject.Inject
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.tasks.await
 import vn.nhom2.lokap.data.remote.CloudinaryUploader
 import vn.nhom2.lokap.domain.collab.*
+import vn.nhom2.lokap.domain.model.ConsentState
 import vn.nhom2.lokap.domain.repository.SocialRepository
 
 internal fun DocumentSnapshot.text(field: String) = getString(field).orEmpty()
@@ -19,7 +23,8 @@ internal fun DocumentSnapshot.instant(field: String) = getTimestamp(field)!!.let
     Instant.ofEpochSecond(it.seconds, it.nanoseconds.toLong())
 }
 internal fun DocumentSnapshot.info() = TripInfo(id, text("title"), text("startDate"), text("endDate"),
-    text("zoneId"), text("intakeId"), text("state") != "OPEN",getLong("revision") ?: 1L,text("state") == "CLOSED")
+    text("zoneId"), text("intakeId"), text("state") != "OPEN",getLong("revision") ?: 1L,text("state") == "CLOSED",
+    getLong("cover")?.toInt() ?: 0)
 internal fun DocumentSnapshot.ticket() = TripInvite(id, text("tripId"), text("targetUid"), instant("createdAt"),
     getBoolean("revoked") == true)
 
@@ -243,6 +248,55 @@ class FirestoreTripRepository @Inject constructor(
 
     override suspend fun close(uid: String, t: String) = commit(uid) {
         update(trip(t),"state","CLOSED","closedAt",now)
+    }
+
+    private fun cover(t: String, version: Int) = trip(t).collection("covers").document(version.toString())
+    private fun print(t: String, version: Int) = cover(t,version).collection("consents").document("PRINT")
+
+    // So với bản người chọn đã mở, kể cả khi Firestore tự chạy lại giao dịch. Mất phản hồi mà ảnh đã là bìa thì coi như xong.
+    override suspend fun saveCover(uid: String, draft: CoverDraft): CoverState {
+        var current = draft.base
+        commit(uid) {
+            current = get(trip(draft.trip)).info().cover
+            if (current != draft.base) return@commit
+            update(trip(draft.trip),"cover",draft.base+1)
+            set(cover(draft.trip,draft.base+1),mapOf("mediaId" to draft.photo,"authorJoin" to draft.authorJoin,
+                "authorId" to draft.author,"by" to uid,"createdAt" to now))
+        }
+        if (current == draft.base) return CoverState.SAVED
+        val shown = ifAllowed { cover(draft.trip,current).get(Source.SERVER).await().text("mediaId") }
+        return if (shown == draft.photo) CoverState.SAVED else CoverState.CONFLICT
+    }
+
+    private fun ballot(album: TripAlbum, join: String) =
+        trip(album.info.id).collection("ballots").document(join)
+
+    // Đọc từng phiếu: liệt kê cả nhóm sẽ lộ phiếu trên ảnh người này không được xem.
+    override suspend fun votes(uid: String, album: TripAlbum): Map<String, String> {
+        requireSession(uid)
+        return coroutineScope {
+            album.members.filter { it.active }.map { member ->
+                async {
+                    val doc = ifAllowed { ballot(album,member.joinId).get(Source.SERVER).await() }
+                    doc?.takeIf { it.exists() }?.let { member.joinId to it.text("mediaId") }
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+    }
+
+    override suspend fun vote(uid: String, album: TripAlbum, photo: TripPhoto?) = commit(uid) {
+        val ref = ballot(album,album.me.joinId)
+        if (photo == null) delete(ref)
+        else set(ref,mapOf("mediaId" to photo.id,"authorJoin" to photo.authorJoin,"createdAt" to now))
+    }
+
+    override suspend fun askPrint(uid: String, t: String, cover: TripCover) = commit(uid) {
+        set(print(t,cover.version),mapOf("ownerId" to cover.photo.author,"mediaId" to cover.photo.id,
+            "state" to ConsentState.PENDING.name,"updatedAt" to now))
+    }
+
+    override suspend fun answerPrint(uid: String, t: String, version: Int, state: ConsentState) = commit(uid) {
+        update(print(t,version),"state",state.name,"updatedAt",now)
     }
 
     private suspend fun kept(uid: String): List<KeptPhoto> =

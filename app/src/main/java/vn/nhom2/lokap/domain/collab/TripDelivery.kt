@@ -62,6 +62,9 @@ interface TripQueue : TripPending {
     suspend fun remember(uid: String, target: TripTarget?, trip: String)
     suspend fun prepare(uid: String, key: String, path: String, target: TripTarget?): TripDraft
     suspend fun enqueue(uid: String, key: String, target: TripTarget, stage: String, taken: Long?, batch: String, position: Int)
+    fun cover(uid: String, trip: String): Flow<CoverDraft?>
+    /** null là bỏ lựa chọn đang giữ. */
+    suspend fun holdCover(uid: String, trip: String, draft: CoverDraft?)
     /** false khi ảnh đã vào album trước khi kịp dừng. */
     suspend fun stop(uid: String, key: String, discard: Boolean): Boolean
 }

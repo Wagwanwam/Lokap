@@ -12,6 +12,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import vn.nhom2.lokap.domain.collab.*
+import vn.nhom2.lokap.domain.model.ConsentState
 import vn.nhom2.lokap.domain.repository.AuthRepository
 
 data class SelectedImage(val path: String, val id: String = tripId())
@@ -25,7 +26,11 @@ data class TripUi(
     val offline: Boolean = false,
     val drafts: List<TripDraft> = emptyList(),
     val targets: List<TripTarget> = emptyList(),
-    val selection: List<SelectedImage> = emptyList()
+    val selection: List<SelectedImage> = emptyList(),
+    /** Bìa mình chọn mà máy chủ chưa nhận, hoặc bị người khác lưu trước. */
+    val cover: CoverDraft? = null,
+    /** null là chưa tải. */
+    val votes: Map<String, String>? = null
 )
 
 sealed interface TripAction {
@@ -48,6 +53,17 @@ sealed interface TripAction {
     data class Offer(val to: TripMember?) : TripAction
     data class Answer(val accept: Boolean) : TripAction
     data object Close : TripAction
+    /** [base] là bản bìa người chọn thấy lúc mở màn, không phải bản mới nhất. */
+    data class Cover(val photo: String, val authorJoin: String, val author: String, val base: Int) : TripAction {
+        constructor(photo: TripPhoto, base: Int) : this(photo.id,photo.authorJoin,photo.author,base)
+        constructor(draft: CoverDraft, base: Int) : this(draft.photo,draft.authorJoin,draft.author,base)
+    }
+    data object DropCover : TripAction
+    data object Votes : TripAction
+    /** Bầu lại đúng ảnh đang bầu là bỏ phiếu. */
+    data class Vote(val photo: TripPhoto) : TripAction
+    data object AskPrint : TripAction
+    data class AnswerPrint(val state: ConsentState) : TripAction
     data object HideQr : TripAction
     data object Join : TripAction
     data object More : TripAction
@@ -135,6 +151,19 @@ class TripViewModel @Inject constructor(
         else -> "Chưa kết nối được máy chủ. Thử lại sau."
     }
 
+    /** Lần trước mất phản hồi nhưng máy chủ đã nhận: bỏ bản giữ trên máy, không hỏi lại. */
+    private suspend fun settleCover(user: String, id: String) {
+        val album = state.value.album ?: return
+        val draft = state.value.cover ?: return
+        if (draft.against(album.info.cover,album.cover) == CoverState.SAVED) try {
+            queue.holdCover(user,id,null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Còn bản giữ thì lần mở sau dọn tiếp, không được làm hỏng việc xem album.
+        }
+    }
+
     fun load(id: String? = null, key: String? = null) {
         val user = uid ?: return
         if (auth.currentUser.value?.id != user) return
@@ -143,14 +172,22 @@ class TripViewModel @Inject constructor(
         current = id
         ticketKey = key
         resumed = true
-        state.update { it.copy(album=null,invite=null,home=null,notice=null,qr=null) }
+        state.update { it.copy(album=null,invite=null,home=null,notice=null,qr=null,cover=null,votes=null) }
         if (state.value.offline) return
         watch = viewModelScope.launch {
             try {
                 when {
-                    id != null -> repository.observe(user,id,pages).collect { album ->
-                        state.update { it.copy(album=album) }
-                        if (album != null) {
+                    id != null -> {
+                        launch {
+                            queue.cover(user,id).catch { emit(null) }.collect { draft ->
+                                state.update { it.copy(cover=draft) }
+                                settleCover(user,id)
+                            }
+                        }
+                        repository.observe(user,id,pages).collect { album ->
+                            state.update { it.copy(album=album) }
+                            if (album == null) return@collect
+                            settleCover(user,id)
                             val target = album.takeIf { it.me.canSend && !it.info.locked }?.target()
                             if (state.value.targets.find { it.trip == id } != target) queue.remember(user,target,id)
                         }
@@ -309,6 +346,45 @@ class TripViewModel @Inject constructor(
                     TripAction.Close -> {
                         repository.close(user,t)
                         "Đã đóng album"
+                    }
+                    is TripAction.Cover -> {
+                        val group = checkNotNull(album)
+                        require(group.me.canEdit && !group.info.closed) { "Chỉ chủ và chủ biên chọn bìa" }
+                        val draft = CoverDraft(t,action.base,action.photo,action.authorJoin,action.author)
+                        queue.holdCover(user,t,draft)
+                        if (repository.saveCover(user,draft) == CoverState.CONFLICT) "Có người vừa đổi bìa. Chọn một trong hai."
+                        else {
+                            queue.holdCover(user,t,null)
+                            "Đã đổi bìa"
+                        }
+                    }
+                    TripAction.DropCover -> {
+                        queue.holdCover(user,t,null)
+                        "Giữ bìa hiện tại"
+                    }
+                    TripAction.Votes -> {
+                        val votes = repository.votes(user,checkNotNull(album))
+                        state.update { it.copy(votes=votes) }
+                        return@launch
+                    }
+                    is TripAction.Vote -> {
+                        val group = checkNotNull(album)
+                        val mine = group.me.joinId
+                        val next = action.photo.takeIf { state.value.votes?.get(mine) != it.id }
+                        repository.vote(user,group,next)
+                        state.update {
+                            val rest = it.votes.orEmpty() - mine
+                            it.copy(votes=if (next == null) rest else rest + (mine to next.id))
+                        }
+                        if (next == null) "Đã bỏ phiếu bầu" else "Đã bầu"
+                    }
+                    TripAction.AskPrint -> {
+                        repository.askPrint(user,t,checkNotNull(album?.cover))
+                        "Đã xin quyền in"
+                    }
+                    is TripAction.AnswerPrint -> {
+                        repository.answerPrint(user,t,checkNotNull(album?.cover).version,action.state)
+                        if (action.state == ConsentState.GRANTED) "Đã cho in ảnh bìa" else "Ảnh này sẽ không vào bản in"
                     }
                     else -> return@launch
                 }

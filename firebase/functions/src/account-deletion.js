@@ -202,7 +202,10 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
       for (const { id } of mine) await deleteMatching(ref.collection('grants').where('authorJoin', '==', id));
       await deleteMatching(ref.collection('historyRequests').where('recipient', '==', uid));
     }
-    for (const { ref } of mine) await deleteTree(ref); // after the grants, which are found by these ids
+    const covers = await trip.collection('covers').where('authorId', '==', uid).select().get();
+    for (const cover of covers.docs) await deleteTree(cover.ref); // with the print consent
+    for (const { id } of mine) await trip.collection('ballots').doc(id).delete();
+    for (const { ref } of mine) await deleteTree(ref); // last: ballots and grants are found by these ids
     await deleteMatching(trip.collection('uploads').where('uid', '==', uid));
     await deleteMatching(trip.collection('transfers').where('toUid', '==', uid));
     const batch = db.batch();

@@ -2,6 +2,7 @@ package vn.nhom2.lokap.collab
 
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -9,6 +10,31 @@ import vn.nhom2.lokap.data.collab.*
 import vn.nhom2.lokap.domain.collab.*
 
 class TripDaoTest {
+    @Test fun D05_coverChoiceSurvivesReopenAndGoesWithTheAccount() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "test-" + tripId() + ".db"
+        suspend fun withDb(block: suspend (TripDao) -> Unit) {
+            val db = Room.databaseBuilder(context,CollabDatabase::class.java,name).build()
+            try { block(db.dao()) } finally { db.close() }
+        }
+        val mine = CoverDraft("trip",4,"photo","join","binh")
+        try {
+            withDb { dao ->
+                dao.hold(CoverRow("binh",mine))
+                dao.hold(CoverRow("binh",mine.copy(base=5)))
+                dao.hold(CoverRow("chi",mine))
+            }
+            withDb { dao ->
+                assertEquals(5,dao.cover("binh","trip").first()!!.draft.base)
+                dao.wipe("binh")
+                assertNull(dao.cover("binh","trip").first())
+                assertEquals(mine,dao.cover("chi","trip").first()!!.draft)
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
     @Test fun D04_reopenKeepsOnlyOwnRowsAndRejectsOldWorker() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "test-" + tripId() + ".db"

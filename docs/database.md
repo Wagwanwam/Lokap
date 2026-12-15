@@ -263,7 +263,7 @@ Kiểm thử luật: `firebase/tests/rules.test.js`. Kiểm thử Android opt-in
 `LiveFirebaseSocialUiTest` dùng hai tài khoản test đã xác nhận email, thao tác UI thật và đối chiếu
 `Source.SERVER` (không chấp nhận cache hay lệnh ghi còn chờ). Mật khẩu chỉ truyền lúc chạy, không lưu trong mã nguồn.
 
-## Album Chuyến đi · phần 2a, 2b và 2c-1
+## Album Chuyến đi · phần 2a, 2b, 2c-1 và 2c-2
 
 Trong phần này, `T` là `trips/{tripId}`, `J` là `T/tenures/{joinId}`. Mọi thao tác từ app cần phiên đã xác minh và hồ sơ. Đọc nội dung nhóm cần tư cách đang hoạt động và không có chặn hai chiều với chủ. Ảnh còn kiểm tra chặn với tác giả. Quyền cuối cùng do Firestore Rules trong KHU COLLAB kiểm tra.
 
@@ -284,7 +284,7 @@ Trong phần này, `T` là `trips/{tripId}`, `J` là `T/tenures/{joinId}`. Mọi
 ### Đọc ảnh và thu hồi quyền
 
 - Với mỗi lần vào của mỗi tác giả, lọc `state == active`, `submittedAt >= approvedAt` của người đọc, xếp theo submittedAt giảm dần. Nếu lần vào của tác giả đã kết thúc, thêm `keepOnLeave == true`. Hai chỉ mục ghép cho collection photos tương ứng nằm cuối mảng indexes.
-- Mỗi lần bấm xem thêm tăng giới hạn mỗi truy vấn từ 61 lên 121, 181… và đọc lại phần đầu. Số đếm là ảnh đã tải sau kiểm quyền và khử trùng theo mediaId. Không lưu tổng hoặc ảnh bìa trên album.
+- Mỗi lần bấm xem thêm tăng giới hạn mỗi truy vấn từ 61 lên 121, 181… và đọc lại phần đầu. Số đếm là ảnh đã tải sau kiểm quyền và khử trùng theo mediaId. Không lưu tổng trên album.
 - Đọc danh sách grants của lần vào hiện tại, sau đó đọc trực tiếp từng ảnh. Rules xét lại tác giả, trạng thái, chặn, phiên bản và mục đích. Không dùng giờ EXIF để phân quyền. App bỏ snapshot từ cache. Coil chỉ lưu trong RAM, ô lưới yêu cầu bản 360 px. Đổi UID thì xoá cache RAM.
 - Chỉ gửi bản JPEG đã xử lý qua `/api/sign-trip-upload`, đường dẫn `lokap/trips/{tripId}/{mediaId}`, cấm ghi đè. Ký thất bại thì dừng. Ảnh không tạo post hoặc thông báo. URL Cloudinary công khai có thể được dùng bên ngoài sau khi rút quyền. Chưa có cơ chế xoá tệp mồ côi hoặc thu hồi URL. Chỉ dùng ảnh giả trong môi trường thử được phép.
 - Kiểm thử bằng `firebase/tests/collab.rules.test.js`, `firebase/functions/test/sign-trip-upload.test.js` và [kịch bản trên điện thoại](kiem-thu/collab-chuyen-di.md).
@@ -292,6 +292,22 @@ Trong phần này, `T` là `trips/{tripId}`, `J` là `T/tenures/{joinId}`. Mọi
 ### Khoá và mở đợt nhận
 
 Chỉ chủ đổi trạng thái. Từ `OPEN` sang `LOCKED`, cập nhật `T.lockedAt` bằng giờ máy chủ và tạo `T/revisions/{intakeId}` cùng giao dịch. Bản lưu bất biến chứa `revision` và `lockedAt`. Đợt đầu ngầm định revision 1. Mở lại đặt `lockedAt=null`, tăng revision đúng một đơn vị và dùng UUID chưa từng đóng. Rules đọc ảnh không tra lịch sử. Ảnh đã chia sẻ vẫn xem được trong lúc khoá.
+
+### Bìa, phiếu bầu và quyền in
+
+| Đường dẫn | Dữ liệu và điều kiện |
+|---|---|
+| `T.cover` | Số bản bìa hiện tại, thiếu là 0. Chỉ chủ và chủ biên tăng, đúng một đơn vị, cùng giao dịch với `covers/{số bản}`. Album đóng thì không đổi. |
+| `T/covers/{n}` | `mediaId, authorJoin, authorId, by, createdAt`. Không có URL. Chỉ tạo, không sửa hay xoá từ app. Đọc được khi đang xem được chính ảnh đó. Không liệt kê. |
+| `T/covers/{n}/consents/PRINT` | `ownerId, mediaId, state, updatedAt`. Chủ biên tạo PENDING cho bản bìa hiện tại. Chỉ chủ ảnh đổi sang GRANTED, DECLINED, REVOKED. |
+| `T/ballots/{joinId}` | `mediaId, authorJoin, createdAt`. Mỗi lần vào một phiếu, người xem không bầu. Đọc được khi xem được ảnh được bầu. Không liệt kê, app đọc từng phiếu theo thành viên. |
+
+- Hai người cùng sửa bản 4: người lưu trước tạo `covers/5`, người sau bị từ chối vì mã đã có. App giữ lựa chọn của người sau trong Room và hỏi giữ bìa nào. Mất phản hồi mà bìa mới đúng là ảnh mình chọn thì coi là xong.
+- Phiếu nhiều nhất không tự thành bìa, cũng không cho quyền in. Quyền in gắn với một ảnh, một bản bìa, một mục đích. Đổi bìa thì xin lại.
+- Không xem được bìa thì app hiện ảnh mới nhất xem được, giống hệt khi chưa chọn bìa.
+- Album đóng: chủ ảnh vẫn từ chối hoặc rút quyền in, không cho mới.
+- Rules đọc bìa dùng hết 10/10 lượt truy cập tài liệu. Không thêm `get` hay `exists` vào đường này.
+- Trang sách (mẫu 03) do app tự xếp: bìa, mỗi chặng một trang tối đa 4 ảnh, lưu bút, trang kết. Không lưu bố cục lên máy chủ. Chưa xuất hay in.
 
 ### Chuyển chủ và đóng album
 
@@ -316,12 +332,13 @@ Chỉ chủ đổi trạng thái. Từ `OPEN` sang `LOCKED`, cập nhật `T.loc
 
 ### Room và WorkManager cho Chuyến đi
 
-`CollabDatabase` dùng `collab.db` phiên bản 2 (thêm `boundJoin`, `asked`), độc lập với LokapDatabase. Mọi truy vấn lấy UID hiện hành. Tệp JPEG đã qua ImageProcessor nằm trong `noBackupFilesDir/trip_pending/{uid-base64url}/{key}.jpg`. File trung gian của bộ chọn dùng newImageDraft và được dọn khi thoát thao tác hoặc đăng xuất.
+`CollabDatabase` dùng `collab.db` phiên bản 3 (bản 2 thêm `boundJoin`, `asked`; bản 3 thêm `trip_covers`), độc lập với LokapDatabase. Mọi truy vấn lấy UID hiện hành. Tệp JPEG đã qua ImageProcessor nằm trong `noBackupFilesDir/trip_pending/{uid-base64url}/{key}.jpg`. File trung gian của bộ chọn dùng newImageDraft và được dọn khi thoát thao tác hoặc đăng xuất.
 
 | Bảng | Nội dung |
 |---|---|
 | `trip_outbox` | Khoá (uid, key) cố định theo nháp. Một dòng gộp thông tin nháp, tệp và lần gửi. Gồm đích, joinId, intake, stage, thời điểm nhập và chụp, batch, position, media, boundStage, boundIntake, url trả về, attempts, lastAttempt, status, generation. Không chứa token. |
 | `trip_targets` | Khoá (uid, trip). Lưu lần vào, đợt nhận, múi giờ và các ID chặng theo thứ tự khi đã xác nhận quyền góp. Dùng để chọn đích ngoại tuyến bằng mã và số thứ tự. Không dùng làm bằng chứng còn quyền. |
+| `trip_covers` | Khoá (uid, trip). Bìa đã chọn mà máy chủ chưa nhận: `base, photo, authorJoin, author`. |
 | `trip_orphans` | Khoá (uid, media). Giữ tham chiếu trip, joinId của mã đã thử nhưng bị bỏ hoặc đổi trước khi có biên nhận. Cần đối soát với dịch vụ có quyền trước khi dọn tệp. |
 
 `LOCAL → QUEUED → SENDING → CONFIRMING → SENT`. Việc duy nhất dùng UID, key và generation. Tác vụ cần mạng, chỉ nhận mã, kiểm UID xuyên suốt và chỉ cập nhật khi bản Room vẫn khớp. Nếu lỗi mạng, WorkManager giãn cách, tối đa 5 lần trước FAILED. Với LOCKED hoặc REMOVED, giữ nháp cá nhân và dừng gửi tự động. Mở lại không tự chuyển đợt. Đăng xuất huỷ việc theo UID và giữ nháp. Khi mở lại app hoặc đăng nhập đúng tài khoản, đối soát các tác vụ dở. Gửi xong dọn bản JPEG riêng, không xoá ảnh gốc.

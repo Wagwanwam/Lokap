@@ -70,6 +70,13 @@ const trips = () => ({
   'tripInvites/i3': { ownerId: 'bob', targetUid: 'carol', tripId: 't1' },
   'trips/t1': { ownerId: 'bob', state: 'OPEN' },
   'trips/t1/stages/s': { authorId: 'alice', name: 'Huế' },
+  'trips/t1/covers/1': { authorId: 'alice', authorJoin: 'a1', mediaId: 'p1', by: 'bob' },
+  'trips/t1/covers/1/consents/PRINT': { ownerId: 'alice', state: 'GRANTED' },
+  'trips/t1/covers/2': { authorId: 'bob', authorJoin: 't1', mediaId: 'p2', by: 'alice' },
+  'trips/t1/covers/2/consents/PRINT': { ownerId: 'bob', state: 'PENDING' },
+  'trips/t1/ballots/a0': { mediaId: 'p2' },
+  'trips/t1/ballots/a1': { mediaId: 'p2' },
+  'trips/t1/ballots/t1': { mediaId: 'p2' },
   'trips/t1/members/alice': { joinId: 'a1', active: true },
   'trips/t1/members/bob': { joinId: 't1', active: true },
   'trips/t1/joinRequests/alice': { joinId: 'a1', status: 'approved' },
@@ -110,6 +117,7 @@ const trips = () => ({
 });
 
 const KEPT_TRIPS = [
+  'trips/t1/covers/2', 'trips/t1/covers/2/consents/PRINT', 'trips/t1/ballots/t1',
   'tripUsers/bob/trips/t1', 'tripInvites/i3', 'trips/t1', 'trips/t1/stages/s', 'trips/t1/members/bob',
   'trips/t1/uploads/p2', 'trips/t1/tenures/t1', 'trips/t1/tenures/t1/photos/p2',
   'trips/t1/tenures/t1/historyRequests/c_s', 'trips/t1/tenures/c', 'trips/t1/tenures/c/grants/p2',
@@ -204,6 +212,7 @@ test('queries only need the indexes listed in the README', async () => {
     { scope: 'collection:feedExclusions', filters: ['users array-contains'], orders: [] },
     { scope: 'collection:usernames', filters: ['uid =='], orders: [] },
     { scope: 'collection:tripUsers/trips', filters: [], orders: [] },
+    { scope: 'collection:trips/covers', filters: ['authorId =='], orders: [] },
     { scope: 'collection:trips/uploads', filters: ['uid =='], orders: [] },
     { scope: 'collection:trips/tenures', filters: [], orders: [] },
     { scope: 'collection:trips/tenures/grants', filters: ['authorJoin =='], orders: [] },

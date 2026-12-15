@@ -926,6 +926,69 @@ service cloud.firestore {
       allow update: if owner() && (transition(request.resource.data) ||
         (resource.data.state == 'OPEN' && albumFields(request.resource.data)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','startDate','endDate','zoneId'])));
+      // ----- Bìa, phiếu và quyền in -----
+      function seat(u) { return get(memberPath(u)).data; }
+      // Người gọi có đang được xem ảnh p của lần vào aj không. Đọc bìa dùng hết 10/10 lượt của rules:
+      // không thêm get/exists ở đây. Tác giả lấy từ ảnh để khỏi đọc tenure.
+      function sees(aj,p) {
+        let pic = get(/databases/$(database)/documents/trips/$(t)/tenures/$(aj)/photos/$(p)).data;
+        let me = seat(uid());
+        return pic.state == 'active' && !blockedEitherWay(uid(),pic.authorId)
+          && (pic.keepOnLeave == true || (seat(pic.authorId).active && seat(pic.authorId).joinId == aj))
+          && (pic.submittedAt >= me.approvedAt || allowedOld(me.joinId,aj,p,pic.mediaVersion));
+      }
+      function allowedOld(mine,aj,p,version) {
+        let g = get(/databases/$(database)/documents/trips/$(t)/tenures/$(mine)/grants/$(p)).data;
+        return g.authorJoin == aj && g.recipientId == uid() && g.purpose == 'VIEW_GROUP' && g.mediaVersion == version;
+      }
+      function editor() { return active() && seat(uid()).role in ['owner','editor']; }
+      function coverPath(n) { return /databases/$(database)/documents/trips/$(t)/covers/$(n); }
+      function newCover(d) {
+        return d.diff(resource.data).affectedKeys().hasOnly(['cover']) && resource.data.state != 'CLOSED'
+          && d.cover is int && d.cover == resource.data.get('cover',0)+1 && editor()
+          && getAfter(coverPath(string(d.cover))).data.by == uid();
+      }
+      allow update: if newCover(request.resource.data);
+      match /covers/{n} {
+        // Mã tài liệu là số bản và không sửa được, nên hai người cùng sửa một bản thì chỉ một người lưu được.
+        // Bản n chưa có mà chuyến đã ghi n nghĩa là chuyến tăng bản trong cùng giao dịch. newCover kiểm vai trò.
+        function choose(d) {
+          let pic = get(/databases/$(database)/documents/trips/$(t)/tenures/$(d.authorJoin)/photos/$(d.mediaId)).data;
+          return d.keys().hasOnly(['mediaId','authorJoin','authorId','by','createdAt'])
+            && string(getAfter(tripPath(t)).data.cover) == n
+            && d.by == uid() && d.createdAt == request.time && d.authorId == pic.authorId && sees(d.authorJoin,d.mediaId);
+        }
+        allow get: if active() && sees(resource.data.authorJoin,resource.data.mediaId);
+        allow create: if choose(request.resource.data);
+        match /consents/{purpose} {
+          function ask(d) {
+            let c = get(coverPath(n)).data;
+            return purpose == 'PRINT' && editor() && get(tripPath(t)).data.state != 'CLOSED'
+              && string(get(tripPath(t)).data.cover) == n
+              && d == {'ownerId':c.authorId,'mediaId':c.mediaId,'state':'PENDING','updatedAt':request.time};
+          }
+          // Vế cuối để chủ ảnh đang mở album nghe được yêu cầu ngay khi nó được tạo.
+          allow get: if tripUser() && (resource.data.ownerId == uid() || editor()
+            || get(coverPath(n)).data.authorId == uid());
+          allow create: if ask(request.resource.data);
+          allow update: if tripUser() && resource.data.ownerId == uid()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state','updatedAt'])
+            && request.resource.data.updatedAt == request.time
+            && (request.resource.data.state in ['DECLINED','REVOKED'] ||
+              (request.resource.data.state == 'GRANTED' && get(tripPath(t)).data.state != 'CLOSED'));
+        }
+      }
+      match /ballots/{b} {
+        function ballot(d) {
+          return seat(uid()).joinId == b && seat(uid()).role != 'viewer' && get(tripPath(t)).data.state != 'CLOSED'
+            && d.keys().hasOnly(['mediaId','authorJoin','createdAt']) && d.createdAt == request.time;
+        }
+        allow get: if active() && sees(resource.data.authorJoin,resource.data.mediaId);
+        allow create, update: if active() && ballot(request.resource.data)
+          && sees(request.resource.data.authorJoin,request.resource.data.mediaId);
+        allow delete: if active() && seat(uid()).joinId == b;
+      }
+
       match /revisions/{round} {
         allow read: if owner();
         allow create: if owner() && openTrip() && get(tripPath(t)).data.intakeId == round

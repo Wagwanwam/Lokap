@@ -7,6 +7,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Singleton
 import vn.nhom2.lokap.data.collab.CollabDatabase
 import vn.nhom2.lokap.data.collab.RoomTripQueue
+import vn.nhom2.lokap.data.collab.TRIP_COVERS_3
 import vn.nhom2.lokap.data.collab.TRIP_OUTBOX_2
 import vn.nhom2.lokap.domain.collab.TripQueue
 import vn.nhom2.lokap.domain.collab.TripPending
@@ -30,7 +31,7 @@ abstract class CollabModule {
         @Provides @Singleton
         fun database(@ApplicationContext context: Context): CollabDatabase =
             Room.databaseBuilder(context,CollabDatabase::class.java,"collab.db")
-                .addMigrations(TRIP_OUTBOX_2).build()
+                .addMigrations(TRIP_OUTBOX_2,TRIP_COVERS_3).build()
 
         @Provides fun queueDao(database: CollabDatabase) = database.dao()
     }

@@ -15,6 +15,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import vn.nhom2.lokap.data.collab.albumFlow
+import vn.nhom2.lokap.domain.model.ConsentState
+import vn.nhom2.lokap.domain.model.UsageConsent
+import vn.nhom2.lokap.domain.model.UsagePurpose
+import vn.nhom2.lokap.domain.collab.TripCover
 import vn.nhom2.lokap.domain.collab.TripAlbum
 import vn.nhom2.lokap.domain.collab.TripInfo
 import vn.nhom2.lokap.domain.collab.TripMember
@@ -102,6 +106,18 @@ class TripAlbumFlowTest {
         val next = photo("b",an).copy(batch="batch",position=1,submittedAt=Instant.ofEpochSecond(2))
         val visible = vn.nhom2.lokap.domain.collab.visibleTripPhotos(an,listOf(next,first,next),emptySet())
         assertEquals(listOf(first,next),visible)
+    }
+
+    @Test
+    fun D02_coverLeavesWithItsAuthorUnlessKept() {
+        val consent = UsageConsent("cua-binh", "binh", UsagePurpose.PRINT, ConsentState.GRANTED, 1, Instant.EPOCH)
+        val shown = album(an, listOf(an, binh)).copy(cover = TripCover(1, photo("cua-binh", binh), "an"), consent = consent)
+        assertEquals(shown.cover, shown.withMembers(an, listOf(an, binh, chi))?.cover)
+        val left = shown.withMembers(an, listOf(an, binh.copy(active = false)))
+        assertNull(left?.cover)
+        assertNull(left?.consent)
+        val kept = shown.copy(cover = TripCover(1, photo("binh-giu", binh, keep = true), "an"))
+        assertEquals(kept.cover, kept.withMembers(an, listOf(an))?.cover)
     }
 
     @Test
