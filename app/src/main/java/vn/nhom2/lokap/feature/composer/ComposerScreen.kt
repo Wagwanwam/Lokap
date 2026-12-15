@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Schedule
@@ -75,6 +76,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -487,16 +489,6 @@ fun ComposerScreen(
                 Spacer(modifier = Modifier.height(spacing.md))
                 PageDots(count = stamps.size, current = pagerState.currentPage)
 
-                Spacer(modifier = Modifier.height(spacing.sm))
-                VoiceRecordRow(
-                    voicePath = state.voicePath,
-                    voiceDurationMs = state.voiceDurationMs,
-                    enabled = !state.isSubmitting,
-                    onRecordingChanged = { onAction(ComposerAction.OnRecordingChanged(it)) },
-                    onRecorded = { path, ms -> onAction(ComposerAction.OnVoiceRecorded(path, ms)) },
-                    onRemove = { onAction(ComposerAction.OnRemoveVoice) }
-                )
-
                 Spacer(modifier = Modifier.weight(1f))
 
                 Box(modifier = Modifier.widthIn(max = FormMaxWidth).fillMaxWidth()) {
@@ -531,8 +523,13 @@ fun ComposerScreen(
                         )
                         ComposerSideButton(
                             icon = Icons.Rounded.AutoAwesome,
-                            description = "Chọn khung ảnh",
-                            onClick = { showStampPicker = true }
+                            description = if (state.voicePath != null) {
+                                "Chọn khung ảnh, ghi âm. Đã có ghi âm"
+                            } else {
+                                "Chọn khung ảnh, ghi âm"
+                            },
+                            onClick = { showStampPicker = true },
+                            badgeIcon = Icons.Rounded.Mic.takeIf { state.voicePath != null }
                         )
                     }
 
@@ -545,7 +542,18 @@ fun ComposerScreen(
                                 scope.launch { pagerState.animateScrollToPage(stamp.ordinal) }
                             },
                             onDismiss = { showStampPicker = false }
-                        )
+                        ) {
+                            // Ghi âm nằm chung bảng ✨; đóng bảng giữa lúc giữ thì huỷ bản ghi (VoiceRecordRow onDispose)
+                            VoiceRecordRow(
+                                voicePath = state.voicePath,
+                                voiceDurationMs = state.voiceDurationMs,
+                                enabled = !state.isSubmitting,
+                                onRecordingChanged = { onAction(ComposerAction.OnRecordingChanged(it)) },
+                                onRecorded = { path, ms -> onAction(ComposerAction.OnVoiceRecorded(path, ms)) },
+                                onRemove = { onAction(ComposerAction.OnRemoveVoice) },
+                                idleLabel = "Giữ để ghi âm"
+                            )
+                        }
                     }
                 }
 
@@ -819,7 +827,8 @@ private fun StampPickerPopup(
     selected: PhotoWatermarkStamp,
     screenWidth: Dp,
     onSelect: (PhotoWatermarkStamp) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    voiceContent: @Composable () -> Unit
 ) {
     val colors = LokapTheme.colors
     val density = LocalDensity.current
@@ -848,21 +857,38 @@ private fun StampPickerPopup(
                     .clip(LokapTheme.shapes.cameraFrame)
                     .background(colors.surface)
                     .border(1.dp, colors.outline, LokapTheme.shapes.cameraFrame)
-                    .padding(12.dp)
-                    .selectableGroup(),
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                PhotoWatermarkStamp.entries.chunked(3).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        row.forEach { stamp ->
-                            StampPickerCell(
-                                stamp = stamp,
-                                selected = stamp == selected,
-                                cellWidth = cellWidth,
-                                onClick = { onSelect(stamp) }
-                            )
+                // Nhóm chọn một chỉ gồm các khung; dòng ghi âm bên dưới là nút riêng
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    PhotoWatermarkStamp.entries.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            row.forEach { stamp ->
+                                StampPickerCell(
+                                    stamp = stamp,
+                                    selected = stamp == selected,
+                                    cellWidth = cellWidth,
+                                    onClick = { onSelect(stamp) }
+                                )
+                            }
                         }
                     }
+                }
+                HorizontalDivider(
+                    modifier = Modifier
+                        .width(cellWidth * 3 + 8.dp)
+                        .padding(vertical = 4.dp),
+                    color = colors.outline
+                )
+                Box(
+                    modifier = Modifier.width(cellWidth * 3 + 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    voiceContent()
                 }
             }
         }
@@ -925,7 +951,8 @@ private fun StampPickerCell(
 private fun ComposerSideButton(
     icon: ImageVector,
     description: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    badgeIcon: ImageVector? = null
 ) {
     val colors = LokapTheme.colors
     val pill = LokapTheme.shapes.pill
@@ -944,6 +971,25 @@ private fun ComposerSideButton(
             tint = colors.textPrimary,
             modifier = Modifier.size(34.dp)
         )
+        if (badgeIcon != null) {
+            // Ảnh đã kèm ghi âm: chấm hồng góc trên phải
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = badgeIcon,
+                    contentDescription = null,
+                    tint = colors.onPrimary,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
     }
 }
 

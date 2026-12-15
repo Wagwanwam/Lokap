@@ -43,6 +43,8 @@ import vn.nhom2.lokap.feature.chat.chatScreen
 import vn.nhom2.lokap.feature.composer.composerScreen
 import vn.nhom2.lokap.feature.feed.feedScreen
 import vn.nhom2.lokap.feature.friends.friendsScreen
+import vn.nhom2.lokap.feature.passport.footprintsScreen
+import vn.nhom2.lokap.feature.passport.stampsScreen
 import vn.nhom2.lokap.feature.inbox.inboxScreen
 import vn.nhom2.lokap.feature.landmark.landmarkScreen
 import vn.nhom2.lokap.feature.launch.rememberStartDestination
@@ -311,6 +313,10 @@ fun AppNavHost(
                     profileScreen(navController)
 
                     friendsScreen(navController)
+
+                    footprintsScreen(navController)
+
+                    stampsScreen(navController)
 
                     addFriendScreen(navController)
 

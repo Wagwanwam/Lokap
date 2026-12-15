@@ -49,6 +49,14 @@ sealed interface Route {
     @Serializable
     data object Friends : Route
 
+    /** Hồ sơ → Dấu chân: đủ 34 tỉnh thành, đã đến / chưa đến (chỉ của mình). */
+    @Serializable
+    data object Footprints : Route
+
+    /** Hồ sơ → Dấu mộc: mỗi địa danh mình từng chụp là một con dấu. */
+    @Serializable
+    data object Stamps : Route
+
     /** [username] có giá trị khi mở từ link mời `lokap://add/<username>`. */
     @Serializable
     data class AddFriend(val username: String? = null) : Route

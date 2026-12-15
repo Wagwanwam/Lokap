@@ -29,7 +29,9 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.rounded.Approval
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.DropdownMenu
@@ -52,8 +54,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.tooling.preview.Preview
@@ -86,6 +90,8 @@ fun NavGraphBuilder.profileScreen(navController: NavController) {
                 navController.navigateSingleTop(Route.Settings)
             },
             onNavigateToFriends = { navController.navigateSingleTop(Route.Friends) },
+            onNavigateToFootprints = { navController.navigateSingleTop(Route.Footprints) },
+            onNavigateToStamps = { navController.navigateSingleTop(Route.Stamps) },
             onNavigateToAddFriend = { navController.navigateSingleTop(Route.AddFriend()) },
             onNavigateToPostDetail = { postId ->
                 navController.navigateSingleTop(Route.PostDetail(postId))
@@ -121,6 +127,8 @@ fun ProfileRoute(
     onNavigateToRegionAlbum: (String) -> Unit,
     onNavigateToTab: (MainTab) -> Unit = {},
     onNavigateToFriends: () -> Unit = {},
+    onNavigateToFootprints: () -> Unit = {},
+    onNavigateToStamps: () -> Unit = {},
     onNavigateToAddFriend: () -> Unit = {},
     viewModel: ProfileViewModel = hiltViewModel()
 ) {
@@ -133,6 +141,8 @@ fun ProfileRoute(
                 ProfileEffect.NavigateBack -> onNavigateBack()
                 ProfileEffect.NavigateToSettings -> onNavigateToSettings()
                 ProfileEffect.NavigateToFriends -> onNavigateToFriends()
+                ProfileEffect.NavigateToFootprints -> onNavigateToFootprints()
+                ProfileEffect.NavigateToStamps -> onNavigateToStamps()
                 ProfileEffect.NavigateToAddFriend -> onNavigateToAddFriend()
                 is ProfileEffect.NavigateToPostDetail -> onNavigateToPostDetail(effect.postId)
                 is ProfileEffect.NavigateToChat -> onNavigateToChat(effect.conversationId)
@@ -661,7 +671,12 @@ private fun ProfileHeaderSection(
                         ProfileStatItem(
                             value = uiState.visitedProvincesCount.toString(),
                             label = "Dấu chân",
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            onClick = if (uiState.isMe) {
+                                { onAction(ProfileAction.OpenFootprints) }
+                            } else {
+                                null
+                            }
                         )
                     }
                 }
@@ -725,6 +740,8 @@ private fun ProfileHeaderSection(
                             }
                         }
                     }
+
+                    ProfileShortcutRow(onAction = onAction)
                 } else {
                     OtherUserRelationshipBar(
                         friendStatus = uiState.friendStatus,
@@ -734,6 +751,73 @@ private fun ProfileHeaderSection(
                     )
                 }
             }
+        }
+    }
+}
+
+/** Lối vào Bạn bè / Dấu chân / Dấu mộc trên hồ sơ của mình: 3 ô bằng nhau, icon trên chữ dưới. */
+@Composable
+private fun ProfileShortcutRow(onAction: (ProfileAction) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ProfileShortcutTile(
+            icon = Icons.Rounded.Group,
+            label = "Bạn bè",
+            onClick = { onAction(ProfileAction.OpenFriends) },
+            modifier = Modifier.weight(1f)
+        )
+        ProfileShortcutTile(
+            icon = Icons.Rounded.LocationOn,
+            label = "Dấu chân",
+            onClick = { onAction(ProfileAction.OpenFootprints) },
+            modifier = Modifier.weight(1f)
+        )
+        ProfileShortcutTile(
+            icon = Icons.Rounded.Approval,
+            label = "Dấu mộc",
+            onClick = { onAction(ProfileAction.OpenStamps) },
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun ProfileShortcutTile(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surface.copy(alpha = 0.7f),
+        border = BorderStroke(0.7.dp, colors.outline.copy(alpha = 0.2f)),
+        modifier = modifier
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClickLabel = "Mở $label", onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(26.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -748,11 +832,19 @@ private fun ProfileStatItem(
     val colors = LokapTheme.colors
     Column(
         modifier = modifier
+            // Bấm được (Bạn bè, Dấu chân của mình): vùng chạm ≥ 48dp
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(role = Role.Button, onClickLabel = "Mở $label", onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 10.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(1.dp)
+        verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
     ) {
         Text(
             text = value,

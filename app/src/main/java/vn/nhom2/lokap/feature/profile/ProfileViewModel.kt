@@ -220,6 +220,14 @@ class ProfileViewModel @Inject constructor(
                 _effects.trySend(ProfileEffect.NavigateToFriends)
             }
 
+            ProfileAction.OpenFootprints -> {
+                _effects.trySend(ProfileEffect.NavigateToFootprints)
+            }
+
+            ProfileAction.OpenStamps -> {
+                _effects.trySend(ProfileEffect.NavigateToStamps)
+            }
+
             ProfileAction.OpenAddFriend -> {
                 _effects.trySend(ProfileEffect.NavigateToAddFriend)
             }

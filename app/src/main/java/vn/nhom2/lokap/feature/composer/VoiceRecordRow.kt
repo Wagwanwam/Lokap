@@ -75,7 +75,9 @@ internal fun VoiceRecordRow(
     onRecordingChanged: (Boolean) -> Unit,
     onRecorded: (path: String, durationMs: Long) -> Unit,
     onRemove: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Chữ cạnh nút mic khi chưa ghi (bảng ✨); null = chỉ icon. */
+    idleLabel: String? = null
 ) {
     val colors = LokapTheme.colors
     val context = LocalContext.current
@@ -150,7 +152,7 @@ internal fun VoiceRecordRow(
             }
         } else {
             val pill = LokapTheme.shapes.pill
-            val description = if (recording) "Đang ghi voice, thả để dừng" else "Giữ để ghi voice"
+            val description = if (recording) "Đang ghi âm, thả để dừng" else "Giữ để ghi âm"
             Row(
                 modifier = Modifier
                     .clip(pill)
@@ -197,6 +199,13 @@ internal fun VoiceRecordRow(
                         contentDescription = null,
                         tint = if (recording) colors.error else colors.textPrimary,
                         modifier = Modifier.size(24.dp)
+                    )
+                }
+                if (!recording && idleLabel != null) {
+                    Text(
+                        text = idleLabel,
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                     )
                 }
                 if (recording) {
