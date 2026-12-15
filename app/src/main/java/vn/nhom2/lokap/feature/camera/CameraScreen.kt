@@ -110,9 +110,15 @@ fun CameraRoute(
     onNavigateToInbox: () -> Unit,
     onNavigateToProfile: (String?) -> Unit,
     modifier: Modifier = Modifier,
+    /** Mở từ đoạn chat: người nhận ảnh gửi riêng, hiện trên màn chụp trước khi bấm chụp. */
+    directRecipient: CameraRecipient? = null,
     viewModel: CameraViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(viewModel, directRecipient) {
+        directRecipient?.let { viewModel.initDirectRecipient(it.id, it.name) }
+    }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var captureTriggerTick by remember { mutableIntStateOf(0) }
@@ -372,13 +378,25 @@ private fun CameraPortraitContent(
         verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        CameraTopBar(
-            state = state,
-            onAction = onAction,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = spacing.lg, vertical = spacing.sm)
-        )
+        // Chụp gửi riêng: người nhận nằm ngay dưới thanh trên (cùng một khối với thanh trên trong SpaceBetween)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            CameraTopBar(
+                state = state,
+                onAction = onAction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacing.lg, vertical = spacing.sm)
+            )
+            state.directRecipient?.let { recipient ->
+                DirectRecipientBanner(
+                    recipient = recipient,
+                    modifier = Modifier.padding(start = spacing.lg, end = spacing.lg, bottom = spacing.sm)
+                )
+            }
+        }
 
         // Khung = min(bề rộng − 32dp, chiều cao còn lại), không quá 560dp
         CameraFrame(
@@ -443,18 +461,22 @@ private fun CameraLandscapeContent(
             LokapLogo(size = 34.dp, showText = false)
         }
 
-        Box(
+        // Khung ở giữa; chụp gửi riêng thì người nhận nằm ngay trên khung
+        Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
                 .padding(spacing.sm),
-            contentAlignment = Alignment.Center
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(spacing.sm, Alignment.CenterVertically)
         ) {
+            state.directRecipient?.let { recipient -> DirectRecipientBanner(recipient = recipient) }
             CameraFrame(
                 state = state,
                 onAction = onAction,
                 captureTriggerTick = captureTriggerTick,
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .widthIn(max = CardMaxWidth)
                     .aspectRatio(1f)
             )
@@ -583,6 +605,30 @@ private fun CameraTopBar(
             showText = !isLargeFont()
         )
     }
+}
+
+/**
+ * Người nhận khi chụp từ đoạn chat: tên đầy đủ (xuống dòng khi chữ lớn, không cắt) và @username,
+ * để biết ảnh sẽ đi đến ai ngay từ trước khi chụp.
+ */
+@Composable
+private fun DirectRecipientBanner(
+    recipient: CameraRecipient,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    val shape = LokapTheme.shapes.card
+    DirectRecipientLabel(
+        name = recipient.name,
+        username = recipient.username,
+        textStyle = MaterialTheme.typography.titleSmall,
+        modifier = modifier
+            .widthIn(max = FormMaxWidth)
+            .clip(shape)
+            .background(colors.surfaceHigh)
+            .border(1.dp, colors.primary, shape)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    )
 }
 
 /** Hàng nút ở màn dọc: flash, nút chụp (vòng bộ lọc mở lên trên), lật máy ảnh. */
@@ -1080,6 +1126,27 @@ private fun CameraScreenNormalPreview() {
 @Composable
 private fun CameraScreenNormalAdaptivePreview() {
     CameraScreenNormalPreview()
+}
+
+@Preview(name = "1b. Camera - Chụp gửi riêng", showBackground = true, backgroundColor = 0xFF0B0B0D)
+@Composable
+private fun CameraScreenDirectPreview() {
+    LokapTheme {
+        CameraScreen(
+            state = CameraUiState(
+                permission = CameraPermissionState.GRANTED,
+                directRecipient = CameraRecipient("u_2", "Nguyễn Hoàng Khôi Nguyên", "khoinguyen2026")
+            ),
+            onAction = {}
+        )
+    }
+}
+
+/** Người nhận ở màn dọc 320dp, chữ lớn, điện thoại ngang, tablet. */
+@LokapAdaptivePreviews
+@Composable
+private fun CameraScreenDirectAdaptivePreview() {
+    CameraScreenDirectPreview()
 }
 
 @Preview(name = "2. Camera - Chưa cấp quyền", showBackground = true, backgroundColor = 0xFF0B0B0D)

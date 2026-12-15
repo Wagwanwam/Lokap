@@ -130,7 +130,7 @@ class NotificationsViewModel @Inject constructor(
                 }
             }
         }
-        NotificationsAction.MarkAllAsRead -> perform { notifications.markAllRead() }
+        is NotificationsAction.MarkAllAsRead -> markAllRead(action.filter)
         is NotificationsAction.ToggleRead -> perform { notifications.markNotificationRead(action.notification.id, !action.notification.isRead) }
         is NotificationsAction.DeleteNotification -> perform { notifications.deleteNotification(action.id) }
         is NotificationsAction.AcceptFriendRequest -> handleRequest(action.notificationId, true)
@@ -138,6 +138,21 @@ class NotificationsViewModel @Inject constructor(
         NotificationsAction.Retry -> { checkedRequests = emptySet(); observe() }
         NotificationsAction.NavigateBack -> _effects.trySend(NotificationsEffect.NavigateBack)
     } }
+    /**
+     * LK-22: "Đọc tất cả" chỉ đánh dấu thông báo chưa đọc thuộc bộ lọc đang xem.
+     * Tất cả / Chưa đọc gồm mọi mục chưa đọc nên dùng một lệnh cho cả danh sách;
+     * bộ lọc hẹp hơn (Bạn bè) đánh dấu từng mục đang hiện, tin nhắn hay bình luận ngoài bộ lọc giữ nguyên.
+     */
+    private fun markAllRead(filter: NotificationFilter) {
+        val targets = _uiState.value.unreadIn(filter)
+        if (targets.isEmpty()) return
+        when (filter) {
+            NotificationFilter.ALL, NotificationFilter.UNREAD -> perform { notifications.markAllRead() }
+            NotificationFilter.FRIENDS -> perform {
+                targets.map { notifications.markNotificationRead(it.id) }.firstOrNull { it.isFailure } ?: Result.success(Unit)
+            }
+        }
+    }
     private fun handleRequest(id: String, accept: Boolean) {
         val state = _uiState.value
         val notification = (state.unreadNotifications + state.earlierNotifications).find { it.id == id } ?: return

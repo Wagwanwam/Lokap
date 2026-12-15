@@ -1,6 +1,12 @@
 package vn.nhom2.lokap.feature.auth
 
+import vn.nhom2.lokap.core.common.codePointLength
+import vn.nhom2.lokap.core.common.takeCodePoints
+
 object AuthValidators {
+    /** Cùng giới hạn `bio.size() <= 60` trong firestore.rules. */
+    const val BIO_MAX_LENGTH = 60
+
     private val EMAIL_LOCAL_PART_REGEX = Regex("^[A-Za-z0-9!#\$%&'*+/=?^_`{|}~-]+(?:\\.[A-Za-z0-9!#\$%&'*+/=?^_`{|}~-]+)*$")
     private val EMAIL_DOMAIN_LABEL_REGEX = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
     private val EMAIL_TLD_REGEX = Regex("^[A-Za-z]{2,63}$")
@@ -69,6 +75,9 @@ object AuthValidators {
 
     fun calculatePasswordStrength(password: String): PasswordStrength {
         if (password.isEmpty()) return PasswordStrength.NONE
+        // Chưa đạt điều kiện tối thiểu (8 ký tự, có chữ và số) thì luôn là Yếu:
+        // thang không được báo Trung bình cho mật khẩu mà nút Tiếp tục sẽ từ chối.
+        if (validatePassword(password) != null) return PasswordStrength.WEAK
         var score = 0
         if (password.length >= 8) score++
         if (password.length >= 10) score++
@@ -94,7 +103,13 @@ object AuthValidators {
         }
     }
 
+    /** Số ký tự của giới thiệu theo code point: 31 emoji 😀 là 31 ký tự, không phải 62. */
+    fun bioLength(bio: String): Int = bio.codePointLength()
+
     fun validateBio(bio: String): String? {
-        return if (bio.length > 60) "Giới thiệu tối đa 60 ký tự" else null
+        return if (bioLength(bio) > BIO_MAX_LENGTH) "Giới thiệu tối đa $BIO_MAX_LENGTH ký tự" else null
     }
+
+    /** Cắt phần giới thiệu nhập hoặc dán vào còn tối đa 60 ký tự, không tách đôi emoji. */
+    fun limitBio(bio: String): String = bio.takeCodePoints(BIO_MAX_LENGTH)
 }

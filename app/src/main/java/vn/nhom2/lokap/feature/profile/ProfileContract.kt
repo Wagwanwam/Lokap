@@ -10,6 +10,8 @@ enum class ProfileTab(val titleVi: String) {
     REPOSTS("Đăng lại")
 }
 
+enum class ProfilePhotoStatus { LOADING, READY, ERROR }
+
 @Immutable
 data class VisitedProvinceUi(
     val code: String,
@@ -38,6 +40,7 @@ data class ProfileUiState(
     val bio: String = "",
     val isFriendLimitReached: Boolean = false,
     val selectedTab: ProfileTab = ProfileTab.PHOTOS,
+    val photoStatus: ProfilePhotoStatus = ProfilePhotoStatus.READY,
     val visiblePosts: List<Post> = emptyList(),
     val savedPosts: List<Post> = emptyList(),
     val repostedPosts: List<Post> = emptyList(),

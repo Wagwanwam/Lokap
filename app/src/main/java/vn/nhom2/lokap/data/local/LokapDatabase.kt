@@ -217,12 +217,11 @@ interface PostDao {
     @Query("UPDATE posts SET inPublicFeed = 0 WHERE id NOT IN (:keepIds)")
     suspend fun clearPublicFlagExcept(keepIds: List<String>)
 
-    /** Bài đã bị xoá/ẩn trên server thì bỏ khỏi máy (bài riêng gửi mình không hiện ở hồ sơ nên giữ lại). */
+    /** Chỉ đối soát những bài đã có trước khi tải hồ sơ. Giữ bài gửi riêng trong bảng tin. */
     @Query(
-        "DELETE FROM posts WHERE sendState = 'SENT' AND authorId = :authorId " +
-            "AND audience != 'DIRECT' AND id NOT IN (:keepIds)"
+        "SELECT id FROM posts WHERE sendState = 'SENT' AND authorId = :authorId AND audience != 'DIRECT'"
     )
-    suspend fun deleteStaleByAuthor(authorId: String, keepIds: List<String>)
+    suspend fun sentProfileIds(authorId: String): List<String>
 
     /** Ảnh hẹn giờ chưa thuộc kết quả truy vấn công khai. */
     @Query(

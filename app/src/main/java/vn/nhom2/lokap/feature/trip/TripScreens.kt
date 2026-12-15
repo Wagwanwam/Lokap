@@ -16,6 +16,7 @@ import vn.nhom2.lokap.core.designsystem.component.EmptyState
 import vn.nhom2.lokap.core.designsystem.component.ErrorState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -28,6 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -358,8 +363,30 @@ internal fun AlbumForm(
             Text("Người vào sau xem được ảnh cũ", Modifier.weight(1f).padding(end = 8.dp))
             Switch(open, null)
         }
-        TextButton(onClick = { editZone = !editZone }) { Text("Múi giờ") }
-        if (editZone) Field("Múi giờ", zone) { zone = it }
+        // Gập lại vẫn thấy múi giờ đang dùng và lý do nút Tạo bị khoá.
+        val zoneProblem = TripZones.problem(zone)
+        TextButton(onClick = { editZone = !editZone }) {
+            Text("Múi giờ: $zone", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (editZone) ZoneField(zone, zoneProblem) { zone = it }
+        else if (zoneProblem != null) Text(zoneProblem, color = LokapTheme.colors.error,
+            style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** Mã múi giờ chỉ gồm chữ không dấu: bàn phím ASCII, không tự sửa, gợi ý tiếng Anh để bộ gõ không thêm dấu. */
+private val ZoneKeyboard = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+    keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done, hintLocales = LocaleList("en-US"))
+
+@Composable
+private fun ZoneField(zone: String, problem: String?, change: (String) -> Unit) {
+    val device = remember { ZoneId.systemDefault().id }
+    val hints = remember(zone, device) { TripZones.suggest(zone, listOf(device, TripZones.EXAMPLE)) }
+    OutlinedTextField(value = zone, onValueChange = change, label = { Text("Múi giờ") }, singleLine = true,
+        isError = problem != null, supportingText = problem?.let { { Text(it) } },
+        keyboardOptions = ZoneKeyboard, modifier = Modifier.fillMaxWidth())
+    if (hints.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (id in hints) SuggestionChip(onClick = { change(id) }, label = { Text(id) })
     }
 }
 

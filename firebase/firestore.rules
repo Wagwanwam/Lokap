@@ -85,7 +85,9 @@ service cloud.firestore {
         && d.searchName is string && d.searchName.size() <= 60
         && (d.avatarUrl == null || (d.avatarUrl is string && d.avatarUrl.size() <= 500))
         && (!('coverUrl' in d) || d.coverUrl == null || (d.coverUrl is string && d.coverUrl.size() <= 500))
-        && d.bio is string && d.bio.size() <= 60
+        // size() đếm đơn vị UTF-16 (emoji 😀 = 2). App giới hạn 60 ký tự theo code point (LK-36),
+        // nên server cho tối đa 120 đơn vị = 60 ký tự bất kỳ.
+        && d.bio is string && d.bio.size() <= 120
         && d.friendCount is int && d.friendCount >= 0
         && (!('note' in d) || validProfileNote(d.note));
     }
@@ -492,6 +494,17 @@ service cloud.firestore {
         && request.resource.data.presetId is string && request.resource.data.presetId.size() <= 50
         && (request.resource.data.customWallpaperUri == null || (request.resource.data.customWallpaperUri is string && request.resource.data.customWallpaperUri.size() <= 2000))
         && request.resource.data.wallpaperAlignment in ['CENTER', 'TOP', 'BOTTOM'];
+    }
+    // Bài đã lưu (tab "Đã lưu" ở Hồ sơ, 16/12): riêng tư, chỉ chủ tài khoản đọc / ghi / xoá.
+    // Chỉ lưu bài đang có; đọc nội dung bài vẫn qua luật của posts (mất quyền xem thì app bỏ qua).
+    // Xoá tài khoản: relay xoá mọi collection con của users/{uid}, gồm cả saved.
+    match /users/{userId}/saved/{postId} {
+      allow read, delete: if signedIn() && uid() == userId;
+      // update = lưu lại bài đã lưu (đưa lên đầu); cùng điều kiện như create.
+      allow create, update: if verified() && uid() == userId && hasProfile()
+        && request.resource.data.keys().hasOnly(['createdAt'])
+        && request.resource.data.createdAt == request.time
+        && exists(docPath('posts', postId));
     }
     // Dọn thông báo đã phát sinh ở hộp thư khác trước khi xóa Firebase Auth.
     // Chỉ mở sau khi xóa hẳn hồ sơ, không cấp quyền cho tài khoản đang hoạt động.

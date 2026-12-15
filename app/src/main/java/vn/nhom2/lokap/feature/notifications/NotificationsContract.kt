@@ -5,6 +5,20 @@ import vn.nhom2.lokap.domain.model.AppNotification
 import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.model.NotificationType
 
+/** Bộ lọc trên màn Thông báo. "Đọc tất cả" chỉ tác động lên thông báo của bộ lọc đang chọn (LK-22). */
+enum class NotificationFilter(val label: String) {
+    ALL("Tất cả"),
+    UNREAD("Chưa đọc"),
+    FRIENDS("Bạn bè");
+
+    fun includes(notification: AppNotification): Boolean = when (this) {
+        ALL -> true
+        UNREAD -> !notification.isRead
+        FRIENDS -> notification.type == NotificationType.FRIEND_REQUEST ||
+            notification.type == NotificationType.FRIEND_ACCEPTED
+    }
+}
+
 /** High-water mark for this screen session; deleting a row must not revive an older invitation. */
 data class FriendRequestStamp(val notificationId: String, val createdAt: Instant)
 
@@ -53,13 +67,20 @@ data class NotificationsUiState(
 
     val hasUnread: Boolean
         get() = unreadNotifications.isNotEmpty()
+
+    /** Mục "Mới nhận" của bộ lọc [filter]. */
+    fun unreadIn(filter: NotificationFilter): List<AppNotification> = unreadNotifications.filter(filter::includes)
+
+    /** Mục "Trước đó" của bộ lọc [filter] (Chưa đọc thì luôn rỗng). */
+    fun earlierIn(filter: NotificationFilter): List<AppNotification> = earlierNotifications.filter(filter::includes)
 }
 
 sealed interface NotificationsAction {
     data class ClickNotification(val notification: AppNotification) : NotificationsAction
     data class ToggleRead(val notification: AppNotification) : NotificationsAction
     data class DeleteNotification(val id: String) : NotificationsAction
-    data object MarkAllAsRead : NotificationsAction
+    /** Đánh dấu đã đọc mọi thông báo chưa đọc trong [filter] (không đụng tới mục ngoài bộ lọc). */
+    data class MarkAllAsRead(val filter: NotificationFilter = NotificationFilter.ALL) : NotificationsAction
     data class AcceptFriendRequest(val notificationId: String) : NotificationsAction
     data class DeclineFriendRequest(val notificationId: String) : NotificationsAction
     data object Retry : NotificationsAction

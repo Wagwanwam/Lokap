@@ -8,6 +8,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
@@ -22,12 +23,19 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.toClipEntry
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +87,9 @@ private val CropOptions = listOf(
     "CENTER" to "Ở giữa",
     "BOTTOM" to "Phía dưới"
 )
+
+/** Từ độ dài này ô Nhắn tin hiện bộ đếm "n/1000" (LK-33). */
+private const val MESSAGE_LENGTH_COUNTER_FROM = 900
 
 /** Khung chat từ bề rộng này (dp) mới được nới trần bong bóng và ảnh đính kèm. */
 private const val WIDE_CHAT_DP = 540f
@@ -394,6 +405,7 @@ fun ChatScreen(
 
             ChatBottomInputBar(
                 inputText = uiState.inputText,
+                isInputTruncated = uiState.isInputTruncated,
                 canSend = uiState.canSend,
                 isFriendStatusValid = uiState.isFriendStatusValid,
                 activePreset = activePreset,
@@ -496,6 +508,8 @@ private fun ChatTopBar(
 
                     Spacer(modifier = Modifier.width(10.dp))
 
+                    // LK-32: chữ lớn thì tên được 2 dòng; username (≤ 21 ký tự) xuống dòng chứ không bị cắt,
+                    // luôn còn một định danh đầy đủ
                     Column {
                         Text(
                             text = friend.displayName,
@@ -504,7 +518,7 @@ private fun ChatTopBar(
                                 fontSize = 18.sp
                             ),
                             color = if (hasCustomWallpaper) Color.White else colors.textPrimary,
-                            maxLines = 1,
+                            maxLines = if (isLargeFont()) 2 else 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         val subtitleText = if (isFriendTyping) "Đang nhập…" else friend.username.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
@@ -515,9 +529,7 @@ private fun ChatTopBar(
                                 fontWeight = if (isFriendTyping) FontWeight.SemiBold else FontWeight.Normal,
                                 fontSize = 14.sp
                             ),
-                            color = subtitleColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = subtitleColor
                         )
                     }
                 }
@@ -750,6 +762,7 @@ private fun ChatMessageBubbleItem(
     } else {
         null
     }
+    val currentOpenMenu by rememberUpdatedState(openMenu)
 
     Column(
         modifier = Modifier
@@ -796,15 +809,27 @@ private fun ChatMessageBubbleItem(
                         if (hasCustomWallpaper) Color.White else colors.textPrimary
                     }
 
+                    // LK-51: chạm đơn không làm gì nên không khai báo click; chỉ còn nhấn giữ mở tuỳ chọn
                     Box(
                         modifier = Modifier
                             .widthIn(max = maxBubbleWidth)
                             .clip(bubbleShape)
                             .then(bubbleBackground)
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = openMenu,
-                                onLongClickLabel = "Tuỳ chọn tin nhắn"
+                            .then(
+                                if (openMenu != null) {
+                                    Modifier
+                                        .pointerInput(Unit) {
+                                            detectTapGestures(onLongPress = { currentOpenMenu?.invoke() })
+                                        }
+                                        .semantics(mergeDescendants = true) {
+                                            onLongClick(label = "Tuỳ chọn tin nhắn") {
+                                                currentOpenMenu?.invoke()
+                                                currentOpenMenu != null
+                                            }
+                                        }
+                                } else {
+                                    Modifier
+                                }
                             )
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
@@ -945,7 +970,7 @@ private fun PhotoReplyCard(
     ) {
         AsyncImage(
             model = post.imageUrl,
-            contentDescription = post.caption ?: "Ảnh của ${post.author.displayName}",
+            contentDescription = post.caption?.takeIf { it.isNotBlank() } ?: "Ảnh của ${post.author.displayName}",
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
@@ -982,24 +1007,28 @@ private fun PhotoReplyCard(
         }
 
         if (!body.isNullOrBlank()) {
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 18.sp,
-                    lineHeight = 24.sp
-                ),
-                color = Color.White,
-                textAlign = TextAlign.Center,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp, vertical = 18.dp)
-                    .clip(LokapTheme.shapes.pill)
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
-            )
+            // LK-05: khung Polaroid/Film in dòng "Khoảnh khắc tại … · ngày" vào 12% dưới cùng của ảnh
+            // (StampRenderer) và bài không lưu loại khung, nên luôn đặt tin nhắn cao hơn dải đó
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp,
+                        lineHeight = 24.sp
+                    ),
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 16.dp, end = 16.dp, bottom = maxHeight * 0.14f)
+                        .clip(LokapTheme.shapes.pill)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                )
+            }
         }
     }
 }
@@ -1015,51 +1044,53 @@ private fun AttachedLocketPostCard(
     val spacing = LokapTheme.spacing
     val cardShape = RoundedCornerShape(20.dp)
 
+    val caption = post.caption?.takeIf { it.isNotBlank() }
+
     // Ảnh vuông = min(62% khung chat, maxSide). Giới hạn đặt TRƯỚC fillMaxWidth:
-    // widthIn đặt sau fillMaxWidth(fraction) không còn tác dụng vì bề ngang đã bị cố định
-    Box(
+    // widthIn đặt sau fillMaxWidth(fraction) không còn tác dụng vì bề ngang đã bị cố định.
+    // LK-05: khung Polaroid/Film in ngày + địa điểm vào mép dưới của chính ảnh (StampRenderer) và bài
+    // không lưu loại khung, nên chú thích nằm ngay DƯỚI ảnh (viên giữa, tối đa 2 dòng) thay vì đè lên mép dưới.
+    Column(
         modifier = Modifier
             .widthIn(max = maxSide / 0.62f)
             .fillMaxWidth(0.62f)
-            .aspectRatio(1f)
-            .clip(cardShape)
-            .background(colors.surfaceHigh)
             .combinedClickable(
                 onClick = onClick,
+                onClickLabel = "Mở ảnh",
                 onLongClick = onLongClick,
                 onLongClickLabel = if (onLongClick != null) "Tuỳ chọn tin nhắn" else null
-            )
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // LK-48/LK-49: mô tả trung tính theo tác giả; chú thích chỉ đọc một lần qua Text bên dưới
         AsyncImage(
             model = post.imageUrl,
-            contentDescription = post.caption ?: "Ảnh Locket",
+            contentDescription = "Ảnh của ${post.author.displayName}",
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(cardShape)
+                .background(colors.surfaceHigh)
         )
 
-        if (!post.caption.isNullOrBlank()) {
-            Box(
+        if (caption != null) {
+            Spacer(modifier = Modifier.height(spacing.xs))
+            Text(
+                text = caption,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.5.sp
+                ),
+                color = colors.textPrimary,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(spacing.sm)
-            ) {
-                Text(
-                    text = post.caption,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.5.sp
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clip(LokapTheme.shapes.pill)
-                        .background(colors.surface.copy(alpha = 0.90f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                        .align(Alignment.Center)
-                )
-            }
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surface.copy(alpha = 0.90f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
         }
     }
 }
@@ -1182,6 +1213,7 @@ private fun Modifier.wallpaperPill(enabled: Boolean): Modifier =
 @Composable
 private fun ChatBottomInputBar(
     inputText: String,
+    isInputTruncated: Boolean,
     canSend: Boolean,
     isFriendStatusValid: Boolean,
     activePreset: ChatThemePreset,
@@ -1231,95 +1263,119 @@ private fun ChatBottomInputBar(
         color = if (hasCustomWallpaper) Color.Black.copy(alpha = 0.5f) else colors.surface.copy(alpha = 0.95f),
         shadowElevation = if (hasCustomWallpaper) 0.dp else 2.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Dấu + nằm trên vòng tròn tô 12% màu chủ đề, nên đo tương phản với đúng màu vòng tròn đó
-            val plusCircle = activePreset.primaryColor.copy(alpha = 0.12f).compositeOver(colors.surface)
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(if (hasCustomWallpaper) Color.White.copy(alpha = 0.16f) else activePreset.primaryColor.copy(alpha = 0.12f))
-                    .clickable(onClick = onCameraClick),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Chụp ảnh gửi riêng",
-                    tint = if (hasCustomWallpaper) Color.White else activePreset.primaryColor.readableOn(plusCircle, colors.textPrimary),
-                    modifier = Modifier.size(26.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(if (hasCustomWallpaper) Color.White.copy(alpha = 0.14f) else colors.surfaceHigh)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (inputText.isEmpty()) {
-                    Text(
-                        text = "Nhắn tin…",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
-                        color = if (hasCustomWallpaper) Color.White.copy(alpha = 0.55f) else colors.textTertiary
-                    )
-                }
-                BasicTextField(
-                    value = inputText,
-                    onValueChange = { newText ->
-                        if (newText.length <= 1000) {
-                            onInputChanged(newText)
-                        }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // LK-33: dán quá dài thì giữ 1.000 ký tự đầu và nói rõ; gần giới hạn thì hiện bộ đếm
+            if (isInputTruncated || inputText.length >= MESSAGE_LENGTH_COUNTER_FROM) {
+                Text(
+                    text = if (isInputTruncated) {
+                        "Tin nhắn tối đa 1.000 ký tự, phần dư đã bị bỏ"
+                    } else {
+                        "${inputText.length}/$MESSAGE_MAX_LENGTH"
                     },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 17.sp,
-                        lineHeight = 23.sp,
-                        color = if (hasCustomWallpaper) Color.White else colors.textPrimary
-                    ),
-                    cursorBrush = SolidColor(if (hasCustomWallpaper) Color.White else activePreset.primaryColor),
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
+                    color = when {
+                        hasCustomWallpaper -> Color.White.copy(alpha = 0.85f)
+                        isInputTruncated -> colors.error
+                        else -> colors.textSecondary
+                    },
+                    textAlign = TextAlign.End,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 6.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
                 )
             }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            if (canSend) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Dấu + nằm trên vòng tròn tô 12% màu chủ đề, nên đo tương phản với đúng màu vòng tròn đó
+                val plusCircle = activePreset.primaryColor.copy(alpha = 0.12f).compositeOver(colors.surface)
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(activePreset.primaryColor)
-                        .clickable(onClick = onSendClick),
+                        .background(if (hasCustomWallpaper) Color.White.copy(alpha = 0.16f) else activePreset.primaryColor.copy(alpha = 0.12f))
+                        .clickable(onClick = onCameraClick),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Gửi",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Chụp ảnh gửi riêng",
+                        tint = if (hasCustomWallpaper) Color.White else activePreset.primaryColor.readableOn(plusCircle, colors.textPrimary),
+                        modifier = Modifier.size(26.dp)
                     )
                 }
-            } else {
+
+                Spacer(modifier = Modifier.width(8.dp))
+
                 Box(
-                    modifier = Modifier.size(48.dp),
-                    contentAlignment = Alignment.Center
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(if (hasCustomWallpaper) Color.White.copy(alpha = 0.14f) else colors.surfaceHigh)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Gửi",
-                        tint = if (hasCustomWallpaper) Color.White.copy(alpha = 0.35f) else colors.textTertiary.copy(alpha = 0.5f),
-                        modifier = Modifier.size(24.dp)
+                    if (inputText.isEmpty()) {
+                        // Chữ gợi ý chỉ để nhìn; tên của ô nằm trên chính ô nhập bên dưới (LK-34)
+                        Text(
+                            text = "Nhắn tin…",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
+                            color = if (hasCustomWallpaper) Color.White.copy(alpha = 0.55f) else colors.textTertiary,
+                            modifier = Modifier.clearAndSetSemantics {}
+                        )
+                    }
+                    BasicTextField(
+                        value = inputText,
+                        // ViewModel cắt về 1.000 ký tự (clampMessageInput) và bật thông báo, không bỏ cả lần dán
+                        onValueChange = onInputChanged,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 17.sp,
+                            lineHeight = 23.sp,
+                            color = if (hasCustomWallpaper) Color.White else colors.textPrimary
+                        ),
+                        cursorBrush = SolidColor(if (hasCustomWallpaper) Color.White else activePreset.primaryColor),
+                        maxLines = 4,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "Nhắn tin" }
                     )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                if (canSend) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(activePreset.primaryColor)
+                            .clickable(onClick = onSendClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Gửi",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier.size(48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Gửi",
+                            tint = if (hasCustomWallpaper) Color.White.copy(alpha = 0.35f) else colors.textTertiary.copy(alpha = 0.5f),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
         }

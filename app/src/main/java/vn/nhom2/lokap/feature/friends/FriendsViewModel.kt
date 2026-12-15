@@ -6,10 +6,13 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -57,11 +60,13 @@ class FriendsViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            // Bỏ chuỗi trùng trước khi chờ ngừng gõ: gõ "a" → "ab" → "a" vẫn tìm lại "a" (kết quả "a" cũ có thể đã bị bỏ
+            // vì về lúc ô đang là "ab"); chuỗi mới huỷ lần tìm cũ đang chạy
             rawSearchQuery
                 .map { it.trim() }
-                .debounce(300L)
                 .distinctUntilChanged()
-                .collect { query -> search(query) }
+                .debounce(300L)
+                .collectLatest { query -> search(query) }
         }
         refresh()
     }
@@ -89,27 +94,48 @@ class FriendsViewModel @Inject constructor(
 
     private suspend fun search(query: String) {
         if (query.removePrefix("@").isBlank()) {
-            _uiState.update { it.copy(debouncedQuery = "", searchResults = emptyList()) }
+            _uiState.update {
+                it.copy(debouncedQuery = "", searchResults = emptyList(), searchError = null, isSearchLoading = false)
+            }
             return
         }
-        social.search(query).fold(
-            onSuccess = { users ->
-                val graph = social.graph.value
-                _uiState.update {
-                    it.copy(
+        _uiState.update { if (it.searchQuery.trim() == query) it.copy(isSearchLoading = true) else it }
+        val result = social.search(query)
+        // Đã gõ chuỗi khác (lần tìm này bị huỷ): không ghi gì
+        currentCoroutineContext().ensureActive()
+        var applied = false
+        _uiState.update { state ->
+            // Ô tìm đã sang chuỗi khác (hoặc đã xoá): bỏ kết quả về muộn, lần tìm của chuỗi mới tự ghi đè
+            applied = state.searchQuery.trim() == query
+            if (!applied) return@update state
+            result.fold(
+                onSuccess = { users ->
+                    val graph = social.graph.value
+                    state.copy(
                         debouncedQuery = query,
                         isOffline = false,
+                        searchError = null,
+                        isSearchLoading = false,
                         searchResults = users
                             .filter { user -> user.id !in graph.excludedUserIds && graph.statusOf(user.id) != FriendStatus.BLOCKED }
                             .map { user -> FriendUserItemUi(user = user, status = graph.statusOf(user.id)) }
                     )
+                },
+                // Lỗi: xoá người của lần tìm trước, hiện lỗi kèm Thử lại thay vì để danh sách cũ dưới chuỗi mới
+                onFailure = { error ->
+                    state.copy(
+                        debouncedQuery = query,
+                        isOffline = error.isOffline,
+                        searchResults = emptyList(),
+                        searchError = error.message ?: "Không tìm được, thử lại sau",
+                        isSearchLoading = false
+                    )
                 }
-            },
-            onFailure = { error ->
-                _uiState.update { it.copy(debouncedQuery = query, isOffline = error.isOffline) }
-                _effects.trySend(FriendsEffect.ShowMessage(error.message ?: "Không tìm được, thử lại sau"))
-            }
-        )
+            )
+        }
+        result.onFailure { error ->
+            if (applied) _effects.trySend(FriendsEffect.ShowMessage(error.message ?: "Không tìm được, thử lại sau"))
+        }
     }
 
     fun onAction(action: FriendsAction) {
@@ -128,8 +154,9 @@ class FriendsViewModel @Inject constructor(
             }
 
             is FriendsAction.ChangeSearchQuery -> {
-                rawSearchQuery.value = action.query
+                // Ghi ô tìm trước rồi mới đẩy vào luồng tìm: search() so kết quả với chuỗi đang có trong ô
                 _uiState.update { it.copy(searchQuery = action.query) }
+                rawSearchQuery.value = action.query
             }
 
             FriendsAction.ClearSearch -> {
@@ -138,9 +165,17 @@ class FriendsViewModel @Inject constructor(
                     it.copy(
                         searchQuery = "",
                         debouncedQuery = "",
-                        searchResults = emptyList()
+                        searchResults = emptyList(),
+                        searchError = null,
+                        isSearchLoading = false
                     )
                 }
+            }
+
+            FriendsAction.RetrySearch -> {
+                val query = _uiState.value.searchQuery.trim()
+                // Luồng gõ bỏ qua chuỗi trùng nên Thử lại gọi thẳng; kết quả về muộn vẫn qua kiểm tra chuỗi trong search()
+                viewModelScope.launch { search(query) }
             }
 
             is FriendsAction.OpenProfile -> {

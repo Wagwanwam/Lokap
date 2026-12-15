@@ -100,9 +100,9 @@ android {
         applicationId = "vn.nhom2.lokap"
         minSdk = 26
         targetSdk = 37
-        val dynamicVersionCode = envValue("APP_VERSION_CODE").toIntOrNull()?.coerceAtLeast(1) ?: 1
-        versionCode = dynamicVersionCode
-        versionName = envValue("APP_VERSION_NAME").ifBlank { "1.0.$dynamicVersionCode" }
+        // Bản cài cục bộ dùng mã 4. CI có bộ đếm riêng để Android nhận ra bản mới.
+        versionCode = envValue("APP_VERSION_CODE").toIntOrNull()?.takeIf { it > 0 } ?: 4
+        versionName = envValue("APP_VERSION_NAME").ifBlank { "1.0.4" }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

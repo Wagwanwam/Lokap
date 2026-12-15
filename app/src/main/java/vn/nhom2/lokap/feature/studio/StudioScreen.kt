@@ -42,13 +42,18 @@ fun StudioDestination(trip: String?, back: () -> Unit, open: (String) -> Unit, v
     var wanted by rememberSaveable { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(vm, trip) { vm.load(trip) }
     LaunchedEffect(ui.created) { ui.created?.let { vm.opened(); open(it) } }
+    // Mẫu Yêu xa nói trước có bao nhiêu cặp ảnh từ Nhật ký đôi.
+    LaunchedEffect(making, trip) { if (making == Template.DISTANCE && trip == null) vm.checkTwin() }
     fun make(choice: List<String>, paths: List<String>) =
         vm.create(Template.valueOf(choice[0]), choice[1], Paper.valueOf(choice[2]), paths)
+    // Form vẫn mở trong lúc chọn ảnh: huỷ bộ chọn thì quay lại đúng form với tên đã gõ.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK)) { uris ->
-        wanted?.let {
-            if (uris.isNotEmpty()) make(it, uris.map { uri -> uri.toString() })
-        }
+        val choice = wanted
         wanted = null
+        if (choice != null && uris.isNotEmpty()) {
+            making = null
+            make(choice, uris.map { uri -> uri.toString() })
+        }
     }
     val noAccess = ui.trip != null && ui.album == null && ui.notice != null
     StudioFrame(if (trip == null) "Studio" else "Sách", back, ui.busy, if (noAccess) null else ui.notice) {
@@ -59,13 +64,16 @@ fun StudioDestination(trip: String?, back: () -> Unit, open: (String) -> Unit, v
         StudioContent(ui, { making = it }, open, vm::delete, vm::answer, vm::say)
     }
     val chosen = making
-    if (chosen != null && ui.canCreate) CreateForm(chosen, trip != null, ui.album?.info?.title.orEmpty(), ui.busy, { making = null }) { template, title, paper ->
-        making = null
+    if (chosen != null && ui.canCreate) CreateForm(chosen, trip != null, ui.album?.info?.title.orEmpty(), ui.busy,
+        ui.twin, vm::checkTwin, { making = null }) { template, title, paper, pick ->
         val choice = listOf(template.name, title, paper.name)
-        if (trip == null) {
+        if (pick) {
             wanted = choice
             picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        } else make(choice, emptyList())
+        } else {
+            making = null
+            make(choice, emptyList())
+        }
     }
 }
 
@@ -93,7 +101,13 @@ private fun StudioContent(
             Text("Làm sách mới", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
             TemplateGrid(ui.trip != null, !ui.busy, make)
-        } else if (ui.books.isEmpty()) item { Text("Chưa có sách") }
+        } else item {
+            // Người góp vào từ nút "Xem sách": nói rõ ai làm sách được thay vì để trống.
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (ui.books.isEmpty()) Text("Chưa có sách", style = MaterialTheme.typography.titleMedium)
+                ui.createBlocked?.let { Text(it, color = LokapTheme.colors.textSecondary) }
+            }
+        }
         if (ui.canWrite) item(key = "words") { MyWords(ui, say) }
         val answered = ui.asks - waiting.toSet()
         if (answered.isNotEmpty()) item {
@@ -194,12 +208,17 @@ private fun AskCard(ask: Ask, ui: StudioUi, answer: (String, ConsentState) -> Un
     }
 }
 
+/**
+ * [make] nhận thêm `pick`: true là mở bộ chọn ảnh máy trước khi tạo. Sách nhóm lấy ảnh từ album. Mẫu Yêu xa lấy
+ * trang đôi từ [twin], ảnh máy chỉ thêm khi người dùng muốn. Mẫu riêng khác luôn cần ảnh máy.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CreateForm(template: Template, group: Boolean, album: String, busy: Boolean,
-    close: () -> Unit, make: (Template, String, Paper) -> Unit) {
+    twin: TwinReadiness?, retry: () -> Unit, close: () -> Unit, make: (Template, String, Paper, Boolean) -> Unit) {
     var title by rememberSaveable { mutableStateOf(album) }
     var paper by rememberSaveable { mutableStateOf(Paper.SQUARE) }
+    val named = !busy && title.isNotBlank()
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -213,10 +232,36 @@ private fun CreateForm(template: Template, group: Boolean, album: String, busy: 
                     Text(item.label.removePrefix(name).trim(), style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Button({ make(template, title.trim(), paper) }, Modifier.fillMaxWidth(), enabled = !busy && title.isNotBlank()) {
-                Text(if (group) "Tạo sách" else "Chọn ảnh")
+            when {
+                group -> Button({ make(template, title.trim(), paper, false) }, Modifier.fillMaxWidth(), enabled = named) {
+                    Text("Tạo sách")
+                }
+                template == Template.DISTANCE -> TwinChoices(twin ?: TwinReadiness(), named, retry) { pick ->
+                    make(template, title.trim(), paper, pick)
+                }
+                else -> Button({ make(template, title.trim(), paper, true) }, Modifier.fillMaxWidth(), enabled = named) {
+                    Text("Chọn ảnh")
+                }
             }
         }
+    }
+}
+
+/** Yêu xa: tạo thẳng từ các cặp ảnh đã có, ảnh máy tuỳ chọn. Không có buổi hẹn nào thì chỉ còn chọn ảnh máy. */
+@Composable
+private fun TwinChoices(twin: TwinReadiness, named: Boolean, retry: () -> Unit, make: (Boolean) -> Unit) {
+    val colors = LokapTheme.colors
+    Text(twin.message, style = MaterialTheme.typography.bodyMedium,
+        color = if (twin.error != null || twin.blocked) colors.error else colors.textSecondary)
+    if (twin.error != null) TextButton(retry) { Text("Thử lại") }
+    when {
+        twin.fromPairs -> {
+            Button({ make(false) }, Modifier.fillMaxWidth(), enabled = named) { Text("Tạo sách") }
+            OutlinedButton({ make(true) }, Modifier.fillMaxWidth(), enabled = named) { Text("Thêm ảnh từ máy rồi tạo") }
+        }
+        twin.photosOnly -> Button({ make(true) }, Modifier.fillMaxWidth(), enabled = named) { Text("Chọn ảnh") }
+        // Đang tải, lỗi mạng hoặc chưa ai đồng ý: tạo lúc này chắc chắn bị từ chối.
+        else -> Button({}, Modifier.fillMaxWidth(), enabled = false) { Text("Tạo sách") }
     }
 }
 

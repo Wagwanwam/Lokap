@@ -64,6 +64,7 @@ users/{uid}/notifications/{id}    type, actorId, postId, conversationId, sourceI
   actorId = null (không lộ người báo cáo), chỉ tạo được cùng lệnh ghi phiếu đẩy nội dung từ active sang hidden
 deletedAccounts/{uid}             deletedAt — bia mộ khi xoá tài khoản; không ai đọc; có bia thì không tạo lại hồ sơ
 users/{uid}/chatPreferences/{id}  presetId, customWallpaperUri, wallpaperAlignment — chỉ chủ tài khoản
+users/{uid}/saved/{postId}        createdAt — bài đã lưu (tab "Đã lưu"), chỉ chủ tài khoản; bài phải tồn tại lúc lưu (16/12)
 ```
 
 Toạ độ hiển thị (`ComposerViewModel`): tỉnh = tâm tỉnh trong `ProvinceCatalog`; phường = tâm ô lưới 0,02° (~2 km)
@@ -254,6 +255,10 @@ nhưng thành công ghi chỉ được báo khi máy chủ xác nhận. Không t
 
 - Chat: hai thành viên xem lịch sử; chỉ bạn bè không chặn nhau gửi/sửa được. Người gửi xoá tin của mình.
   Trạng thái đã xem dựa trên `readAt`, dùng đúng `createdAt` của tin đến gần nhất đã đọc. Rules chặn mốc lùi và mốc tương lai.
+- Với ảnh gửi riêng, sau khi lưu bài, ứng dụng mở hoặc tạo hội thoại rồi ghi tin `direct_<postId>` và thông báo
+  `NEW_MESSAGE` trong cùng giao dịch. Mã tin cố định giúp lần thử lại không gửi trùng. Ứng dụng chỉ đánh dấu
+  `SENT` sau khi giao dịch thành công. Hộp thư hiện “Đã gửi một ảnh”, còn chat đọc ảnh và chú thích từ bài gốc
+  qua `replyTo`. Tin trả lời ảnh vẫn dùng mã ngẫu nhiên và giữ nguyên lời nhắn.
 - Bình luận: người xem được bài mới đọc/viết được; chủ bình luận sửa nội dung của mình. Chủ bài có quyền
   xoá bình luận trên bài của mình; mỗi người chỉ sửa được phiếu bầu của chính mình. Khi xoá bình luận cha,
   các câu trả lời còn lại hiển thị ở cấp gốc.

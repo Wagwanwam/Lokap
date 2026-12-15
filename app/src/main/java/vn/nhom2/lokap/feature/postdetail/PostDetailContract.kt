@@ -30,6 +30,9 @@ data class PostDetailUiState(
     val authorStatus: FriendStatus = FriendStatus.NONE,
     val commentsCount: Int = 0,
     val repostState: RepostState = RepostState(),
+    /** Bài nằm trong tab "Đã lưu" của mình (users/{uid}/saved). */
+    val isSaved: Boolean = false,
+    val isSavingBookmark: Boolean = false,
     val isCommentsOpen: Boolean = false,
     val messageDraft: String = "",
     val isSendingMessage: Boolean = false,
@@ -68,6 +71,8 @@ sealed interface PostDetailAction {
     data object OnOpenComments : PostDetailAction
     data object OnDismissComments : PostDetailAction
     data object OnToggleRepost : PostDetailAction
+    /** ⋮ → Lưu bài / Bỏ lưu (tab "Đã lưu" ở Hồ sơ). */
+    data object OnToggleSaved : PostDetailAction
     data class OnMessageDraftChange(val text: String) : PostDetailAction
     data object OnSendMessage : PostDetailAction
     data object OnOpenReportSheet : PostDetailAction

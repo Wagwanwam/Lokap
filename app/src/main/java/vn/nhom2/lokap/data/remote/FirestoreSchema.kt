@@ -33,6 +33,8 @@ internal object Fs {
     const val REPORTS = "reports"
     /** posts/{postId}/reposts/{uid}: lượt đăng lại (truy vấn nhóm theo uid). */
     const val REPOSTS = "reposts"
+    /** users/{uid}/saved/{postId}: bài đã lưu (tab "Đã lưu"), riêng tư, chỉ có createdAt. */
+    const val SAVED = "saved"
 
     // users
     const val USERNAME = "username"

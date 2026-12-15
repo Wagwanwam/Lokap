@@ -1,5 +1,7 @@
 package vn.nhom2.lokap.feature.region
 
+import android.content.Intent
+import java.time.Instant
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -20,6 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
@@ -66,7 +72,8 @@ private const val REGION_SERVER_PAGE = 60L
 enum class RegionAudienceFilter(val label: String) {
     ALL("Tất cả"),
     FRIENDS("Bạn bè"),
-    PUBLIC("Public");
+    // Cùng chữ với nhãn đối tượng ở Bảng tin, màn soạn và bộ lọc Bản đồ (LK-41)
+    PUBLIC("Công khai");
 
     companion object {
         /** Tên bộ lọc của Bản đồ (MapAudienceFilter) → bộ lọc album; lạ / null = Tất cả. */
@@ -88,7 +95,12 @@ data class RegionAlbumUiState(
     val displayedPosts: List<Post> = emptyList(),
     val totalPostCount: Int = 0,
     val canLoadMore: Boolean = false,
-    val visited: Boolean = false
+    /** Lỗi khi xin thêm ảnh từ server lúc đã có ảnh trên màn: hiện dưới lưới kèm Thử lại (LK-43). */
+    val loadMoreError: String? = null,
+    /** Người đang đăng nhập đã có bài của mình ở vùng này, không phụ thuộc bộ lọc (LK-38). */
+    val visited: Boolean = false,
+    /** Mốc "x phút trước" cho tên trợ năng của ảnh không chú thích. */
+    val now: Instant = Instant.now()
 )
 
 sealed interface RegionAlbumAction {
@@ -104,6 +116,8 @@ sealed interface RegionAlbumEffect {
     data object NavigateBack : RegionAlbumEffect
     data class NavigateToPostDetail(val postId: String) : RegionAlbumEffect
     data class ShowSnackbar(val message: String) : RegionAlbumEffect
+    /** Mở bảng chia sẻ của Android với [text] (LK-39). */
+    data class ShareAlbum(val text: String) : RegionAlbumEffect
 }
 
 @HiltViewModel
@@ -150,9 +164,14 @@ class RegionAlbumViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var friendIds: Set<String> = emptySet()
 
-    /** Số bài public của vùng xin server; "Xem thêm" hết bài trên máy thì xin thêm một trang. */
-    private var serverLimit = REGION_SERVER_PAGE
+    /**
+     * Số bài public của vùng đã tải được từ server (0 = chưa lần nào thành công). "Xem thêm" hết bài trên máy thì
+     * xin [loadedServerLimit] + một trang; chỉ tăng khi server trả lời được, lỗi thì lần sau xin lại đúng trang đó.
+     */
+    private var loadedServerLimit = 0L
     private var serverHasMore = false
+    /** Lần xin server gần nhất bị lỗi: vẫn cho "Xem thêm" để thử lại, không coi như đã hết bài (LK-43). */
+    private var serverFetchFailed = false
 
     init {
         // Mở màn: dùng cache có hạn (thường vừa tải ở Bản đồ / Feed / Hồ sơ)
@@ -162,7 +181,7 @@ class RegionAlbumViewModel @Inject constructor(
     private fun loadRegionPosts(force: Boolean = true) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, loadMoreError = null) }
             val profileId = routeArgs.userId
             val source = if (profileId != null) {
                 // Hồ sơ đã làm mới đúng tác giả. Chỉ tải lại khi Thử lại, không đọc trang public của tỉnh.
@@ -178,14 +197,16 @@ class RegionAlbumViewModel @Inject constructor(
                         _uiState.update { it.copy(isLoading = false, errorMessage = error.message) }
                     }
                 }
-                launch { fetchRegionPage() }
+                // Thử lại: tải lại đúng số bài đã có (ít nhất trang đầu)
+                launch { fetchRegionPage(loadedServerLimit.coerceAtLeast(REGION_SERVER_PAGE)) }
                 combine(posts.observeMapPosts(), posts.observeRegionPosts(routeArgs.level, routeArgs.code)) { visible, region ->
                     (visible + region).distinctBy { it.id }
                 }
             }
-            combine(source, social.graph) { visible, graph ->
-                Triple(visible, graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys, graph.users)
-            }.collectLatest { (base, friends, users) ->
+            // Bài của chính mình trên máy (cùng nguồn với Hồ sơ): dấu ĐÃ ĐẾN không lấy từ ảnh của người khác
+            combine(source, posts.ownPosts, social.graph) { visible, own, graph ->
+                AlbumSources(visible, own, graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys, graph.users)
+            }.collectLatest { (base, own, friends, users) ->
                 friendIds = friends
                 _uiState.value.friendId?.let { id ->
                     val name = users[id]?.displayName?.ifBlank { null }
@@ -206,11 +227,19 @@ class RegionAlbumViewModel @Inject constructor(
                     .sortedByDescending { it.takenAt }
                 val location = allRegionPosts.firstOrNull()?.location
                 val name = if (routeArgs.level.equals("WARD", true)) location?.wardName else location?.provinceName
-                _uiState.update { it.copy(regionName = name ?: it.regionName) }
+                val visited = hasVisitedRegion(own + base, auth.currentUser.value?.id, routeArgs.level, routeArgs.code)
+                _uiState.update { it.copy(regionName = name ?: it.regionName, visited = visited) }
                 applyFilterAndPagination(resetPage = false)
             }
         }
     }
+
+    private data class AlbumSources(
+        val visible: List<Post>,
+        val own: List<Post>,
+        val friendIds: Set<String>,
+        val users: Map<String, User>
+    )
 
     fun onAction(action: RegionAlbumAction) {
         when (action) {
@@ -229,11 +258,13 @@ class RegionAlbumViewModel @Inject constructor(
             RegionAlbumAction.OnLoadMoreClick -> {
                 if (_uiState.value.isLoadingMore || !_uiState.value.canLoadMore) return
                 viewModelScope.launch {
-                    _uiState.update { it.copy(isLoadingMore = true) }
-                    // Hết bài trên máy thì xin server trang tiếp theo trước khi mở rộng lưới
-                    if (currentPage * pageSize >= _uiState.value.totalPostCount && serverHasMore) {
-                        serverLimit += REGION_SERVER_PAGE
-                        fetchRegionPage()
+                    _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
+                    // Hết bài trên máy thì xin server trang tiếp theo trước khi mở rộng lưới.
+                    // Lần xin trước bị lỗi thì xin lại ngay trang đó (nút Thử lại dưới lưới).
+                    val localExhausted = currentPage * pageSize >= _uiState.value.totalPostCount
+                    if (serverFetchFailed || (localExhausted && serverHasMore)) {
+                        // Lỗi: giữ nguyên trang đang xem để lần sau còn tải tiếp (LK-43)
+                        if (!fetchRegionPage(loadedServerLimit + REGION_SERVER_PAGE)) return@launch
                     }
                     currentPage += 1
                     applyFilterAndPagination(resetPage = false)
@@ -241,11 +272,14 @@ class RegionAlbumViewModel @Inject constructor(
             }
 
             RegionAlbumAction.OnShareClick -> {
-                viewModelScope.launch {
-                    _effect.send(
-                        RegionAlbumEffect.ShowSnackbar("Sắp có")
-                    )
-                }
+                val state = _uiState.value
+                val text = regionShareText(
+                    regionName = state.regionName,
+                    // Cả album (mọi ảnh mình xem được ở vùng), không theo bộ lọc đang chọn
+                    photoCount = allRegionPosts.size,
+                    downloadUrl = lokapDownloadUrl()
+                )
+                viewModelScope.launch { _effect.send(RegionAlbumEffect.ShareAlbum(text)) }
             }
 
             RegionAlbumAction.OnRetry -> loadRegionPosts()
@@ -258,16 +292,31 @@ class RegionAlbumViewModel @Inject constructor(
         }
     }
 
-    private suspend fun fetchRegionPage() {
-        posts.refreshRegionPosts(routeArgs.level, routeArgs.code, serverLimit)
-            .onSuccess { more -> serverHasMore = more }
+    /**
+     * Xin server tối đa [limit] bài public của vùng. Lỗi thì không coi là đã hết bài: [serverHasMore] và số bài
+     * đã tải giữ nguyên, "Xem thêm" vẫn còn; đã có ảnh trên màn thì báo lỗi dưới lưới thay vì im lặng (LK-43).
+     * Trả về true khi server trả lời được.
+     */
+    private suspend fun fetchRegionPage(limit: Long): Boolean {
+        val result = posts.refreshRegionPosts(routeArgs.level, routeArgs.code, limit)
+        result
+            .onSuccess { more ->
+                loadedServerLimit = maxOf(loadedServerLimit, limit)
+                serverHasMore = more
+                serverFetchFailed = false
+                _uiState.update { it.copy(loadMoreError = null) }
+            }
             .onFailure { error ->
-                serverHasMore = false
+                serverFetchFailed = true
                 if (_uiState.value.displayedPosts.isEmpty()) {
                     _uiState.update { it.copy(isLoading = false, errorMessage = error.message) }
+                } else {
+                    val message = error.message?.takeIf { it.isNotBlank() } ?: "Không tải thêm được ảnh"
+                    _uiState.update { it.copy(loadMoreError = message) }
                 }
             }
         applyFilterAndPagination(resetPage = false)
+        return result.isSuccess
     }
 
     private fun applyFilterAndPagination(resetPage: Boolean) {
@@ -297,8 +346,9 @@ class RegionAlbumViewModel @Inject constructor(
                 isLoadingMore = false,
                 displayedPosts = sliced,
                 totalPostCount = filtered.size,
-                canLoadMore = filtered.size > sliced.size || serverHasMore,
-                visited = filtered.isNotEmpty()
+                // Server lỗi lần trước: chưa biết đã hết bài hay chưa nên vẫn cho thử tải tiếp
+                canLoadMore = filtered.size > sliced.size || serverHasMore || serverFetchFailed,
+                now = posts.now()
             )
         }
     }
@@ -323,6 +373,7 @@ fun RegionAlbumRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     LaunchedEffect(viewModel) {
         viewModel.effect.collect { effect ->
@@ -330,6 +381,16 @@ fun RegionAlbumRoute(
                 RegionAlbumEffect.NavigateBack -> onBackClick()
                 is RegionAlbumEffect.NavigateToPostDetail -> onNavigateToPostDetail(effect.postId)
                 is RegionAlbumEffect.ShowSnackbar -> snackbarHostState.showSnackbar(effect.message)
+                is RegionAlbumEffect.ShareAlbum -> {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, effect.text)
+                    }
+                    val opened = runCatching {
+                        context.startActivity(Intent.createChooser(send, "Chia sẻ album"))
+                    }.isSuccess
+                    if (!opened) snackbarHostState.showSnackbar("Không mở được bảng chia sẻ")
+                }
             }
         }
     }
@@ -505,24 +566,41 @@ fun RegionAlbumScreen(
                                 items = uiState.displayedPosts,
                                 key = { post -> post.id }
                             ) { post ->
+                                // Ảnh không chú thích vẫn có tên cho trợ năng: người chụp + thời gian (LK-42)
+                                val description = remember(post, uiState.now) { regionPhotoDescription(post, uiState.now) }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(1f)
                                         .clip(shapes.card)
                                         .background(colors.surfaceHigh)
-                                        .clickable { onAction(RegionAlbumAction.OnPostClick(post.id)) }
+                                        .clickable(onClickLabel = "Xem ảnh", role = Role.Image) {
+                                            onAction(RegionAlbumAction.OnPostClick(post.id))
+                                        }
+                                        .semantics { contentDescription = description }
                                 ) {
                                     AsyncImage(
                                         model = post.imageUrl,
-                                        contentDescription = post.caption,
+                                        contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }
 
-                            if (uiState.canLoadMore) {
+                            val loadMoreError = uiState.loadMoreError
+                            if (loadMoreError != null) {
+                                // Đã có ảnh mà xin thêm bị lỗi: báo ngay dưới lưới, Thử lại xin lại đúng trang đó
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    ErrorState(
+                                        message = loadMoreError,
+                                        onRetry = { onAction(RegionAlbumAction.OnLoadMoreClick) },
+                                        modifier = Modifier
+                                            .centeredMaxWidth(CardMaxWidth)
+                                            .padding(top = spacing.md)
+                                    )
+                                }
+                            } else if (uiState.canLoadMore) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     Box(
                                         modifier = Modifier

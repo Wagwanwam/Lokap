@@ -118,6 +118,8 @@ sealed interface FeedAction {
     data class OnRetrySendPost(val postId: String) : FeedAction
     /** Mở hộp chọn lý do báo cáo cho bài [postId]. */
     data class OnOpenReport(val postId: String) : FeedAction
+    /** ⋯ → Lưu bài vào tab "Đã lưu" ở Hồ sơ (bỏ lưu trong trang ảnh). */
+    data class OnSavePost(val postId: String) : FeedAction
     data object OnDismissReport : FeedAction
     /** Gửi báo cáo với lý do đã chọn trong [vn.nhom2.lokap.domain.model.ReportReasons]. */
     data class OnReport(val postId: String, val reason: String) : FeedAction

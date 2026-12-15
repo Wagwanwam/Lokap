@@ -56,8 +56,18 @@ interface PostRepository {
      */
     val ownPosts: Flow<List<Post>> get() = flowOf(emptyList())
 
-    /** Tab "Đã lưu" ở Hồ sơ (bản Firestore chưa có collection nên trả rỗng). */
+    /**
+     * Tab "Đã lưu" ở Hồ sơ của chính mình (`users/{uid}/saved`, riêng tư), mới lưu trước.
+     * Bài đã xoá, bị ẩn hoặc không còn quyền xem thì không hiện.
+     */
     val savedPosts: Flow<List<Post>>
+
+    /** Mình đã lưu bài này chưa (nút Lưu / Bỏ lưu). */
+    fun observeSaved(postId: String): Flow<Boolean> = flowOf(false)
+
+    /** Lưu / bỏ lưu một bài vào tab "Đã lưu". */
+    suspend fun setSaved(postId: String, saved: Boolean): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Chưa hỗ trợ lưu bài"))
 
     /** Tab "Đăng lại" ở Hồ sơ của [userId], mới đăng lại trước. */
     fun observeRepostedPosts(userId: String): Flow<List<Post>>

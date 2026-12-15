@@ -229,7 +229,7 @@ class SettingsViewModel @Inject constructor(
 
             is SettingsAction.ChangeEditBio -> {
                 // Ràng buộc profiles_bio_length: tối đa 60 ký tự
-                _uiState.update { it.copy(editBioInput = action.value.take(60)) }
+                _uiState.update { it.copy(editBioInput = AuthValidators.limitBio(action.value)) }
             }
 
             SettingsAction.SaveEditProfile -> saveProfile()

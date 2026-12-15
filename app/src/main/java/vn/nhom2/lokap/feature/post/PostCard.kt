@@ -12,9 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,9 +37,9 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import java.io.File
 import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import vn.nhom2.lokap.core.common.formatTimeAgo
 import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.AvatarRing
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
@@ -52,6 +50,7 @@ import vn.nhom2.lokap.domain.model.PostLocation
 import vn.nhom2.lokap.domain.model.PostSendState
 import vn.nhom2.lokap.domain.model.Reaction
 import vn.nhom2.lokap.domain.model.User
+import vn.nhom2.lokap.domain.model.hasRegionAlbum
 
 /** Emoji thả khi nhấn đúp vào ảnh. */
 private const val DOUBLE_TAP_EMOJI = "😍"
@@ -79,8 +78,11 @@ fun PostCard(
     /** null = ẩn nút bình luận. */
     commentsCount: Int? = null,
     onOpenComments: () -> Unit = {},
+    /** Chỉ gắn khi vị trí mở được album ([hasRegionAlbum]); mức Việt Nam vẫn là chữ thường. */
     onLocationClick: (() -> Unit)? = null,
     repost: RepostToggle? = null,
+    /** Ảnh chụp khác ngày đăng: ghi ngày chụp ở góc ảnh. Chi tiết bài đã có dòng Chụp/Đăng riêng nên để false. */
+    showCaptureDate: Boolean = false,
     headerTrailing: (@Composable () -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null
 ) {
@@ -94,7 +96,12 @@ fun PostCard(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "doubleTapHeart"
     )
-    val timeLabel = remember(post.takenAt, now) { formatTimeAgo(post.takenAt, now) }
+    // Dòng tác giả: lúc đăng. Góc ảnh không lặp lại mốc này (chỉ ngày chụp khi khác ngày đăng).
+    val timeLabels = remember(post.takenAt, post.createdAt, now) {
+        postTimeLabels(post.takenAt, post.createdAt, now, ZoneId.systemDefault())
+    }
+    val timeLabel = timeLabels.posted
+    val locationAction = onLocationClick?.takeIf { post.location.hasRegionAlbum }
     val imageModel: Any = remember(post.imageUrl) {
         if (post.imageUrl.startsWith("/")) File(post.imageUrl) else post.imageUrl
     }
@@ -150,8 +157,8 @@ fun PostCard(
                         modifier = Modifier
                             .padding(top = 1.dp)
                             .then(
-                                if (onLocationClick != null) {
-                                    Modifier.clickable(role = Role.Button, onClickLabel = "Mở album $locText", onClick = onLocationClick)
+                                if (locationAction != null) {
+                                    Modifier.clickable(role = Role.Button, onClickLabel = "Mở album $locText", onClick = locationAction)
                                 } else Modifier
                             )
                     ) {
@@ -214,20 +221,23 @@ fun PostCard(
                     )
                 }
                 ImageChip(
-                    icon = if (post.audience == Audience.PUBLIC) Icons.Filled.Public else Icons.Filled.People,
-                    label = if (post.audience == Audience.PUBLIC) "Công khai" else "Bạn bè",
+                    icon = post.audience.badgeIcon,
+                    label = post.audience.badgeLabel,
                     background = colors.primary,
                     content = colors.buttonText,
                     modifier = Modifier.align(Alignment.TopStart),
                     iconOnly = isLargeFont()
                 )
-                ImageChip(
-                    icon = Icons.Filled.Schedule,
-                    label = timeLabel,
-                    background = Color.Black.copy(alpha = 0.65f),
-                    content = Color.White,
-                    modifier = Modifier.align(Alignment.TopEnd)
-                )
+                val capturedOn = timeLabels.capturedOn
+                if (showCaptureDate && capturedOn != null) {
+                    ImageChip(
+                        icon = Icons.Filled.PhotoCamera,
+                        label = capturedOn,
+                        background = Color.Black.copy(alpha = 0.65f),
+                        content = Color.White,
+                        modifier = Modifier.align(Alignment.TopEnd)
+                    )
+                }
                 if (heartScale > 0.05f) {
                     Icon(
                         imageVector = Icons.Filled.Favorite,

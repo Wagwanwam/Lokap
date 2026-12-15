@@ -24,7 +24,9 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.launch
 import vn.nhom2.lokap.core.designsystem.adaptive.scaledScreen
+import vn.nhom2.lokap.core.designsystem.theme.LocalStatusBarIcons
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
+import vn.nhom2.lokap.core.designsystem.theme.StatusBarIconsState
 import vn.nhom2.lokap.core.designsystem.theme.ThemeManager
 import vn.nhom2.lokap.core.designsystem.theme.ThemeMode
 import vn.nhom2.lokap.core.navigation.AppNavHost
@@ -98,9 +100,14 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.SYSTEM -> systemDark
             }
 
-            DisposableEffect(isDark) {
+            // Màn có nền tối cố định dưới thanh trạng thái (Bản đồ) xin icon sáng cả ở giao diện sáng (LK-06);
+            // rời màn đó thì icon tự về theo giao diện.
+            val statusBarIcons = remember { StatusBarIconsState() }
+            val lightStatusIcons = isDark || statusBarIcons.hasDarkContentUnder
+
+            DisposableEffect(isDark, lightStatusIcons) {
                 enableEdgeToEdge(
-                    statusBarStyle = if (isDark) {
+                    statusBarStyle = if (lightStatusIcons) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
                     } else {
                         SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
@@ -112,24 +119,26 @@ class MainActivity : ComponentActivity() {
                     }
                 )
                 WindowCompat.getInsetsController(window, window.decorView).apply {
-                    isAppearanceLightStatusBars = !isDark
+                    isAppearanceLightStatusBars = !lightStatusIcons
                     isAppearanceLightNavigationBars = !isDark
                 }
                 onDispose {}
             }
 
-            LokapTheme(themeMode = themeMode) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(LokapTheme.colors.background)
-                ) {
-                    AppNavHost(
-                        pendingPush = pendingPush,
-                        signedInUserId = signedInUserId,
-                        onPushHandled = ::onPushHandled
-                    )
-                    AppUpdateHost()
+            CompositionLocalProvider(LocalStatusBarIcons provides statusBarIcons) {
+                LokapTheme(themeMode = themeMode) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(LokapTheme.colors.background)
+                    ) {
+                        AppNavHost(
+                            pendingPush = pendingPush,
+                            signedInUserId = signedInUserId,
+                            onPushHandled = ::onPushHandled
+                        )
+                        AppUpdateHost()
+                    }
                 }
             }
         }

@@ -95,10 +95,12 @@ class SetupProfileViewModel @Inject constructor(
             }
 
             is SetupProfileAction.BioChanged -> {
+                // Tối đa 60 ký tự theo code point, không tách đôi emoji
+                val bio = AuthValidators.limitBio(action.bio)
                 _uiState.update { state ->
                     state.copy(
-                        bio = action.bio,
-                        bioError = AuthValidators.validateBio(action.bio)
+                        bio = bio,
+                        bioError = AuthValidators.validateBio(bio)
                     )
                 }
             }

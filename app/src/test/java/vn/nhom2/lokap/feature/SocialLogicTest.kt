@@ -1,9 +1,15 @@
 package vn.nhom2.lokap.feature
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -30,10 +36,14 @@ import vn.nhom2.lokap.data.fake.SampleData
 import vn.nhom2.lokap.data.fake.SampleSocialData
 import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.FriendStatus
+import vn.nhom2.lokap.domain.model.Post
+import vn.nhom2.lokap.domain.repository.AppException
+import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.feature.friends.FriendsAction
 import vn.nhom2.lokap.feature.friends.FriendsEffect
 import vn.nhom2.lokap.feature.friends.FriendsViewModel
 import vn.nhom2.lokap.feature.profile.ProfileAction
+import vn.nhom2.lokap.feature.profile.ProfilePhotoStatus
 import vn.nhom2.lokap.feature.profile.ProfileViewModel
 import vn.nhom2.lokap.domain.repository.SocialGraph
 import vn.nhom2.lokap.feature.search.SearchAction
@@ -50,6 +60,7 @@ import java.time.Duration
 class SocialLogicTest {
 
     private lateinit var dispatcher: TestDispatcher
+    private val models = mutableListOf<ViewModel>()
 
     @Before
     fun setUp() {
@@ -61,31 +72,32 @@ class SocialLogicTest {
 
     @After
     fun tearDown() {
+        models.forEach { it.viewModelScope.cancel() }
         SampleSocialData.resetAccountForDemo()
         FakeAuthStore.currentUser.value = null
         Dispatchers.resetMain()
     }
 
     // ViewModel nhận Repository; bản giả bọc đúng SampleSocialData / FakePostStore nên luật cũ không đổi
-    private fun profile(userId: String?) = ProfileViewModel(
+    private fun profile(userId: String?, posts: PostRepository = FakePostRepository()) = ProfileViewModel(
         SavedStateHandle(if (userId == null) emptyMap() else mapOf("userId" to userId)),
         FakeAuthRepository(),
         ContentTestRepository(),
         FakeSocialRepository(),
-        FakePostRepository(),
+        posts,
         FakeLandmarkRepository()
-    )
+    ).also { models += it }
 
-    private fun friends() = FriendsViewModel(FakeSocialRepository())
+    private fun friends() = FriendsViewModel(FakeSocialRepository()).also { models += it }
 
     private fun settings() = SettingsViewModel(
         FakeAuthRepository(), FakeSettingsRepository(), FakeSocialRepository(),
         TestDeviceSettingsRepository(), TestAppCacheRepository(),
         vn.nhom2.lokap.data.local.PersistentAccountContactRepository(TestContactPreferences()),
         vn.nhom2.lokap.data.fake.FakePostRepository()
-    )
+    ).also { models += it }
 
-    private fun search() = SearchViewModel(FakeSocialRepository(), FakeLocationRepository())
+    private fun search() = SearchViewModel(FakeSocialRepository(), FakeLocationRepository()).also { models += it }
 
     private fun strangerWithStatus(status: FriendStatus) = SampleSocialData.directoryUsers.first {
         it.id != SampleData.currentUser.id && SampleSocialData.getFriendStatus(it.id) == status
@@ -155,6 +167,68 @@ class SocialLogicTest {
         assertEquals(FriendStatus.FRIENDS, state.friendStatus)
         assertTrue(state.visiblePosts.isNotEmpty())
         assertTrue(state.visiblePosts.all { it.author.id == friend.id && it.audience != Audience.DIRECT })
+    }
+
+    @Test
+    fun friendProfileWaitsForPhotosButShowsCachedPostImmediately() = runTest(dispatcher) {
+        val friend = friendsPost.author
+        val cache = MutableStateFlow(emptyList<Post>())
+        val refresh = CompletableDeferred<Result<Unit>>()
+        val vm = profile(friend.id, object : PostRepository by FakePostRepository() {
+            override fun observeUserPosts(userId: String) = cache
+            override suspend fun refreshUserPosts(userId: String) = refresh.await()
+        })
+        assertEquals(ProfilePhotoStatus.LOADING, vm.uiState.value.photoStatus)
+        cache.value = listOf(friendsPost)
+        assertEquals(ProfilePhotoStatus.READY, vm.uiState.value.photoStatus)
+        assertEquals(listOf(friendsPost), vm.uiState.value.visiblePosts)
+        refresh.complete(Result.failure(AppException("Mất mạng", AppException.Reason.OFFLINE)))
+        assertTrue(vm.uiState.value.isOffline)
+        assertEquals(ProfilePhotoStatus.READY, vm.uiState.value.photoStatus)
+        assertNull(vm.uiState.value.errorMessage)
+        assertEquals(1, vm.uiState.value.postCount)
+    }
+
+    @Test
+    fun completedProfileRefreshReadsNewPhotosBeforeRoomNotifiesTheFirstObserver() = runTest(dispatcher) {
+        val resume = CompletableDeferred<Unit>()
+        var stored = emptyList<Post>()
+        val vm = profile(friendsPost.author.id, object : PostRepository by FakePostRepository() {
+            override fun observeUserPosts(userId: String) = flowOf(stored)
+            override suspend fun refreshUserPosts(userId: String): Result<Unit> {
+                resume.await()
+                stored = listOf(friendsPost)
+                return Result.success(Unit)
+            }
+        })
+        assertEquals(ProfilePhotoStatus.LOADING, vm.uiState.value.photoStatus)
+        resume.complete(Unit)
+        assertEquals(ProfilePhotoStatus.READY, vm.uiState.value.photoStatus)
+        assertEquals(listOf(friendsPost), vm.uiState.value.visiblePosts)
+    }
+
+    @Test
+    fun emptyFriendProfileDistinguishesFailedRefreshFromNoPhotosAndCanRetry() = runTest(dispatcher) {
+        val cache = MutableStateFlow(emptyList<Post>())
+        var attempts = 0
+        val vm = profile(friendsPost.author.id, object : PostRepository by FakePostRepository() {
+            override fun observeUserPosts(userId: String) = cache
+            override suspend fun refreshUserPosts(userId: String): Result<Unit> {
+                attempts++
+                return if (attempts == 1) Result.failure(AppException("Không tải được ảnh"))
+                else Result.success(Unit)
+            }
+        })
+        assertFalse(vm.uiState.value.isLoading)
+        assertEquals(ProfilePhotoStatus.ERROR, vm.uiState.value.photoStatus)
+        vm.onAction(ProfileAction.Retry)
+        assertEquals(2, attempts)
+        assertEquals(ProfilePhotoStatus.READY, vm.uiState.value.photoStatus)
+        assertFalse(vm.uiState.value.isLoading)
+        assertNull(vm.uiState.value.errorMessage)
+        assertTrue(vm.uiState.value.visiblePosts.isEmpty())
+        cache.value = listOf(friendsPost)
+        assertEquals(1, vm.uiState.value.postCount)
     }
 
     @Test

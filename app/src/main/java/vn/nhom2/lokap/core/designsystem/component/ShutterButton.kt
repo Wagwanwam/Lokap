@@ -31,6 +31,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -41,7 +43,8 @@ import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 
 /**
  * Nút chụp.
- * - Chạm nhanh: [onClick].
+ * - Chạm nhanh: [onClick] (trình đọc màn hình gọi cùng lệnh này qua thao tác bấm của trợ năng).
+ * - [enabled] = false: không nhận chạm, mờ đi và báo vô hiệu hoá cho trợ năng.
  * - Nhấn giữ (không xê dịch) quá thời gian long-press: [onLongPressStart], sau đó mỗi lần ngón tay di chuyển
  *   gọi [onLongPressDrag] với vị trí ngón tay so với TÂM nút (px), thả tay gọi [onLongPressEnd].
  * - [centerIcon]: icon nhỏ trong lõi hồng (ví dụ bộ lọc đang bật).
@@ -97,9 +100,17 @@ fun ShutterButton(
                 color = colors.textPrimary,
                 shape = CircleShape
             )
+            // Chạm thường đi qua pointerInput bên dưới (để phân biệt chạm / nhấn giữ), nên phải khai báo lệnh bấm
+            // cho trình đọc màn hình ở đây; tắt [enabled] thì báo vô hiệu hoá giống clickable(enabled = false)
             .semantics {
                 role = Role.Button
                 contentDescription = "Chụp ảnh"
+                if (!enabled) disabled()
+                // `this.` để gọi lệnh ngữ nghĩa onClick, không nhầm với tham số onClick của hàm
+                this.onClick(label = null, action = {
+                    if (enabled) currentOnClick()
+                    enabled
+                })
                 val a11yLongClick = onAccessibilityLongClick
                 if (enabled && a11yLongClick != null) {
                     onLongClick(label = longPressLabel) {

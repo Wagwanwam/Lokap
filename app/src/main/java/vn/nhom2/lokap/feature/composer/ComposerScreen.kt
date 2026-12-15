@@ -64,7 +64,6 @@ import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Schedule
@@ -78,14 +77,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -259,7 +252,6 @@ fun ComposerRoute(
     }
 
     // Không hiển thị chế độ Bạn bè trong lúc khởi tạo hoặc khôi phục ảnh gửi riêng (mở từ Chat).
-    // Mở từ camera thì người dùng tự chọn "Gửi riêng" trên màn này, không chặn.
     if (directRecipient != null && state.directRecipient != directRecipient) return
 
     LaunchedEffect(viewModel) {
@@ -377,7 +369,6 @@ fun ComposerScreen(
                 ComposerTopBar(
                     locationLabel = state.locationLabel,
                     isLandmark = state.isLandmarkMode,
-                    screenWidth = fullWidth,
                     onLocationClick = onLocationClick,
                     levelMenu = if (state.isLandmarkMode || state.isSubmitting) null else LevelMenuState(
                         current = state.locationLevel,
@@ -524,32 +515,12 @@ fun ComposerScreen(
                 Spacer(modifier = Modifier.weight(1f))
 
                 if (state.directRecipient != null) {
-                    Row(
-                        modifier = Modifier.widthIn(max = FormMaxWidth).padding(spacing.lg),
-                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = colors.primary)
-                        Text(
-                            text = state.audienceSummary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = colors.textPrimary,
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        // Chọn trên màn này (không phải mở từ Chat) thì bỏ được, về Bạn bè
-                        if (!state.isDirectLocked && !state.isSubmitting) {
-                            IconButton(onClick = { onAction(ComposerAction.OnSelectDirectRecipient(null)) }) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Bỏ gửi riêng",
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                    }
+                    // Tên đầy đủ (xuống dòng khi chữ lớn, không cắt) và @username để không gửi nhầm người trùng tên
+                    DirectRecipientLabel(
+                        name = state.directRecipient.name,
+                        username = state.directRecipientUsername,
+                        modifier = Modifier.widthIn(max = FormMaxWidth).padding(spacing.lg)
+                    )
                 } else {
                     AudiencePicker(
                         audience = state.audience,
@@ -557,16 +528,14 @@ fun ComposerScreen(
                         onSelectAudience = { onAction(ComposerAction.OnSelectAudience(it)) },
                         // Ảnh địa danh luôn đăng công khai; đang gửi thì không rời màn
                         onAddToTrip = onAddToTrip.takeIf {
-                            !state.isLandmarkMode && !state.isSubmitting && state.audience != Audience.DIRECT &&
-                                state.directRecipient == null && source != null
+                            !state.isLandmarkMode && !state.isSubmitting && state.audience != Audience.DIRECT && source != null
                         },
                         modifier = Modifier.widthIn(max = FormMaxWidth).fillMaxWidth()
                     )
-                    AudienceExtras(
-                        state = state,
-                        onAction = onAction,
-                        modifier = Modifier.padding(top = spacing.sm, bottom = spacing.md)
-                    )
+                    // Giữ hàng chọn đối tượng đứng yên khi chuyển giữa Bạn bè và Công khai.
+                    Box(Modifier.padding(top = spacing.sm, bottom = spacing.md).heightIn(min = 48.dp)) {
+                        if (state.audience == Audience.PUBLIC) PublishDelayPicker(state, onAction)
+                    }
                 }
             }
         }
@@ -742,138 +711,58 @@ private fun ComposerChip(
 
 private fun PublishDelay.chipLabel(): String = if (this == PublishDelay.NOW) "Bây giờ" else "$days ngày"
 
-/**
- * Dưới Bạn bè / Công khai (mục 14): "Gửi riêng" chọn một bạn; "Hẹn giờ" chỉ hiện khi Công khai
- * (bạn bè vẫn thấy ngay, người lạ thấy sau số ngày chọn).
- */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Bạn bè thấy ngay, người khác thấy sau thời gian đã chọn. */
 @Composable
-private fun AudienceExtras(
-    state: ComposerUiState,
-    onAction: (ComposerAction) -> Unit,
-    modifier: Modifier = Modifier
-) {
+private fun PublishDelayPicker(state: ComposerUiState, onAction: (ComposerAction) -> Unit) {
     val colors = LokapTheme.colors
-    var showFriends by rememberSaveable { mutableStateOf(false) }
     var showDelays by remember { mutableStateOf(false) }
-    val enabled = !state.isSubmitting
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
+    ComposerChip(
+        icon = Icons.Rounded.Schedule,
+        iconDescription = "Hẹn giờ",
+        label = state.publishDelay.chipLabel(),
+        onClickLabel = "Chọn lúc công khai",
+        enabled = !state.isSubmitting,
+        selected = state.publishDelay != PublishDelay.NOW,
+        onClick = { showDelays = true }
+    )
+    DropdownMenu(
+        expanded = showDelays,
+        onDismissRequest = { showDelays = false },
+        containerColor = colors.surfaceHigh
     ) {
-        // Ảnh địa danh luôn công khai: không gửi riêng
-        if (!state.isLandmarkMode) {
-            ComposerChip(
-                icon = Icons.Rounded.Lock,
-                iconDescription = null,
-                label = "Gửi riêng",
-                onClickLabel = "Chọn bạn để gửi riêng",
-                enabled = enabled,
-                onClick = { showFriends = true }
+        PublishDelay.entries.forEach { delay ->
+            val selected = delay == state.publishDelay
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = delay.chipLabel(),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = colors.textPrimary
+                    )
+                },
+                trailingIcon = if (selected) {
+                    { Icon(Icons.Filled.Check, contentDescription = "Đang chọn", tint = colors.primary, modifier = Modifier.size(24.dp)) }
+                } else null,
+                onClick = {
+                    showDelays = false
+                    onAction(ComposerAction.OnSelectPublishDelay(delay))
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
             )
-        }
-        if (state.audience == Audience.PUBLIC) {
-            Box {
-                ComposerChip(
-                    icon = Icons.Rounded.Schedule,
-                    iconDescription = "Hẹn giờ",
-                    label = state.publishDelay.chipLabel(),
-                    onClickLabel = "Chọn lúc công khai",
-                    enabled = enabled,
-                    selected = state.publishDelay != PublishDelay.NOW,
-                    onClick = { showDelays = true }
-                )
-                DropdownMenu(
-                    expanded = showDelays,
-                    onDismissRequest = { showDelays = false },
-                    containerColor = colors.surfaceHigh
-                ) {
-                    PublishDelay.entries.forEach { delay ->
-                        val selected = delay == state.publishDelay
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = delay.chipLabel(),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    color = colors.textPrimary
-                                )
-                            },
-                            trailingIcon = if (selected) {
-                                { Icon(Icons.Filled.Check, contentDescription = "Đang chọn", tint = colors.primary, modifier = Modifier.size(24.dp)) }
-                            } else null,
-                            onClick = {
-                                showDelays = false
-                                onAction(ComposerAction.OnSelectPublishDelay(delay))
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (showFriends) {
-        ModalBottomSheet(
-            onDismissRequest = { showFriends = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.surface
-        ) {
-            Text(
-                text = "Gửi riêng",
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.textPrimary,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
-            )
-            if (state.friendOptions.isEmpty()) {
-                Text(
-                    text = "Chưa có bạn bè",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.textSecondary,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
-                )
-            } else {
-                LazyColumn(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-                    items(state.friendOptions, key = { it.id }) { friend ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .clickable(onClickLabel = "Gửi riêng cho ${friend.name}", role = Role.Button) {
-                                    showFriends = false
-                                    onAction(ComposerAction.OnSelectDirectRecipient(friend))
-                                }
-                                .padding(horizontal = 24.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            Icon(Icons.Rounded.Person, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
-                            Text(
-                                text = friend.name,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }
 
 /**
  * Tiêu đề giữa + vị trí sẽ gắn vào bài ở góc phải (chỗ nút tải ảnh của màn mẫu).
- * Thiếu chỗ (máy hẹp, chữ lớn): tiêu đề dịch sang trái chip; vẫn thiếu thì chip xuống dòng dưới.
+ * Tên vị trí không bị cắt: thiếu chỗ (máy hẹp, chữ lớn) thì tiêu đề dịch sang trái chip; vẫn thiếu thì chip
+ * xuống hàng dưới với cả bề ngang, tên dài xuống dòng trong chip.
  */
 @Composable
 private fun ComposerTopBar(
     locationLabel: String,
     isLandmark: Boolean,
-    screenWidth: Dp,
     modifier: Modifier = Modifier,
     onLocationClick: (() -> Unit)? = null,
     levelMenu: LevelMenuState? = null
@@ -882,8 +771,6 @@ private fun ComposerTopBar(
     // Chưa có vị trí vì quyền/GPS: chạm để bật; còn lại chạm để chọn mức vị trí
     val chipClick: (() -> Unit)? = onLocationClick ?: levelMenu?.onOpen
     val chipClickLabel = if (onLocationClick != null) "Bật vị trí" else "Chọn mức vị trí"
-    // Chip không quá 35% bề ngang màn để chừa chỗ cho tiêu đề
-    val chipMaxWidth = (screenWidth * 0.35f).coerceAtMost(136.dp)
     Layout(
         content = {
             Text(
@@ -898,7 +785,6 @@ private fun ComposerTopBar(
                     modifier = Modifier
                         // Chạm để xin lại quyền vị trí hoặc chọn mức: vùng chạm tối thiểu 48dp
                         .then(if (chipClick != null) Modifier.minimumInteractiveComponentSize() else Modifier)
-                        .widthIn(max = chipMaxWidth)
                         .clip(CircleShape)
                         .background(colors.surfaceHigh)
                         .border(1.dp, if (isLandmark) colors.accentYellow else colors.outline, CircleShape)
@@ -930,8 +816,10 @@ private fun ComposerTopBar(
                         text = locationLabel,
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        // Hàng riêng mà tên vẫn dài hơn cả bề ngang: xuống dòng, chỉ cắt sau 2 dòng
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
                 if (levelMenu != null) LocationLevelMenu(levelMenu)
@@ -941,12 +829,15 @@ private fun ComposerTopBar(
     ) { measurables, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val title = measurables[0].measure(loose)
-        val chip = measurables[1].measure(loose)
         val gap = 8.dp.roundToPx()
-        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else title.width + gap + chip.width
+        // Bề ngang chip khi tên vị trí nằm trọn một dòng (không cắt chữ)
+        val chipFullWidth = measurables[1].maxIntrinsicWidth(Constraints.Infinity)
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else title.width + gap + chipFullWidth
+        // Vừa một hàng thì chip giữ đúng bề ngang tự nhiên; không vừa thì chip xuống hàng dưới, dùng cả bề ngang
+        val chip = measurables[1].measure(loose.copy(maxWidth = width))
         val chipX = width - chip.width
         val centeredX = (width - title.width) / 2
-        if (title.width + gap + chip.width <= width) {
+        if (title.width + gap + chipFullWidth <= width) {
             // Cùng hàng: tiêu đề giữa màn; đụng chip thì căn giữa phần bên trái chip
             val titleX = if (centeredX + title.width + gap <= chipX) centeredX else (chipX - gap - title.width) / 2
             val height = constraints.constrainHeight(maxOf(title.height, chip.height))

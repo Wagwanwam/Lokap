@@ -152,6 +152,7 @@ fun PostDetailScreen(
                 if (post != null && !state.isNotFound) {
                     PostOptionsMenu(
                         isOwnPost = state.isOwnPost,
+                        isSaved = state.isSaved,
                         authorName = post.author.displayName,
                         onAction = onAction
                     )
@@ -298,10 +299,11 @@ private fun PostDatesLine(post: Post, modifier: Modifier = Modifier) {
     )
 }
 
-/** ⋮: bài của mình → Sửa lời nhắn / Xoá bài; bài người khác → Báo cáo / Chặn. */
+/** ⋮: Lưu bài / Bỏ lưu; bài của mình → Sửa lời nhắn / Xoá bài; bài người khác → Báo cáo / Chặn. */
 @Composable
 private fun PostOptionsMenu(
     isOwnPost: Boolean,
+    isSaved: Boolean,
     authorName: String,
     onAction: (PostDetailAction) -> Unit
 ) {
@@ -321,7 +323,8 @@ private fun PostOptionsMenu(
             onDismissRequest = { expanded = false },
             containerColor = colors.surfaceHigh
         ) {
-            val items = if (isOwnPost) {
+            val saveItem = Triple(if (isSaved) "Bỏ lưu" else "Lưu bài", colors.textPrimary, PostDetailAction.OnToggleSaved)
+            val items = listOf(saveItem) + if (isOwnPost) {
                 listOf(
                     Triple("Sửa lời nhắn", colors.textPrimary, PostDetailAction.OnOpenEditCaption),
                     Triple("Xoá bài", colors.error, PostDetailAction.OnOpenDeleteDialog)

@@ -104,7 +104,6 @@ jobs:
       - name: Build APK
         env:
           APP_VERSION_CODE: ${{ github.run_number }}
-          APP_VERSION_NAME: 1.0.${{ github.run_number }}
           CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
           CLOUDINARY_UPLOAD_PRESET: ${{ secrets.CLOUDINARY_UPLOAD_PRESET }}
           VIETMAP_API_KEY: ${{ secrets.VIETMAP_API_KEY }}
@@ -115,6 +114,10 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          # Giữ số bản debug tự động. Bản release lấy tên phiên bản từ Gradle.
+          if [ "${{ steps.variant.outputs.type }}" = "debug" ]; then
+            export APP_VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          fi
           chmod +x gradlew
           ./gradlew ":app:${{ steps.variant.outputs.task }}" --no-daemon
 
@@ -145,15 +148,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APK_NAME: ${{ steps.variant.outputs.apk_name }}
+          APK_PATH: ${{ steps.variant.outputs.apk_path }}
           BUILD_TYPE: ${{ steps.variant.outputs.type }}
         run: |
+          METADATA="$(dirname "$APK_PATH")/output-metadata.json"
+          VERSION_NAME=$(jq -er '.elements[0].versionName' "$METADATA")
+          VERSION_CODE=$(jq -er '.elements[0].versionCode' "$METADATA")
           TAG="latest-${BUILD_TYPE}"
           TITLE="Lokap (${BUILD_TYPE}) — Build #${GITHUB_RUN_NUMBER}"
           NOTES="Bản build #${GITHUB_RUN_NUMBER} từ nhánh ${GITHUB_REF_NAME} (commit ${GITHUB_SHA:0:7})."
           APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_NAME}"
           jq -n \
-            --argjson code "${GITHUB_RUN_NUMBER}" \
-            --arg name "1.0.${GITHUB_RUN_NUMBER}" \
+            --argjson code "$VERSION_CODE" \
+            --arg name "$VERSION_NAME" \
             --arg url "${APK_URL}" \
             --arg notes "${NOTES}" \
             '{versionCode: $code, versionName: $name, apkUrl: $url, notes: $notes}' > version.json

@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,6 +20,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
@@ -62,9 +64,11 @@ fun RegionCard(
         )
         // Chỉ vẽ đúng số ảnh đang có, ảnh đầu tiên nằm trên cùng.
         // Luôn vẽ 3 khung thì khu vực có 1–2 ảnh lộ khung trước trống (ô xám).
-        val stack: List<String?> = photoUrls.take(3).ifEmpty { listOf(null) }
+        // Không có ảnh (bộ lọc trống): không vẽ khung trống, tên dùng cả bề ngang thẻ (LK-40).
+        val stack: List<String> = photoUrls.take(3)
+        val hasPhotos = stack.isNotEmpty()
 
-        Box(
+        if (hasPhotos) Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = spacing.sm)
@@ -100,7 +104,7 @@ fun RegionCard(
                             .clip(RoundedCornerShape(6.dp))
                             .background(colors.surfaceHigh)
                     ) {
-                        if (!isPreview && url != null) {
+                        if (!isPreview) {
                             AsyncImage(
                                 model = url,
                                 contentDescription = regionName,
@@ -154,18 +158,27 @@ fun RegionCard(
                 }
             }
 
+            // Tên dài ("Phường Ngũ Hành Sơn") xuống tới 3 dòng rồi tự thu nhỏ chữ cho vừa, không cắt "…" giữa tên (LK-40).
+            // Dòng cao theo cỡ chữ (em) để khi chữ thu nhỏ khoảng cách dòng cũng thu theo.
+            val nameStyle = if (compact) {
+                MaterialTheme.typography.displayMedium.copy(fontSize = 24.sp)
+            } else {
+                MaterialTheme.typography.displayMedium
+            }
             Text(
                 text = regionName,
-                style = if (compact) {
-                    MaterialTheme.typography.displayMedium.copy(fontSize = 24.sp, lineHeight = 30.sp)
-                } else {
-                    MaterialTheme.typography.displayMedium
-                },
+                style = nameStyle.copy(lineHeight = 1.25.em),
+                autoSize = TextAutoSize.StepBased(
+                    minFontSize = 16.sp,
+                    maxFontSize = nameStyle.fontSize,
+                    stepSize = 0.5.sp
+                ),
                 fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
                 color = colors.textPrimary,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = spacing.sm, end = if (compact) 0.dp else 150.dp)
+                // Chừa chỗ bên phải cho chồng ảnh chỉ khi có ảnh
+                modifier = Modifier.padding(top = spacing.sm, end = if (compact || !hasPhotos) 0.dp else 150.dp)
             )
         }
     }

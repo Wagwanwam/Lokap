@@ -352,6 +352,13 @@ class FeedViewModel @Inject constructor(
 
             is FeedAction.OnOpenReport -> _uiState.update { it.copy(reportingPostId = action.postId) }
 
+            is FeedAction.OnSavePost -> viewModelScope.launch {
+                posts.setSaved(action.postId, saved = true).fold(
+                    onSuccess = { sendEffect(FeedEffect.ShowMessage("Đã lưu vào tab Đã lưu")) },
+                    onFailure = { sendEffect(FeedEffect.ShowMessage(it.message ?: "Không lưu được bài")) }
+                )
+            }
+
             FeedAction.OnDismissReport -> _uiState.update { it.copy(reportingPostId = null) }
 
             is FeedAction.OnReport -> {

@@ -283,15 +283,9 @@ fun InboxScreen(
     val windowClass = LokapTheme.windowClass
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
+    // Bỏ khoảng trắng hai đầu, so cả username, không phân biệt dấu (LK-18, LK-20, LK-21)
     val filteredItems = remember(uiState.items, searchQuery) {
-        if (searchQuery.isBlank()) {
-            uiState.items
-        } else {
-            uiState.items.filter { item ->
-                item.conversation.friend.displayName.contains(searchQuery, ignoreCase = true) ||
-                    item.displayPreview.contains(searchQuery, ignoreCase = true)
-            }
-        }
+        InboxSearch.filterConversations(uiState.items, searchQuery)
     }
 
     val totalUnread = remember(uiState.items) {
@@ -1050,13 +1044,7 @@ private fun NewMessageFriendPickerSheet(
     val spacing = LokapTheme.spacing
     var query by rememberSaveable { mutableStateOf("") }
 
-    val filtered = remember(friends, query) {
-        if (query.isBlank()) friends
-        else friends.filter {
-            it.displayName.contains(query, ignoreCase = true) ||
-                it.username.contains(query, ignoreCase = true)
-        }
-    }
+    val filtered = remember(friends, query) { InboxSearch.filterFriends(friends, query) }
 
     Column(
         modifier = Modifier

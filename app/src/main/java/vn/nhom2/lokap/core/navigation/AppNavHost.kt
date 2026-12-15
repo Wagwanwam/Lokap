@@ -38,6 +38,7 @@ import vn.nhom2.lokap.feature.auth.forgotPasswordScreen
 import vn.nhom2.lokap.feature.auth.loginScreen
 import vn.nhom2.lokap.feature.auth.registerScreen
 import vn.nhom2.lokap.feature.auth.setup.setupProfileScreen
+import vn.nhom2.lokap.feature.camera.CameraRecipient
 import vn.nhom2.lokap.feature.camera.CameraRoute
 import vn.nhom2.lokap.feature.chat.chatScreen
 import vn.nhom2.lokap.feature.composer.composerScreen
@@ -116,7 +117,8 @@ fun AppNavHost(
             else -> collabPushTarget(push.type.name, push.toData())
                 ?: push.postId?.let { Route.PostDetail(it) } ?: Route.Notifications
         }
-        navController.navigate(target) { launchSingleTop = true }
+        // Hội thoại đã mở sẵn trong back stack thì quay về đó, không chồng thêm một màn Chat giống hệt
+        navController.navigateSingleTop(target)
         onPushHandled(push)
     }
 
@@ -261,6 +263,8 @@ fun AppNavHost(
                     composable<Route.DirectCamera> { entry ->
                         val recipient = entry.toRoute<Route.DirectCamera>()
                         CameraRoute(
+                            // Hiện người nhận ngay trên màn chụp (trước đây chỉ thấy ở màn soạn sau khi chụp)
+                            directRecipient = CameraRecipient(recipient.recipientId, recipient.recipientName),
                             onNavigateToComposer = { path ->
                                 navController.navigateSingleTop(
                                     Route.DirectComposer(path, recipient.recipientId, recipient.recipientName)

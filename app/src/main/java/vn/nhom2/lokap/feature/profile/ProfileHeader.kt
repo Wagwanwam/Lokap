@@ -26,11 +26,13 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Luggage
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -227,6 +229,7 @@ internal fun ProfileHeaderSection(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    // Tên và username được xuống dòng thay vì cắt sớm khi chữ lớn
                     Text(
                         text = user.displayName,
                         style = MaterialTheme.typography.titleMedium.copy(
@@ -234,7 +237,7 @@ internal fun ProfileHeaderSection(
                             fontWeight = FontWeight.ExtraBold
                         ),
                         color = colors.textPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
 
@@ -245,18 +248,20 @@ internal fun ProfileHeaderSection(
                             fontWeight = FontWeight.Medium
                         ),
                         color = colors.textSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
 
                     Spacer(modifier = Modifier.height(4.dp))
 
-                    Row(
+                    // FlowRow: cột nào không đủ chỗ thì xuống hàng dưới, không bị ép thành cột chữ dọc
+                    // (chữ 160%: "33/34 Tỉnh thành" từng bị bóp còn vài dp và đẩy cả phần đầu dài ra).
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         TikTokStatItem(
-                            value = uiState.postCount.toString(),
+                            value = if (uiState.photoStatus == ProfilePhotoStatus.READY) uiState.postCount.toString() else "—",
                             label = "Bài viết"
                         )
                         TikTokStatItem(
@@ -379,33 +384,36 @@ internal fun ProfileHeaderSection(
                     )
                 }
 
+                // Chữ lớn: nhãn xuống dòng trong ô; IntrinsicSize.Min giữ bốn ô cao bằng nhau
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     CompactFeatureTile(
                         icon = Icons.Rounded.Group,
                         label = "Bạn bè",
                         onClick = { onAction(ProfileAction.OpenFriends) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     CompactFeatureTile(
                         icon = Icons.Rounded.LocationOn,
                         label = "Dấu chân",
                         onClick = { onAction(ProfileAction.OpenFootprints) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     CompactFeatureTile(
                         icon = Icons.Rounded.Approval,
                         label = "Dấu mộc",
                         onClick = { onAction(ProfileAction.OpenStamps) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     CompactFeatureTile(
                         icon = Icons.Rounded.Luggage,
                         label = "Album chung",
                         onClick = onOpenTrips,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 }
             }
@@ -584,7 +592,8 @@ private fun CompactFeatureTile(
                 ),
                 color = colors.textPrimary,
                 textAlign = TextAlign.Center,
-                maxLines = 1,
+                // Đủ chỗ cho "Album chung" ở chữ 160% (tách hai dòng theo từ, không còn "Album …")
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -734,188 +743,196 @@ internal fun ProfileNoteBottomSheetContent(
         cursorColor = colors.primary
     )
 
+    // Nút Lưu/Xoá nằm ngoài vùng cuộn: khi bàn phím mở, phần nhập co lại và cuộn được,
+    // còn hàng nút luôn đứng ngay trên mép bàn phím thay vì bị che một nửa.
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = "Ghi chú 24 giờ",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary
-            )
-            Text(
-                text = "Chia sẻ suy nghĩ hoặc bài nhạc đang nghe để bạn bè cùng thấy.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary
-            )
-        }
-
-        OutlinedTextField(
-            value = noteText,
-            onValueChange = onNoteTextChange,
-            label = { Text("Ghi chú ngắn (${noteText.length}/${ProfileNote.MAX_TEXT_LENGTH})") },
-            placeholder = { Text("Hôm nay của bạn thế nào?") },
-            singleLine = false,
-            maxLines = 2,
-            shape = RoundedCornerShape(14.dp),
-            colors = fieldColors,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = colors.surfaceHigh,
-            border = BorderStroke(0.8.dp, colors.outline.copy(alpha = 0.3f)),
-            modifier = Modifier.fillMaxWidth()
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "Nhạc đang nghe",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.textPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (trackTitle.isNotBlank() || trackArtist.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 44.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(
-                                    role = Role.Button,
-                                    onClickLabel = "Xoá nhạc khỏi ghi chú",
-                                    onClick = onClearMusic
-                                )
-                                .padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Xoá nhạc",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.error
-                            )
-                        }
-                    }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Ghi chú 24 giờ",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Chia sẻ suy nghĩ hoặc bài nhạc đang nghe để bạn bè cùng thấy.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
 
-                if (trackTitle.isNotBlank()) {
-                    val subtitle = remember(trackArtist, musicApp) {
-                        listOf(trackArtist, musicApp).filter { it.isNotBlank() }.joinToString(" · ")
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.primarySoft.copy(alpha = 0.55f),
+            OutlinedTextField(
+                value = noteText,
+                onValueChange = onNoteTextChange,
+                label = { Text("Ghi chú ngắn (${noteText.length}/${ProfileNote.MAX_TEXT_LENGTH})") },
+                placeholder = { Text("Hôm nay của bạn thế nào?") },
+                singleLine = false,
+                maxLines = 2,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surfaceHigh,
+                border = BorderStroke(0.8.dp, colors.outline.copy(alpha = 0.3f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = colors.onPrimarySoft,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Nhạc đang nghe",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (trackTitle.isNotBlank() || trackArtist.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "Xoá nhạc khỏi ghi chú",
+                                        onClick = onClearMusic
+                                    )
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text(
-                                    text = trackTitle,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = "Xoá nhạc",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.error
                                 )
-                                if (subtitle.isNotBlank()) {
+                            }
+                        }
+                    }
+
+                    if (trackTitle.isNotBlank()) {
+                        val subtitle = remember(trackArtist, musicApp) {
+                            listOf(trackArtist, musicApp).filter { it.isNotBlank() }.joinToString(" · ")
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.primarySoft.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = colors.onPrimarySoft,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textSecondary,
+                                        text = trackTitle,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (subtitle.isNotBlank()) {
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                GhostButton(
-                    text = "Lấy bài đang phát (Spotify / YT Music)",
-                    leadingIcon = Icons.Rounded.MusicNote,
-                    onClick = {
-                        if (!NowPlayingReader.hasPermission(context)) {
-                            musicHint = "Cần bật quyền Truy cập thông báo cho Lokap để tự đọc nhạc từ Spotify / YouTube Music."
-                            NowPlayingReader.openPermissionSettings(context)
-                        } else {
-                            val detected = NowPlayingReader.getCurrentTrack(context)
-                            if (detected != null) {
-                                musicHint = "Đã lấy từ ${detected.appName}"
-                                onApplyDetectedTrack(detected.title, detected.artist.orEmpty(), detected.appName)
+                    DetectMusicButton(
+                        onClick = {
+                            if (!NowPlayingReader.hasPermission(context)) {
+                                musicHint = "Cần bật quyền Truy cập thông báo cho Lokap để tự đọc nhạc từ Spotify / YouTube Music."
+                                NowPlayingReader.openPermissionSettings(context)
                             } else {
-                                musicHint = "Chưa thấy bài nhạc nào đang phát. Bạn hãy mở nhạc trên Spotify / YouTube Music hoặc nhập thủ công bên dưới."
+                                val detected = NowPlayingReader.getCurrentTrack(context)
+                                if (detected != null) {
+                                    musicHint = "Đã lấy từ ${detected.appName}"
+                                    onApplyDetectedTrack(detected.title, detected.artist.orEmpty(), detected.appName)
+                                } else {
+                                    musicHint = "Chưa thấy bài nhạc nào đang phát. Bạn hãy mở nhạc trên Spotify / YouTube Music hoặc nhập thủ công bên dưới."
+                                }
                             }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                if (musicHint != null) {
-                    Text(
-                        text = musicHint.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary
-                    )
-                }
+                    if (musicHint != null) {
+                        Text(
+                            text = musicHint.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = trackTitle,
-                        onValueChange = onTrackTitleChange,
-                        label = { Text("Tên bài hát") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = trackArtist,
-                        onValueChange = onTrackArtistChange,
-                        label = { Text("Ca sĩ") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = trackTitle,
+                            onValueChange = onTrackTitleChange,
+                            label = { Text("Tên bài hát") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = trackArtist,
+                            onValueChange = onTrackArtistChange,
+                            label = { Text("Ca sĩ") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 4.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (hasExistingNote) {
@@ -932,6 +949,50 @@ internal fun ProfileNoteBottomSheetContent(
                 loading = isSaving,
                 enabled = !isSaving && (noteText.isNotBlank() || trackTitle.isNotBlank()),
                 modifier = Modifier.weight(1.4f)
+            )
+        }
+    }
+}
+
+/**
+ * Nút đọc bài đang phát. Không dùng GhostButton (chỉ một dòng nên bị cắt thành "(Spotify / YT …"):
+ * tên dịch vụ nằm ở dòng phụ và cả hai dòng tự xuống dòng khi chữ lớn.
+ */
+@Composable
+private fun DetectMusicButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    val spacing = LokapTheme.spacing
+    OutlinedButton(
+        onClick = onClick,
+        shape = LokapTheme.shapes.button,
+        border = BorderStroke(1.dp, colors.outline),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = colors.surface,
+            contentColor = colors.textPrimary
+        ),
+        contentPadding = PaddingValues(horizontal = spacing.lg, vertical = spacing.sm),
+        modifier = modifier.heightIn(min = 48.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.MusicNote,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(spacing.sm))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "Lấy bài đang phát",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = "Spotify / YouTube Music",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
+                textAlign = TextAlign.Center
             )
         }
     }
