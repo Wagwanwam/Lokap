@@ -19,7 +19,7 @@ internal fun DocumentSnapshot.instant(field: String) = getTimestamp(field)!!.let
     Instant.ofEpochSecond(it.seconds, it.nanoseconds.toLong())
 }
 internal fun DocumentSnapshot.info() = TripInfo(id, text("title"), text("startDate"), text("endDate"),
-    text("zoneId"), text("intakeId"), text("state") == "LOCKED",getLong("revision") ?: 1L)
+    text("zoneId"), text("intakeId"), text("state") != "OPEN",getLong("revision") ?: 1L,text("state") == "CLOSED")
 internal fun DocumentSnapshot.ticket() = TripInvite(id, text("tripId"), text("targetUid"), instant("createdAt"),
     getBoolean("revoked") == true)
 
@@ -209,7 +209,7 @@ class FirestoreTripRepository @Inject constructor(
         val next = tripId()
         commit(uid) {
             val current = get(ref).info()
-            check(current.locked == info.locked && current.intake == info.intake) { "Trạng thái album đã thay đổi" }
+            check(!current.closed && current.locked == info.locked && current.intake == info.intake) { "Trạng thái album đã thay đổi" }
             if (current.locked) {
                 update(ref,mapOf("state" to "OPEN","intakeId" to next,"revision" to current.revision+1,"lockedAt" to null))
             } else {
@@ -218,6 +218,31 @@ class FirestoreTripRepository @Inject constructor(
                 update(ref,"state","LOCKED","lockedAt",now)
             }
         }
+    }
+
+    override suspend fun offer(uid: String, t: String, to: TripMember?) = commit(uid) {
+        val ref = trip(t).collection("transfers").document(uid)
+        if (to == null) update(ref,"status","cancelled","decidedAt",now)
+        else set(ref,mapOf("toUid" to to.uid,"toJoin" to to.joinId,"status" to "pending","createdAt" to now))
+    }
+
+    // Đổi chủ, hai vai trò và đề nghị trong một giao dịch. Hai máy cùng nhận thì chỉ một máy xong.
+    override suspend fun answer(uid: String, t: String, accept: Boolean) = commit(uid) {
+        val ref = trip(t)
+        val from = get(ref).text("ownerId")
+        val offer = ref.collection("transfers").document(from)
+        val current = if (from == uid) null else get(offer)
+        check(current?.text("status") == "pending" && current.text("toUid") == uid) { "Đề nghị không còn hiệu lực" }
+        update(offer,"status",if (accept) "accepted" else "declined","decidedAt",now)
+        if (accept) {
+            update(ref,"ownerId",uid)
+            update(ref.collection("members").document(from),"role","editor")
+            update(ref.collection("members").document(uid),"role","owner")
+        }
+    }
+
+    override suspend fun close(uid: String, t: String) = commit(uid) {
+        update(trip(t),"state","CLOSED","closedAt",now)
     }
 
     private suspend fun kept(uid: String): List<KeptPhoto> =
@@ -260,7 +285,7 @@ class FirestoreTripRepository @Inject constructor(
     override suspend fun contributed(d: TripDraft) = transfer(d) {
         val doc = receipt(d).get(Source.SERVER).await()
         if (doc.exists()) {
-            check(doc.text("tripId") == d.trip && doc.text("joinId") == d.joinId &&
+            check(doc.text("tripId") == d.trip && doc.text("joinId") == (d.boundJoin ?: d.joinId) &&
                 doc.text("intakeId") == d.boundIntake && doc.text("stageId") == d.boundStage)
         }
         doc.exists()

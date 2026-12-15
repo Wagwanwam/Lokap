@@ -103,6 +103,8 @@ import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.ThemeMode
 import vn.nhom2.lokap.core.navigation.Route
+import vn.nhom2.lokap.core.navigation.TripRoute
+import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.navigateClearingBackStack
 import vn.nhom2.lokap.core.navigation.popBackStackSafely
 import vn.nhom2.lokap.domain.model.*
@@ -112,7 +114,8 @@ fun NavGraphBuilder.settingsScreen(navController: NavController) {
     composable<Route.Settings> {
         SettingsRoute(
             onNavigateBack = { navController.popBackStackSafely() },
-            onNavigateToLogin = { navController.navigateClearingBackStack(LoginRoute) }
+            onNavigateToLogin = { navController.navigateClearingBackStack(LoginRoute) },
+            onOpenTrip = { navController.navigateSingleTop(TripRoute(it)) }
         )
     }
 }
@@ -121,6 +124,7 @@ fun NavGraphBuilder.settingsScreen(navController: NavController) {
 fun SettingsRoute(
     onNavigateBack: () -> Unit,
     onNavigateToLogin: () -> Unit,
+    onOpenTrip: (String) -> Unit,
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -174,6 +178,7 @@ fun SettingsRoute(
             when (effect) {
                 SettingsEffect.NavigateBack -> onNavigateBack()
                 SettingsEffect.NavigateToLogin -> onNavigateToLogin()
+                is SettingsEffect.OpenTrip -> onOpenTrip(effect.id)
                 SettingsEffect.RequestNotificationPermissionOrOpenSettings -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         vn.nhom2.lokap.core.permissions.NotificationPermission.markRequested(context)
@@ -1049,6 +1054,14 @@ fun SettingsScreen(
         }
     }
 
+    if (uiState.ownedTrips.isNotEmpty()) {
+        OwnedTripsDialog(
+            trips = uiState.ownedTrips,
+            onOpen = { onAction(SettingsAction.OpenOwnedTrip(it)) },
+            onDismiss = { onAction(SettingsAction.DismissOwnedTrips) }
+        )
+    }
+
     if (uiState.showDeleteAccountDialog) {
         DeleteAccountConfirmDialog(
             confirmInput = uiState.deleteConfirmTextInput,
@@ -1354,6 +1367,31 @@ private fun LogoutUnsentDialog(
                 Text(text = "Quay lại", color = colors.primary, fontWeight = FontWeight.Bold)
             }
         }
+    )
+}
+
+@Composable
+private fun OwnedTripsDialog(
+    trips: List<vn.nhom2.lokap.domain.collab.TripInfo>,
+    onOpen: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LokapTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
+        title = { Text("Bạn còn là chủ ${trips.size} album") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text("Vào Thành viên để chuyển quyền chủ hoặc đóng album, rồi xoá tài khoản.")
+                trips.forEach { trip ->
+                    TextButton(onClick = { onOpen(trip.id) }) { Text(trip.title, color = colors.textPrimary) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Đóng", color = colors.textSecondary) } }
     )
 }
 

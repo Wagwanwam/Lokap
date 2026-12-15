@@ -197,7 +197,7 @@ private fun TripList(
             OutlinedCard(onClick={ open(trip.id) },modifier=Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(trip.title,style=MaterialTheme.typography.titleMedium)
-                    Text("${trip.start} – ${trip.end}",style=MaterialTheme.typography.bodyMedium)
+                    Text("${trip.start} – ${trip.end}" + if (trip.closed) " · Đã đóng" else "",style=MaterialTheme.typography.bodyMedium)
                 }
             }
         }

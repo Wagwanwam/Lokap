@@ -1,6 +1,8 @@
 package vn.nhom2.lokap.data.collab
 
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import vn.nhom2.lokap.domain.collab.TripDraft
 
@@ -38,12 +40,24 @@ abstract class TripDao {
     @Query("DELETE FROM trip_targets WHERE uid=:uid AND trip=:trip")
     abstract suspend fun forget(uid: String, trip: String)
 
+    @Query("DELETE FROM trip_outbox WHERE uid=:uid") protected abstract suspend fun dropDrafts(uid: String)
+    @Query("DELETE FROM trip_targets WHERE uid=:uid") protected abstract suspend fun dropTargets(uid: String)
+    @Query("DELETE FROM trip_orphans WHERE uid=:uid") protected abstract suspend fun dropOrphans(uid: String)
+
+    @Transaction
+    open suspend fun wipe(uid: String) {
+        dropDrafts(uid)
+        dropTargets(uid)
+        dropOrphans(uid)
+    }
+
     /** Chặn worker cũ ghi đè thao tác đổi chặng, huỷ hoặc gửi lại. */
     @Transaction
     open suspend fun replace(expected: TripDraft, next: TripDraft?): Boolean {
         val old = find(expected.uid, expected.key) ?: return false
         if (old.draft != expected) return false
-        if (expected.boundStage != null && expected.status != vn.nhom2.lokap.domain.collab.DraftStatus.SENT &&
+        // Chưa rõ máy chủ đã nhận thì không ghi là tệp bỏ đi: ảnh có thể đang hiện trong album.
+        if (expected.boundStage != null && !expected.asked && expected.status != vn.nhom2.lokap.domain.collab.DraftStatus.SENT &&
             (next == null || next.media != expected.media)) {
             orphan(Unlinked(expected.uid,expected.media,expected.trip,expected.joinId))
         }
@@ -55,7 +69,16 @@ abstract class TripDao {
     }
 }
 
-@Database(entities=[DraftRow::class,TargetRow::class,Unlinked::class], version=1, exportSchema=false)
+@Database(entities=[DraftRow::class,TargetRow::class,Unlinked::class], version=2, exportSchema=false)
 abstract class CollabDatabase : RoomDatabase() {
     abstract fun dao(): TripDao
+}
+
+/** Dòng cũ không ghi đã gọi publish hay chưa: coi như chưa rõ để còn hỏi lại máy chủ. */
+internal val TRIP_OUTBOX_2 = object : Migration(1,2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE trip_outbox ADD COLUMN boundJoin TEXT")
+        db.execSQL("ALTER TABLE trip_outbox ADD COLUMN asked INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE trip_outbox SET boundJoin=joinId, asked=1 WHERE boundStage IS NOT NULL AND status != 'SENT'")
+    }
 }

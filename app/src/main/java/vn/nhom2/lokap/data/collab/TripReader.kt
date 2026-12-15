@@ -145,6 +145,19 @@ internal class TripReader(
                 .verified().map { list -> list.map { TripGrant(to.joinId,me.joinId,it.id) } }
         })
 
+    /** Chủ thấy đề nghị mình đã gửi, người khác chỉ thấy đề nghị gửi đúng lần vào hiện tại của mình. */
+    private fun offer(me: TripMember, all: List<TripMember>): Flow<TripOffer?> {
+        val sent = ref.collection("transfers")
+        val docs = if (me.canApprove) sent.document(uid).verified().map { listOfNotNull(it) }
+            else sent.whereEqualTo("toUid",uid).whereEqualTo("status","pending").verified()
+        val owner = all.find { it.canApprove }?.uid
+        return docs.map { list ->
+            list.filter { it.id == owner && it.text("status") == "pending" }
+                .map { TripOffer(it.text("toUid"),it.text("toJoin")) }
+                .find { to -> all.any { it.active && it.uid == to.to && it.joinId == to.toJoin } }
+        }
+    }
+
     fun observe(pages: Flow<Int>): Flow<TripAlbum?> {
         val members = ref.collection("members").live().mapLatest { docs ->
             docs?.map {
@@ -166,6 +179,7 @@ internal class TripReader(
                 .combine(asked) { album, other ->
                     album?.copy(asked=(other + album.history).toSet())
                 }.combine(shared(me,all)) { album, grants -> album?.copy(shared=grants.toSet()) }
+                .combine(offer(me,all)) { album, pending -> album?.copy(offer=pending) }
         }
     }
 }

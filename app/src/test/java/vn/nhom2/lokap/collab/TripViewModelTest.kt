@@ -73,13 +73,16 @@ class TripViewModelTest {
         assertTrue(vm.ui.value.selection.isEmpty())
     }
 
-    @Test fun lostResponseThenNewStageDoesNotDuplicatePhoto() = runTest {
+    @Test fun A1_stoppingAfterLostResponseSaysPhotoIsInAlbum() = runTest {
         val vm = opened("a.jpg","b.jpg")
         repo.failures += Failure.AFTER_SAVE
         vm.onAction(TripAction.Send("hue",""))
-        val keys = repo.outbox.value.map { it.key }
-        repo.deliver(keys.first())
-        keys.forEach { vm.retry(it,"hoian"); repo.deliver(it) }
+        val (first,second) = repo.outbox.value.map { it.key }
+        repo.deliver(first)
+        vm.onAction(TripAction.Stop(first,true))
+        assertEquals("Đã gửi ảnh",vm.ui.value.notice)
+        vm.retry(second,"hoian")
+        repo.deliver(second)
         assertEquals(listOf("hue","hoian"),repo.stored.values.toList())
         assertEquals(listOf("a.jpg","b.jpg"),repo.paths)
         assertTrue(vm.ui.value.drafts.isEmpty())
@@ -203,5 +206,27 @@ class TripViewModelTest {
         second.onAction(TripAction.Retry(draft,album.target(),"hue"))
         assertEquals(DraftStatus.QUEUED,first.ui.value.drafts.single().status)
         assertTrue(first.ui.value.selection.isEmpty())
+    }
+
+    @Test fun D08_offerKeepsOwnerAndCanBeWithdrawn() {
+        val vm = opened()
+        val chi = TripMember("chi","j-chi","editor",Instant.EPOCH)
+        vm.onAction(TripAction.Offer(chi))
+        assertTrue("vẫn là chủ" in vm.ui.value.notice!!)
+        vm.onAction(TripAction.Offer(null))
+        assertEquals(listOf(chi,null),repo.offers)
+        vm.onAction(TripAction.Answer(false))
+        assertEquals("Đã từ chối",vm.ui.value.notice)
+        vm.onAction(TripAction.Answer(true))
+        assertEquals(listOf(false,true),repo.answers)
+    }
+
+    @Test fun D08_closedAlbumTakesNoMorePhotos() = runTest {
+        val vm = opened("a.jpg")
+        vm.onAction(TripAction.Close)
+        assertTrue(vm.ui.value.album!!.info.closed)
+        assertTrue("không còn nơi nhận ảnh trong danh sách chọn",vm.ui.value.targets.isEmpty())
+        vm.onAction(TripAction.Send("hue",""))
+        assertEquals(DraftStatus.LOCAL,repo.outbox.value.single().status)
     }
 }

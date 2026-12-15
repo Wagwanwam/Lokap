@@ -13,24 +13,39 @@ import javax.inject.Provider
 import javax.inject.Singleton
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import vn.nhom2.lokap.core.image.ImageProcessor
 import vn.nhom2.lokap.data.local.newImageDraft
 import vn.nhom2.lokap.domain.collab.*
 
+internal fun draftDir(context: Context, uid: String): File {
+    require(uid.isNotEmpty())
+    val user = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(uid.toByteArray())
+    return File(context.noBackupFilesDir,"trip_pending/$user")
+}
+
 internal fun draftFile(context: Context, uid: String, key: String): File {
     require(UUID.fromString(key).toString() == key)
-    val user = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(uid.toByteArray())
-    return File(context.noBackupFilesDir,"trip_pending/$user/$key.jpg")
+    return File(draftDir(context,uid),"$key.jpg")
 }
+
+/** Ảnh ghi ra đĩa xong mà app tắt trước khi có dòng trong Room. */
+internal fun forgottenFiles(dir: File, keys: Set<String>): List<File> =
+    dir.listFiles { file -> file.isFile && file.extension == "jpg" && file.nameWithoutExtension !in keys }
+        .orEmpty().toList()
 
 @Singleton
 class RoomTripQueue @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val dao: TripDao, private val auth: FirebaseAuth,
-    private val processor: ImageProcessor, private val manager: Provider<WorkManager>
+    private val processor: ImageProcessor, private val manager: Provider<WorkManager>,
+    private val remote: Provider<TripTransfer>
 ) : TripQueue {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var owner: String? = null
+    // Không dọn tệp trong lúc prepare đã ghi ảnh nhưng chưa thêm dòng.
+    private val files = Mutex()
 
     private fun valid(uid: String) = auth.currentUser?.uid == uid
     private fun requireOwner(uid: String) = check(valid(uid)) { "Phiên đăng nhập đã thay đổi" }
@@ -47,6 +62,10 @@ class RoomTripQueue @Inject constructor(
             owner = next
             if (next != null) scope.launch {
                 try {
+                    files.withLock {
+                        val keys = dao.watch(next).first().mapTo(mutableSetOf()) { it.draft.key }
+                        if (valid(next)) forgottenFiles(draftDir(context,next),keys).forEach { it.delete() }
+                    }
                     dao.watch(next).first().forEach {
                         val row = it.draft
                         if (!valid(next)) return@launch
@@ -106,12 +125,20 @@ class RoomTripQueue @Inject constructor(
                 }
                 requireOwner(uid)
                 val shot = processor.capturedAt(source)
-                processor.prepareForUpload(source,dest)
-                requireOwner(uid)
-                val draft = TripDraft(uid,key,target?.trip.orEmpty(),target?.joinId.orEmpty(),
-                    target?.intake.orEmpty(),"",dest.absolutePath,shot)
-                dao.insert(DraftRow(draft))
-                draft
+                files.withLock {
+                    var saved = false
+                    try {
+                        processor.prepareForUpload(source,dest)
+                        requireOwner(uid)
+                        val draft = TripDraft(uid,key,target?.trip.orEmpty(),target?.joinId.orEmpty(),
+                            target?.intake.orEmpty(),"",dest.absolutePath,shot)
+                        dao.insert(DraftRow(draft))
+                        saved = true
+                        draft
+                    } finally {
+                        if (!saved) dest.delete()
+                    }
+                }
             } finally {
                 if (imported) source.delete()
             }
@@ -121,13 +148,7 @@ class RoomTripQueue @Inject constructor(
         batch: String, position: Int) {
         requireOwner(uid)
         val old = checkNotNull(dao.find(uid,key)).draft
-        require(stage in target.stages && !old.scheduled && old.status != DraftStatus.SENT)
-        require(old.trip.isEmpty() || (old.trip == target.trip && old.joinId == target.joinId)) {
-            "Bạn không còn trong chuyến đi này."
-        }
-        val row = old.copy(trip=target.trip,joinId=target.joinId,intake=target.intake,stage=stage,
-            taken=taken ?: old.taken,batch=batch,position=position,status=DraftStatus.QUEUED,
-            generation=tripId(),attempts=0)
+        val row = old.resend(target,stage,taken,batch,position)
         requireOwner(uid)
         check(dao.replace(old,row))
         schedule(row)
@@ -144,14 +165,24 @@ class RoomTripQueue @Inject constructor(
 
     private fun workName(row: TripDraft) = "trip:${row.uid}:${row.key}:${row.generation}"
 
-    override suspend fun stop(uid: String, key: String, discard: Boolean) {
+    override suspend fun stop(uid: String, key: String, discard: Boolean): Boolean {
         requireOwner(uid)
-        val old = dao.find(uid,key)?.draft ?: return
+        var old = dao.find(uid,key)?.draft ?: return true
         check(old.status != DraftStatus.CONFIRMING && old.status != DraftStatus.SENT) { "Đang gửi, hãy đợi xác nhận" }
+        old = TripDelivery(remote.get()).settle(old) { next ->
+            requireOwner(uid)
+            check(dao.replace(old,next)) { "Ảnh vừa thay đổi, hãy thử lại" }
+        }
+        if (old.status == DraftStatus.SENT) {
+            manager.get().cancelUniqueWork(workName(old))
+            cleanup(old)
+            return false
+        }
         val next = if (discard) null else old.copy(status=DraftStatus.LOCAL,generation=tripId())
         check(dao.replace(old,next)) { "Ảnh vừa thay đổi, hãy thử lại" }
         manager.get().cancelUniqueWork(workName(old))
         if (discard) withContext(Dispatchers.IO) { draftFile(context,uid,key).delete() }
+        return true
     }
 
     suspend fun cleanup(row: TripDraft) = withContext(Dispatchers.IO) {

@@ -44,6 +44,10 @@ sealed interface TripAction {
     data class Stop(val key: String, val discard: Boolean) : TripAction
     data class Withdraw(val item: KeptPhoto) : TripAction
     data object Toggle : TripAction
+    /** null là rút đề nghị đang chờ. */
+    data class Offer(val to: TripMember?) : TripAction
+    data class Answer(val accept: Boolean) : TripAction
+    data object Close : TripAction
     data object HideQr : TripAction
     data object Join : TripAction
     data object More : TripAction
@@ -278,9 +282,10 @@ class TripViewModel @Inject constructor(
                         "Sẽ gửi khi có mạng."
                     }
                     is TripAction.Stop -> {
-                        queue.stop(user,action.key,action.discard)
+                        val stopped = queue.stop(user,action.key,action.discard)
                         state.update { it.copy(selection=it.selection.filterNot { img -> img.id == action.key }) }
-                        if (action.discard) "Đã xoá bản trên máy" else "Chỉ lưu trên máy này."
+                        if (!stopped) "Đã gửi ảnh"
+                        else if (action.discard) "Đã xoá bản trên máy" else "Chỉ lưu trên máy này."
                     }
                     is TripAction.Withdraw -> {
                         val kept = action.item
@@ -292,6 +297,18 @@ class TripViewModel @Inject constructor(
                         val info = checkNotNull(album).info
                         repository.toggle(user,info)
                         if (info.locked) "Đã mở đợt nhận mới" else "Đã dừng nhận ảnh"
+                    }
+                    is TripAction.Offer -> {
+                        repository.offer(user,t,action.to)
+                        if (action.to == null) "Đã rút đề nghị" else "Đã gửi đề nghị. Bạn vẫn là chủ tới khi được nhận."
+                    }
+                    is TripAction.Answer -> {
+                        repository.answer(user,t,action.accept)
+                        if (action.accept) "Bạn đã là chủ album" else "Đã từ chối"
+                    }
+                    TripAction.Close -> {
+                        repository.close(user,t)
+                        "Đã đóng album"
                     }
                     else -> return@launch
                 }

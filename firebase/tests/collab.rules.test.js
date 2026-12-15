@@ -477,3 +477,151 @@ test('C1 vẫn chặn lời mời cũ sau khi chủ từ chối QR hoặc thu h�
   await ok(updateDoc(R(a,join),{status:'rejected',decidedAt:now()}));
   await deny(accept(b));
 });
+
+// An đề nghị Chi (đang là chủ biên) nhận album.
+const offer='transfers/an';
+const proposal={toUid:'chi',toJoin:stage,status:'pending',createdAt:now()};
+function takeOver(db,{to='chi',from='an',role='editor',mark=true,roles=true}={}) {
+  const batch=writeBatch(db);
+  batch.update(doc(db,root),{ownerId:to});
+  if(mark) batch.update(R(db,'transfers/'+from),{status:'accepted',decidedAt:now()});
+  if(roles) {
+    batch.update(R(db,'members/'+from),{role});
+    batch.update(R(db,'members/'+to),{role:'owner'});
+  }
+  return batch.commit();
+}
+function close(db) { return updateDoc(doc(db,root),{state:'CLOSED',closedAt:now()}); }
+
+test('D08 chủ đề nghị đích danh một thành viên, chỉ hai bên thấy',async()=>{
+  await group();
+  const a=as('an'), b=as('binh'), c=as('chi');
+  await deny(setDoc(R(b,'transfers/binh'),proposal));
+  await deny(setDoc(R(b,offer),proposal));
+  await deny(setDoc(R(a,offer),{...proposal,toUid:'an',toJoin:t}));
+  await deny(setDoc(R(a,offer),{...proposal,toJoin:k}));
+  await deny(setDoc(R(a,offer),{...proposal,status:'accepted'}));
+  await deny(setDoc(R(a,offer),{...proposal,createdAt:old}));
+  await deny(setDoc(R(a,offer),{...proposal,note:'x'}));
+  await ok(setDoc(R(a,offer),proposal));
+  await ok(getDoc(R(a,offer)));
+  const mine=(db,uid)=>getDocs(query(collection(db,root+'/transfers'),where('toUid','==',uid),where('status','==','pending')));
+  await ok(mine(c,'chi'));
+  await ok(mine(b,'binh'));
+  await deny(mine(b,'chi'));
+  await deny(getDoc(R(b,offer)));
+  await deny(getDocs(collection(c,root+'/transfers')));
+});
+test('D08 chờ hay từ chối thì An vẫn là chủ, không ai tự phong',async()=>{
+  await group();
+  const a=as('an'), b=as('binh'), c=as('chi');
+  await deny(takeOver(c));
+  await deny(takeOver(c,{mark:false}));
+  await ok(setDoc(R(a,offer),proposal));
+  await deny(takeOver(b,{to:'binh'}));
+  await deny(takeOver(a));
+  await deny(takeOver(c,{mark:false}));
+  await deny(takeOver(c,{roles:false}));
+  await deny(takeOver(c,{role:'owner'}));
+  await deny(updateDoc(R(c,offer),{status:'accepted',decidedAt:now()}));
+  await deny(updateDoc(R(c,'members/chi'),{role:'owner'}));
+  await deny(updateDoc(R(a,'members/an'),{active:false,endedAt:now()}));
+  await deny(updateDoc(R(b,offer),{status:'declined',decidedAt:now()}));
+  await ok(updateDoc(R(c,offer),{status:'declined',decidedAt:now()}));
+  await deny(takeOver(c));
+  await ok(updateDoc(doc(a,root),{title:'An vẫn là chủ'}));
+});
+test('D08 nhận xong mới chuyển, An mất quyền chủ và rời được',async()=>{
+  await group();
+  const a=as('an'), c=as('chi');
+  await ok(setDoc(R(a,offer),proposal));
+  await ok(takeOver(c));
+  await deny(takeOver(c));
+  const members=await ok(getDocs(collection(c,root+'/members')));
+  const role=uid=>members.docs.find(d=>d.id===uid).data().role;
+  if(role('chi')!=='owner' || role('an')!=='editor') throw Error('sai vai trò');
+  await deny(updateDoc(doc(a,root),{title:'Cũ'}));
+  await deny(setDoc(R(a,offer),proposal));
+  await ok(updateDoc(doc(c,root),{title:'Mới'}));
+  await ok(getDoc(R(c,'transfers/chi')));
+  await ok(updateDoc(R(a,'members/an'),{active:false,endedAt:now()}));
+  await deny(getDoc(doc(a,root)));
+  await deny(updateDoc(R(c,'members/chi'),{active:false,endedAt:now()}));
+});
+test('D08 đề nghị hết hiệu lực khi huỷ, khi người nhận rời hoặc vào lại',async()=>{
+  await group();
+  const a=as('an'), c=as('chi');
+  await ok(setDoc(R(a,offer),proposal));
+  await ok(updateDoc(R(a,offer),{status:'cancelled',decidedAt:now()}));
+  await deny(takeOver(c));
+  await deny(updateDoc(R(c,offer),{status:'declined',decidedAt:now()}));
+  await ok(setDoc(R(a,offer),proposal));
+  await atTrip({'members/chi':{...seat(stage,'editor'),active:false,endedAt:old}});
+  await deny(takeOver(c));
+  await atTrip({'members/chi':seat(id,'contributor')});
+  await deny(takeOver(c));
+  await ok(setDoc(R(a,offer),{...proposal,toJoin:id}));
+  await seed({'blocks/chi_an':{}});
+  await deny(takeOver(c));
+});
+test('D08 lời mời của chủ cũ hết hiệu lực sau khi chuyển',async()=>{
+  await group();
+  await seed({'users/hoa':{displayName:'Hoa'}});
+  const qr='tripInvites/'+'9'.repeat(64);
+  await seed({[qr]:ticket()});
+  const a=as('an'), c=as('chi'), h=as('hoa');
+  await ok(setDoc(R(a,offer),proposal));
+  await ok(takeOver(c));
+  const ask=inviteId=>setDoc(R(h,'joinRequests/hoa'),{...pending,inviteId,joinId:id,requestedAt:now()});
+  await deny(ask('9'.repeat(64)));
+  await ok(setDoc(doc(c,'tripInvites/'+'8'.repeat(64)),{...ticket('',now()),ownerId:'chi'}));
+  await ok(ask('8'.repeat(64)));
+});
+test('D08 đang khoá vẫn chuyển được, đã đóng thì không',async()=>{
+  await group();
+  const a=as('an'), c=as('chi');
+  await ok(lock(a));
+  await ok(setDoc(R(a,offer),proposal));
+  await ok(takeOver(c));
+  await ok(setDoc(R(c,'transfers/chi'),{...proposal,toUid:'an',toJoin:t}));
+  await ok(close(c));
+  await deny(takeOver(a,{to:'an',from:'chi'}));
+  await deny(setDoc(R(c,'transfers/chi'),{...proposal,toUid:'an',toJoin:t}));
+});
+test('D08 chỉ chủ đóng, đóng là vĩnh viễn và khoá mọi ghi nhóm',async()=>{
+  await group();
+  const a=as('an'), b=as('binh'), c=as('chi'), d=as('dung');
+  await deny(close(b));
+  await deny(close(c));
+  await deny(updateDoc(doc(a,root),{state:'CLOSED'}));
+  await deny(updateDoc(doc(a,root),{state:'CLOSED',closedAt:now(),title:'x'}));
+  await ok(setDoc(R(b,grant),access));
+  await ok(close(a));
+  await deny(close(a));
+  await deny(reopen(a,k));
+  await deny(lock(a));
+  await deny(updateDoc(doc(a,root),{title:'x'}));
+  await deny(setDoc(R(a,'stages/'+k),{...leg,createdAt:now()}));
+  await deny(updateDoc(R(a,member),{role:'editor'}));
+  await deny(setDoc(doc(a,'tripInvites/'+'7'.repeat(64)),ticket('',now())));
+  await deny(setDoc(R(a,'tenures/'+j+'/historyRequests/'+k+'_'+stage),
+    {recipient:'dung',recipientJoin:k,stageId:stage,createdAt:now()}));
+  await atTrip({['uploads/'+t]:{uid:'binh',joinId:j,intakeId:t,stageId:stage}});
+  await deny(submit(b,photos+'/'+t,{...picture,mediaId:t,publicId:picture.publicId.replace(id,t),
+    previewUrl:picture.previewUrl.replace(id,t),submittedAt:now()}));
+  // Vẫn xem được, tác giả vẫn rút quyền, rút ảnh và rời được.
+  await ok(getDoc(R(d,photo)));
+  await ok(deleteDoc(R(b,grant)));
+  await deny(setDoc(R(b,grant),access));
+  await ok(updateDoc(R(b,photo),{state:'withdrawn',previewUrl:''}));
+  await ok(updateDoc(R(b,member),{active:false,endedAt:now()}));
+});
+test('D08 chỉ chủ tự tìm được album mình đang giữ để xử lý trước khi xoá tài khoản',async()=>{
+  await group();
+  const owned=(db,uid)=>getDocs(query(collection(db,'trips'),where('ownerId','==',uid)));
+  const found=await ok(owned(as('an'),'an'));
+  if(found.size!==1) throw Error('thiếu album');
+  await ok(owned(as('binh'),'binh'));
+  await deny(owned(as('binh'),'an'));
+  await deny(getDocs(collection(as('an'),'trips')));
+});

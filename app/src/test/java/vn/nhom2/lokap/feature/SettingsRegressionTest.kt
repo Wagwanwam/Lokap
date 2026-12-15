@@ -6,6 +6,8 @@ import vn.nhom2.lokap.domain.repository.ReauthMethod
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -24,6 +26,9 @@ import vn.nhom2.lokap.domain.model.AccountContactData
 import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.domain.repository.AccountContactRepository
 import vn.nhom2.lokap.domain.repository.AuthRepository
+import vn.nhom2.lokap.data.repository.*
+import vn.nhom2.lokap.domain.collab.TripAccount
+import vn.nhom2.lokap.domain.collab.TripInfo
 import vn.nhom2.lokap.feature.settings.SettingsAction
 import vn.nhom2.lokap.feature.settings.SettingsEffect
 import vn.nhom2.lokap.feature.settings.SettingsViewModel
@@ -33,14 +38,21 @@ class SettingsRegressionTest {
     private val dispatcher = UnconfinedTestDispatcher()
 
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
-    @After fun teardown() { Dispatchers.resetMain() }
+    // ViewModel còn sống sẽ nghe theme chung và làm hỏng lớp test chạy sau.
+    private val opened = mutableListOf<SettingsViewModel>()
+    @After fun tearDown() {
+        opened.forEach { it.viewModelScope.cancel() }
+        Dispatchers.resetMain()
+    }
 
     private fun settings(
         auth: AuthRepository = FakeAuthRepository(),
         device: TestDeviceSettingsRepository = TestDeviceSettingsRepository(),
         cache: TestAppCacheRepository = TestAppCacheRepository(),
-        contacts: AccountContactRepository = PersistentAccountContactRepository(TestContactPreferences())
-    ) = SettingsViewModel(auth, FakeSettingsRepository(), FakeSocialRepository(), device, cache, contacts, vn.nhom2.lokap.data.fake.FakePostRepository())
+        contacts: AccountContactRepository = PersistentAccountContactRepository(TestContactPreferences()),
+        trips: TripAccount = TripAccount.None
+    ) = SettingsViewModel(auth, FakeSettingsRepository(), FakeSocialRepository(), device, cache, contacts, vn.nhom2.lokap.data.fake.FakePostRepository(), tripAccount = trips)
+        .also { opened += it }
 
     @Test fun `invalid phone and email actions cannot bypass UI validation`() = runTest(dispatcher) {
         val vm = settings()
@@ -321,5 +333,53 @@ class SettingsRegressionTest {
 
     private class ContactAuth : AuthRepository by FakeAuthRepository() {
         override val currentUser = MutableStateFlow<User?>(User("account-a", "first", "First", null))
+    }
+
+    // ---------- Còn làm chủ album thì phải chuyển chủ trước (15/12) ----------
+
+    private class Trips(var albums: List<TripInfo> = emptyList(), val data: Boolean = false) : TripAccount {
+        var error: Exception? = null
+        override suspend fun owned(uid: String) = error?.let { throw it } ?: albums
+        override suspend fun joined(uid: String) = data
+        override suspend fun forget(uid: String) = Unit
+    }
+    private val hue = TripInfo("trip", "Huế", "2026-12-15", "2026-12-18", "Asia/Ho_Chi_Minh")
+
+    @Test fun `D08 con lam chu album thi khong mo hop nhap mat khau ma chi toi album`() = runTest(dispatcher) {
+        val trips = Trips(listOf(hue))
+        val auth = DeleteAuth(ReauthMethod.PASSWORD)
+        val vm = settings(auth = auth, trips = trips)
+        vm.onAction(SettingsAction.OpenDeleteAccountDialog)
+        assertFalse(vm.uiState.value.showDeleteAccountDialog)
+        assertEquals(listOf(hue), vm.uiState.value.ownedTrips)
+        vm.onAction(SettingsAction.OpenOwnedTrip("trip"))
+        assertEquals(SettingsEffect.OpenTrip("trip"), vm.effects.first())
+        assertTrue(vm.uiState.value.ownedTrips.isEmpty())
+        assertEquals(0, auth.deletes)
+
+        trips.albums = emptyList()
+        vm.onAction(SettingsAction.OpenDeleteAccountDialog)
+        assertTrue("đã chuyển chủ hoặc đóng thì xoá được", vm.uiState.value.showDeleteAccountDialog)
+    }
+
+    @Test fun `D08 khong kiem duoc album thi van mo hop thoai, luc xoa se kiem lai`() = runTest(dispatcher) {
+        val trips = Trips().apply { error = IllegalStateException("mất mạng") }
+        val vm = settings(auth = DeleteAuth(ReauthMethod.PASSWORD), trips = trips)
+        vm.onAction(SettingsAction.OpenDeleteAccountDialog)
+        assertTrue(vm.uiState.value.showDeleteAccountDialog)
+    }
+
+    @Test fun `D08 relay tu choi thi app khong duoc tu xoa`() {
+        assertTrue(deletedByRelay(200, null))
+        assertFalse(deletedByRelay(503, "incomplete"))
+        assertThrows(AuthStoreException.OwnsTrips::class.java) { deletedByRelay(409, "owns_trips") }
+        assertThrows(AuthStoreException.RecentLoginRequired::class.java) { deletedByRelay(401, "requires_recent_login") }
+    }
+
+    @Test fun `D08 con album hoac con du lieu chuyen di thi dung truoc khi xoa`() = runTest(dispatcher) {
+        requireNoOwnedTrips(Trips(), "an")
+        requireNoTripData(Trips(), "an")
+        assertTrue(runCatching { requireNoOwnedTrips(Trips(listOf(hue)), "an") }.exceptionOrNull() is AuthStoreException.OwnsTrips)
+        assertTrue(runCatching { requireNoTripData(Trips(data = true), "an") }.exceptionOrNull() is AuthStoreException.TripCleanupPending)
     }
 }

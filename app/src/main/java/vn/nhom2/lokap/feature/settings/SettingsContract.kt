@@ -42,6 +42,8 @@ data class SettingsUiState(
     val deletePasswordInput: String = "",
     val isDeletingAccount: Boolean = false,
     val deleteAccountError: String? = null,
+    /** Còn làm chủ các album này thì chưa xoá được tài khoản. Rỗng là không chặn. */
+    val ownedTrips: List<vn.nhom2.lokap.domain.collab.TripInfo> = emptyList(),
     val appVersionLabel: String = "",
     val recoveryPhone: String? = null,
     val linkedEmails: List<String> = emptyList(),
@@ -127,6 +129,8 @@ sealed interface SettingsAction {
     data class ChangeDeleteConfirmText(val text: String) : SettingsAction
     data class ChangeDeletePassword(val text: String) : SettingsAction
     data object ConfirmDeleteAccount : SettingsAction
+    data object DismissOwnedTrips : SettingsAction
+    data class OpenOwnedTrip(val id: String) : SettingsAction
     /** Kết quả hộp chọn tài khoản Google khi xác thực lại để xoá tài khoản. */
     data class DeleteGoogleReauthFinished(val result: GoogleSignInResult) : SettingsAction
 }
@@ -139,6 +143,7 @@ sealed interface SettingsEffect {
     data class ShowMessage(val message: String) : SettingsEffect
     /** Mở hộp chọn tài khoản Google (cần Activity nên làm ở màn hình) để xác thực lại trước khi xoá. */
     data object LaunchGoogleReauth : SettingsEffect
+    data class OpenTrip(val id: String) : SettingsEffect
 }
 
 internal fun logoutWarning(posts: Int?, trips: Int?): String = listOfNotNull(

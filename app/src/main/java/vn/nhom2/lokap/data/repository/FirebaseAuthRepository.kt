@@ -45,6 +45,7 @@ import vn.nhom2.lokap.data.local.SessionPrefs
 import vn.nhom2.lokap.data.remote.CloudinaryUploader
 import vn.nhom2.lokap.data.remote.Fs
 import vn.nhom2.lokap.data.remote.toAuthException
+import vn.nhom2.lokap.domain.collab.TripAccount
 import vn.nhom2.lokap.data.remote.toUser
 import vn.nhom2.lokap.di.ApplicationScope
 import vn.nhom2.lokap.core.notifications.registration.PushRegistrationManager
@@ -76,7 +77,8 @@ class FirebaseAuthRepository @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val imageProcessor: ImageProcessor,
     private val relay: RelayClient,
-    private val reportedPosts: ReportedPostStore
+    private val reportedPosts: ReportedPostStore,
+    private val trips: dagger.Lazy<TripAccount>
 ) : AuthRepository {
 
     private val firebaseAuth: FirebaseAuth get() = firebaseAuthLazy.get()
@@ -360,6 +362,7 @@ class FirebaseAuthRepository @Inject constructor(
         if (System.currentTimeMillis() - lastSignIn > RECENT_LOGIN.inWholeMilliseconds) {
             throw AuthStoreException.RecentLoginRequired()
         }
+        requireNoOwnedTrips(trips.get(), user.uid)
         pushRegistration.unregisterCurrentUser()
         var deletedByServer = false
         try {
@@ -367,6 +370,8 @@ class FirebaseAuthRepository @Inject constructor(
             // thì app tự xoá phần rules cho phép, rồi tự xoá tài khoản đăng nhập.
             deletedByServer = deleteOnServer(user)
             if (!deletedByServer) {
+                // Rules không cho app dọn biên nhận và tư cách thành viên: để relay làm, không xoá dở.
+                requireNoTripData(trips.get(), user.uid)
                 deleteFirestoreData(user.uid)
                 if (requireUid() != user.uid) throw AuthStoreException.RecentLoginRequired()
                 user.delete().await()
@@ -378,6 +383,13 @@ class FirebaseAuthRepository @Inject constructor(
         // Relay đã xoá tài khoản đăng nhập trên server: bỏ phiên còn lại trên máy
         if (deletedByServer) firebaseAuth.signOut()
         reportedPosts.clear(user.uid)
+        try {
+            trips.get().forget(user.uid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Chưa dọn hết nháp Chuyến đi trên máy", e)
+        }
         clearGoogleCredentialState()
         sessionLock.withLock { setSignedOut() }
     }
@@ -397,14 +409,9 @@ class FirebaseAuthRepository @Inject constructor(
             Log.w(TAG, "Relay xoá tài khoản không phản hồi, chuyển sang xoá trên máy", e)
             return accountGone(user)
         }
-        return when {
-            response.code == 200 -> true
-            response.code == 401 && response.error == "requires_recent_login" -> throw AuthStoreException.RecentLoginRequired()
-            else -> {
-                Log.w(TAG, "Relay xoá tài khoản trả ${response.code}, chuyển sang xoá trên máy")
-                false
-            }
-        }
+        val deleted = deletedByRelay(response.code, response.error)
+        if (!deleted) Log.w(TAG, "Relay xoá tài khoản trả ${response.code}, chuyển sang xoá trên máy")
+        return deleted
     }
 
     private suspend fun accountGone(user: FirebaseUser): Boolean = try {

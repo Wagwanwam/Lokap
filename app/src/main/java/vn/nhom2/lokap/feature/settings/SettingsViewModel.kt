@@ -41,7 +41,8 @@ class SettingsViewModel @Inject constructor(
     private val appCache: AppCacheRepository,
     private val accountContacts: AccountContactRepository,
     private val posts: PostRepository,
-    private val tripPending: vn.nhom2.lokap.domain.collab.TripPending = vn.nhom2.lokap.domain.collab.TripPending { 0 }
+    private val tripPending: vn.nhom2.lokap.domain.collab.TripPending = vn.nhom2.lokap.domain.collab.TripPending { 0 },
+    private val tripAccount: vn.nhom2.lokap.domain.collab.TripAccount = vn.nhom2.lokap.domain.collab.TripAccount.None
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -326,6 +327,14 @@ class SettingsViewModel @Inject constructor(
                         deleteReauthMethod = auth.reauthMethod()
                     )
                 }
+                checkOwnedTrips()
+            }
+
+            SettingsAction.DismissOwnedTrips -> _uiState.update { it.copy(ownedTrips = emptyList()) }
+
+            is SettingsAction.OpenOwnedTrip -> {
+                _uiState.update { it.copy(ownedTrips = emptyList()) }
+                _effects.trySend(SettingsEffect.OpenTrip(action.id))
             }
 
             SettingsAction.DismissDeleteAccountDialog -> {
@@ -372,6 +381,25 @@ class SettingsViewModel @Inject constructor(
                         it.copy(isDeletingAccount = false, deleteAccountError = result.message)
                     }
                 }
+            }
+        }
+    }
+
+    /** Báo sớm trước khi bắt nhập lại mật khẩu. Lỗi mạng thì bỏ qua: lúc xoá repository vẫn kiểm lại. */
+    private fun checkOwnedTrips() {
+        val userId = auth.currentUser.value?.id ?: return
+        viewModelScope.launch {
+            val owned = try {
+                tripAccount.owned(userId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            if (owned.isEmpty()) return@launch
+            _uiState.update {
+                if (!it.showDeleteAccountDialog || it.isDeletingAccount) it
+                else it.copy(showDeleteAccountDialog = false, deleteConfirmTextInput = "", deletePasswordInput = "", ownedTrips = owned)
             }
         }
     }

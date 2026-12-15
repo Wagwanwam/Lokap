@@ -54,16 +54,23 @@ class FakeTripRepository(album: TripAlbum?) : TripRepository, TripQueue, TripTra
 
     override suspend fun enqueue(uid: String, key: String, target: TripTarget, stage: String, taken: Long?,
         batch: String, position: Int) {
-        val old = row(key)
-        save(old.copy(trip=target.trip,joinId=target.joinId,intake=target.intake,stage=stage,
-            batch=batch,position=position,status=DraftStatus.QUEUED))
+        save(row(key).resend(target,stage,taken,batch,position))
     }
-    override suspend fun stop(uid: String, key: String, discard: Boolean) {
+    override suspend fun stop(uid: String, key: String, discard: Boolean): Boolean {
+        if (TripDelivery(this).settle(row(key),::save).status == DraftStatus.SENT) return false
         if (discard) outbox.value = outbox.value.filterNot { it.key == key }
         else save(row(key).copy(status=DraftStatus.LOCAL))
+        return true
     }
     override suspend fun toggle(uid: String, info: TripInfo) {
         albums.value = albums.value?.copy(info=info.copy(locked=!info.locked))
+    }
+    val offers = mutableListOf<TripMember?>()
+    val answers = mutableListOf<Boolean>()
+    override suspend fun offer(uid: String, t: String, to: TripMember?) { offers += to }
+    override suspend fun answer(uid: String, t: String, accept: Boolean) { answers += accept }
+    override suspend fun close(uid: String, t: String) {
+        albums.value = albums.value?.let { it.copy(info=it.info.copy(locked=true,closed=true)) }
     }
     suspend fun deliver(key: String, valid: () -> Boolean = { true }) =
         TripDelivery(this).run(row(key),valid) { save(it) }

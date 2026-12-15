@@ -263,7 +263,7 @@ Kiểm thử luật: `firebase/tests/rules.test.js`. Kiểm thử Android opt-in
 `LiveFirebaseSocialUiTest` dùng hai tài khoản test đã xác nhận email, thao tác UI thật và đối chiếu
 `Source.SERVER` (không chấp nhận cache hay lệnh ghi còn chờ). Mật khẩu chỉ truyền lúc chạy, không lưu trong mã nguồn.
 
-## Album Chuyến đi · phần 2a và 2b
+## Album Chuyến đi · phần 2a, 2b và 2c-1
 
 Trong phần này, `T` là `trips/{tripId}`, `J` là `T/tenures/{joinId}`. Mọi thao tác từ app cần phiên đã xác minh và hồ sơ. Đọc nội dung nhóm cần tư cách đang hoạt động và không có chặn hai chiều với chủ. Ảnh còn kiểm tra chặn với tác giả. Quyền cuối cùng do Firestore Rules trong KHU COLLAB kiểm tra.
 
@@ -275,6 +275,7 @@ Trong phần này, `T` là `trips/{tripId}`, `J` là `T/tenures/{joinId}`. Mọi
 | `T/joinRequests/{uid}` | `inviteId, joinId, requestedAt, status` và `decidedAt` khi xử lý. Người xin đọc từng yêu cầu của mình. QR cần chủ duyệt. Với lời mời đích danh, đúng UID đồng ý thì giao dịch tạo yêu cầu approved, thành viên contributor, lần vào và chỉ mục. Kiểm tra chặn, thu hồi và hạn theo giờ máy chủ. Hết hạn từ đúng 24 giờ. Yêu cầu hết hiệu lực có thể vẫn mang trạng thái pending nhưng không duyệt được. |
 | `T/members/{uid}`, `J` | Thành viên có `role, active, approvedAt, joinId` và `endedAt` khi rời. J chứa `uid, approvedAt` bất biến. Khi duyệt, cập nhật yêu cầu và ghi cả hai tài liệu trong cùng giao dịch. Chủ duy nhất là owner. Chủ đổi vai trò của người khác giữa editor, contributor, viewer. Vào lại cần lời mời mới sau khi rời và một joinId mới. |
 | `T/stages/{stageId}`, `…/details/place` | Chủ hoặc chủ biên tạo và sắp chặng. Nhãn chung gồm name, day, position, authorId, createdAt. Không ghi thông tin riêng trong nhãn. Địa điểm tuỳ chọn ghi riêng lúc tạo chặng, chỉ đọc trực tiếp nếu createdAt từ mốc vào của người xem. |
+| `T/transfers/{uid của chủ}` | Đề nghị chuyển chủ: `toUid, toJoin, status, createdAt` và `decidedAt` khi xử lý. Mỗi chủ chỉ có một đề nghị, gửi lại thì ghi đè. `status` là pending, accepted, declined hoặc cancelled. Chỉ hai bên đọc. |
 | `T/uploads/{mediaId}` | Relay Admin giữ chỗ khi ký, gắn `uid, joinId, stageId, intakeId`. App không được đọc hoặc ghi trực tiếp. Giữ chỗ chưa chứng minh tệp đã tải thành công. |
 | `J/photos/{mediaId}` | `mediaId, authorId, stageId, intakeId, submittedAt, takenAt, mediaVersion, state, keepOnLeave, publicId, previewUrl`. Chủ, chủ biên và người góp có thể đăng cho chính lần vào của mình. Mốc gửi từ máy chủ, ngày chụp có thể trống. Tác giả chọn giữ ảnh hoặc rút ảnh. Khi rút chuyển active thành withdrawn và xoá URL, giữ ID để ngăn ghi lại. |
 | `J/historyRequests/{recipientJoinId}_{stageId}` | J của tác giả. Chủ xin xem theo chặng với `recipient, recipientJoin, stageId, createdAt`. Chủ và tác giả của lần vào đó đọc yêu cầu. Chỉ tác giả được đóng. Thao tác này không tạo quyền. |
@@ -292,15 +293,30 @@ Trong phần này, `T` là `trips/{tripId}`, `J` là `T/tenures/{joinId}`. Mọi
 
 Chỉ chủ đổi trạng thái. Từ `OPEN` sang `LOCKED`, cập nhật `T.lockedAt` bằng giờ máy chủ và tạo `T/revisions/{intakeId}` cùng giao dịch. Bản lưu bất biến chứa `revision` và `lockedAt`. Đợt đầu ngầm định revision 1. Mở lại đặt `lockedAt=null`, tăng revision đúng một đơn vị và dùng UUID chưa từng đóng. Rules đọc ảnh không tra lịch sử. Ảnh đã chia sẻ vẫn xem được trong lúc khoá.
 
+### Chuyển chủ và đóng album
+
+- Chủ đề nghị một thành viên, đúng lần vào hiện tại của người đó. Trong lúc chờ, hoặc khi bị từ chối, chủ không đổi. Người nhận đồng ý thì một giao dịch đổi `T.ownerId`, hai vai trò (chủ cũ thành editor) và trạng thái đề nghị. Album đang khoá vẫn chuyển được.
+- Lời mời chỉ có hiệu lực khi `ownerId` của nó là chủ hiện tại. Chuyển chủ xong, mọi mã cũ và yêu cầu vào bằng mã cũ hết hiệu lực.
+- `state=CLOSED` kèm `closedAt` là vĩnh viễn. Còn xem được ảnh, tác giả vẫn rút ảnh, rút quyền xem và rời. Không góp ảnh, sửa album, đổi vai trò, mời, cấp quyền hay chuyển chủ.
+- Giới hạn: quyền xem album kiểm tra chặn với chủ hiện tại. Thành viên đang chặn nhau với chủ mới sẽ mất album khi chuyển chủ.
+- Chủ chỉ được liệt kê `trips` theo `ownerId` của chính mình, dùng để kiểm trước khi xoá tài khoản.
+
+### Xoá tài khoản khi có Chuyến đi
+
+- Còn làm chủ album chưa đóng thì không xoá được. App kiểm trước khi hỏi mật khẩu và kiểm lại lúc xoá. Relay trả 409 `owns_trips` trước khi xoá bất cứ thứ gì. App không được lùi về tự xoá khi relay từ chối.
+- Người từng xin vào hoặc tham gia chuyến đi chỉ xoá được tài khoản qua relay, vì rules không cho app dọn biên nhận và tư cách thành viên. Relay không chạy được thì app dừng và báo thử lại.
+- Máy chủ xoá xong, app xoá nháp, tệp ảnh và các dòng của UID đó trong `collab.db`. Đăng xuất thì vẫn giữ.
+- Giới hạn: rules không đếm được album, nên không chặn được app bị sửa tự xoá hồ sơ.
+
 ### Ảnh và biên nhận
 
 - Một lần gửi ghi nguyên tử `J/photos/{mediaId}` và `tripUsers/{uid}/receipts/{mediaId}`. Chỉ UID đó tra trực tiếp biên nhận, không liệt kê hoặc sửa. Ghi `tripId, joinId, intakeId, stageId, submittedAt`, không có URL. Sau khi rút ảnh vẫn còn biên nhận. Ảnh do app gửi có thêm `batchId, position` để xếp đúng thứ tự trong lô, độc lập thứ tự hoàn tất.
-- `T/uploads/{mediaId}` giữ chỗ cho chữ ký. Sau khi đã thử gửi, luôn đọc biên nhận từ máy chủ trước khi thử lại. Nếu chưa nhận, giữ mediaId khi cùng chặng và đợt, chỉ đổi mã khi đổi chặng hoặc xác nhận đợt mới. Kết quả không xác định thì dừng hoặc thử lại. Khi ghi, giao dịch đọc lại thành viên và album.
+- `T/uploads/{mediaId}` giữ chỗ cho chữ ký. Sau khi đã thử gửi, luôn đọc biên nhận từ máy chủ trước khi thử lại. Nếu chưa nhận, giữ mediaId khi cùng chặng và đợt, chỉ đổi mã khi đổi chặng, xác nhận đợt mới hoặc gửi lại theo lần vào mới. Kết quả không xác định thì dừng hoặc thử lại. Khi ghi, giao dịch đọc lại thành viên và album.
 - `tripUsers/{uid}/kept/{mediaId}` giữ riêng tripId, joinId của ảnh do tác giả chọn giữ. Đọc ảnh trực tiếp khi còn active, keepOnLeave và đúng tác giả. Sau khi rời, tác giả có thể rút ảnh này, xoá URL hiển thị và chỉ mục cùng giao dịch. Không mở danh sách ảnh, lịch trình hoặc album cho người đã rời.
 
 ### Room và WorkManager cho Chuyến đi
 
-`CollabDatabase` dùng `collab.db` phiên bản 1, độc lập với LokapDatabase. Mọi truy vấn lấy UID hiện hành. Tệp JPEG đã qua ImageProcessor nằm trong `noBackupFilesDir/trip_pending/{uid-base64url}/{key}.jpg`. File trung gian của bộ chọn dùng newImageDraft và được dọn khi thoát thao tác hoặc đăng xuất.
+`CollabDatabase` dùng `collab.db` phiên bản 2 (thêm `boundJoin`, `asked`), độc lập với LokapDatabase. Mọi truy vấn lấy UID hiện hành. Tệp JPEG đã qua ImageProcessor nằm trong `noBackupFilesDir/trip_pending/{uid-base64url}/{key}.jpg`. File trung gian của bộ chọn dùng newImageDraft và được dọn khi thoát thao tác hoặc đăng xuất.
 
 | Bảng | Nội dung |
 |---|---|

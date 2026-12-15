@@ -18,6 +18,7 @@ import vn.nhom2.lokap.data.collab.albumFlow
 import vn.nhom2.lokap.domain.collab.TripAlbum
 import vn.nhom2.lokap.domain.collab.TripInfo
 import vn.nhom2.lokap.domain.collab.TripMember
+import vn.nhom2.lokap.domain.collab.TripOffer
 import vn.nhom2.lokap.domain.collab.TripPhoto
 import vn.nhom2.lokap.domain.collab.withMembers
 
@@ -101,5 +102,15 @@ class TripAlbumFlowTest {
         val next = photo("b",an).copy(batch="batch",position=1,submittedAt=Instant.ofEpochSecond(2))
         val visible = vn.nhom2.lokap.domain.collab.visibleTripPhotos(an,listOf(next,first,next),emptySet())
         assertEquals(listOf(first,next),visible)
+    }
+
+    @Test
+    fun D08_offerDisappearsOnceOwnerChangesOrHeirRejoins() {
+        val before = album(chi, listOf(an, chi)).copy(offer = TripOffer("chi", "j-chi"))
+        assertEquals(before.offer, before.withMembers(chi, listOf(an, chi))?.offer)
+        val now = chi.copy(role = "owner")
+        assertNull(before.withMembers(now, listOf(an.copy(role = "editor"), now))?.offer)
+        val mine = album(an, listOf(an, chi)).copy(offer = TripOffer("chi", "j-chi"))
+        assertNull(mine.withMembers(an, listOf(an, chi.copy(joinId = "j-moi")))?.offer)
     }
 }

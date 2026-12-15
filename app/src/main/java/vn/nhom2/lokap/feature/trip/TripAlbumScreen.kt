@@ -49,6 +49,7 @@ internal fun AlbumContent(
                 Text("${roles[group.me.role]} · ${group.photos.size} ảnh đã tải")
                 if (!choosing) {
                     IntakeControl(group,ui,action)
+                    OfferToMe(group,ui,action)
                     for (request in group.history) {
                         val recipient = group.members.find { it.joinId == request.recipientJoin }
                         val label = group.stages.find { it.id == request.stageId }?.name
@@ -63,7 +64,7 @@ internal fun AlbumContent(
                     }
                 }
                 if (group.info.locked) {
-                    if (choosing) Text("Đã dừng nhận ảnh")
+                    if (choosing) Text(if (group.info.closed) "Album đã đóng" else "Đã dừng nhận ảnh")
                 } else if (group.stages.isEmpty()) Text("Chưa có chặng")
                 else if (!group.me.canSend) Text("Bạn chỉ có quyền xem")
                 else if (ui.selection.isNotEmpty()) Contribution(group,ui,action)
@@ -149,9 +150,13 @@ private fun Contribution(group: TripAlbum, ui: TripUi, action: (TripAction) -> U
 private fun Members(group: TripAlbum, ui: TripUi, close: () -> Unit, action: (TripAction) -> Unit) {
     var username by rememberSaveable { mutableStateOf("") }
     var remove by remember { mutableStateOf<TripMember?>(null) }
+    var heir by remember { mutableStateOf<TripMember?>(null) }
+    var closing by remember { mutableStateOf(false) }
+    // Đóng rồi thì chỉ còn xem, rút ảnh và rời.
+    val manage = group.me.canApprove && !group.info.closed
     LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         item { TextButton(onClick=close) { Text("Về album") } }
-        if (group.me.canApprove) {
+        if (manage) {
             item {
                 Field("Tên tài khoản",username) { username=it }
                 Row {
@@ -185,6 +190,14 @@ private fun Members(group: TripAlbum, ui: TripUi, close: () -> Unit, action: (Tr
                 }
             }
         }
+        if (manage) group.offer?.let { offer ->
+            item {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Text("Chờ ${group.members.find { it.uid == offer.to }?.name} nhận quyền chủ",Modifier.weight(1f))
+                    TextButton(enabled=!ui.busy,onClick={ action(TripAction.Offer(null)) }) { Text("Rút lại") }
+                }
+            }
+        }
         items(group.members,key={ it.joinId }) { person ->
             var menu by remember { mutableStateOf(false) }
             Row(verticalAlignment=Alignment.CenterVertically) {
@@ -195,8 +208,11 @@ private fun Members(group: TripAlbum, ui: TripUi, close: () -> Unit, action: (Tr
                 if (group.me.canApprove && !person.canApprove) Box {
                     IconButton(onClick={ menu=true }) { Icon(Icons.Rounded.MoreVert,"Vai trò của ${person.name}") }
                     DropdownMenu(menu,{ menu=false }) {
-                        roles.filterKeys { it!="owner" }.forEach { (role,label) ->
-                            DropdownMenuItem(text={ Text(label) },onClick={ menu=false; action(TripAction.Role(person,role)) })
+                        if (manage) {
+                            roles.filterKeys { it!="owner" }.forEach { (role,label) ->
+                                DropdownMenuItem(text={ Text(label) },onClick={ menu=false; action(TripAction.Role(person,role)) })
+                            }
+                            DropdownMenuItem(text={ Text("Chuyển quyền chủ") },onClick={ menu=false; heir=person })
                         }
                         DropdownMenuItem(text={ Text("Xoá khỏi nhóm") },onClick={ menu=false; remove=person })
                     }
@@ -205,6 +221,18 @@ private fun Members(group: TripAlbum, ui: TripUi, close: () -> Unit, action: (Tr
                 }
             }
         }
+        if (manage) item {
+            TextButton(enabled=!ui.busy,onClick={ closing=true }) { Text("Đóng album") }
+        }
+    }
+    heir?.let { person ->
+        Form("Chuyển quyền chủ cho ${person.name}?",{ heir=null },
+            { action(TripAction.Offer(person)); heir=null },!ui.busy) {
+            Text("Bạn vẫn là chủ tới khi người này đồng ý. Sau đó bạn thành chủ biên và lời mời cũ hết hiệu lực.")
+        }
+    }
+    if (closing) Form("Đóng album vĩnh viễn?",{ closing=false },{ closing=false; action(TripAction.Close) },!ui.busy) {
+        Text("Không mở lại được. Mọi người vẫn xem được ảnh và tự rút ảnh của mình.")
     }
     remove?.let { person ->
         Form(if (person.uid==group.me.uid) "Rời nhóm?" else "Xoá ${person.name} khỏi nhóm?",
@@ -212,6 +240,21 @@ private fun Members(group: TripAlbum, ui: TripUi, close: () -> Unit, action: (Tr
             Text("Chỉ ảnh được tác giả chọn giữ lại mới còn trong nhóm.")
         }
     }
+}
+
+@Composable
+private fun OfferToMe(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    if (group.info.closed || group.offer?.to != group.me.uid) return
+    Text("${group.members.find { it.canApprove }?.name} đề nghị bạn làm chủ album")
+    Row {
+        TextButton(enabled=!ui.busy,onClick={ confirm=true }) { Text("Nhận") }
+        TextButton(enabled=!ui.busy,onClick={ action(TripAction.Answer(false)) }) { Text("Từ chối") }
+    }
+    if (confirm) Form("Nhận làm chủ album?",{ confirm=false },{
+        confirm=false
+        action(TripAction.Answer(true))
+    },!ui.busy) { Text("Bạn sẽ quản lý thành viên, lời mời và việc nhận ảnh. Chủ không rời nhóm được, chỉ chuyển quyền hoặc đóng album.") }
 }
 
 @Composable
@@ -235,8 +278,9 @@ private fun PhotoDialog(group: TripAlbum, photo: TripPhoto, close: () -> Unit, a
                     if (sharedWith.isNotEmpty()) Text("Đã cấp quyền xem ảnh cũ cho " +
                         sharedWith.joinToString { it.name })
                     group.members.filter { it.approved > photo.submittedAt }.forEach { recipient ->
-                        Text(recipient.name)
                         val allowed = TripGrant(recipient.joinId,photo.authorJoin,photo.id) in group.shared
+                        if (group.info.closed && !allowed) return@forEach
+                        Text(recipient.name)
                         TextButton(onClick={ confirm=TripAction.Share(photo,recipient,!allowed) }) {
                             Text(if (allowed) "Rút quyền" else "Cho xem")
                         }

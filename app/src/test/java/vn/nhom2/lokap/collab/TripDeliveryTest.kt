@@ -5,7 +5,9 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 import vn.nhom2.lokap.domain.collab.*
+import vn.nhom2.lokap.data.collab.forgottenFiles
 import vn.nhom2.lokap.feature.settings.logoutWarning
+import vn.nhom2.lokap.feature.trip.note
 
 class TripDeliveryTest {
     private var row = TripDraft("binh","file","trip","join","round","A", status = DraftStatus.QUEUED)
@@ -16,9 +18,10 @@ class TripDeliveryTest {
     private var afterUpload: () -> Unit = {}
     private var afterSave: () -> Unit = {}
     private var checks = 0
+    private var lookup: () -> Unit = {}
     private val remote = object : TripTransfer {
         override suspend fun gate(d: TripDraft) = gate
-        override suspend fun contributed(d: TripDraft): Boolean { checks++; return d.media in server }
+        override suspend fun contributed(d: TripDraft): Boolean { checks++; lookup(); return d.media in server }
         override suspend fun upload(d: TripDraft, valid: () -> Boolean): String {
             check(valid())
             sent += d.media
@@ -161,5 +164,89 @@ class TripDeliveryTest {
         assertEquals(DraftStatus.SENT,row.status)
         assertEquals(1,checks)
         assertTrue(sent.isEmpty())
+    }
+
+    private suspend fun settle() = TripDelivery(remote).settle(row) { row = it }
+    private fun retry(joinId: String = row.joinId, stage: String = row.stage, intake: String = row.intake) {
+        row = row.resend(TripTarget("trip",joinId,intake,listOf("A","B"),"UTC"),stage,null,"batch",0)
+    }
+
+    @Test fun A1_lostResponseIsNotCalledALocalDraft() = runTest {
+        afterSave = { throw IOException() }
+        runOnce()
+        assertTrue(row.asked)
+        val done = settle()
+        assertEquals(DraftStatus.SENT,done.status)
+        assertEquals(DraftStatus.SENT,row.status)
+    }
+    @Test fun A1_offlineCannotStopUntilReceiptIsKnown() = runTest {
+        afterSave = { throw IOException() }
+        runOnce()
+        val before = row
+        lookup = { throw IOException() }
+        val error = runCatching { settle() }.exceptionOrNull()
+        assertTrue(error is IllegalStateException)
+        assertTrue("chưa biết" in error!!.message!!.lowercase())
+        assertEquals(before,row)
+    }
+    @Test fun A1_lastFailureStillRemembersThePendingAnswer() = runTest {
+        row = row.copy(attempts=4)
+        afterSave = { throw IOException() }
+        runOnce()
+        assertEquals(DraftStatus.FAILED,row.status)
+        assertTrue(row.asked)
+        assertTrue("Chưa rõ" in row.note())
+    }
+    @Test fun A1_serverSaysNoThenDraftCanBeStopped() = runTest {
+        row = row.copy(status=DraftStatus.FAILED,asked=true,boundStage="A",boundIntake="round",boundJoin="join",url="url")
+        assertFalse(settle().asked)
+        assertEquals(DraftStatus.FAILED,row.status)
+    }
+    @Test fun A1_failureBeforePublishNeedsNoLookup() = runTest {
+        afterUpload = { throw IOException() }
+        runOnce()
+        assertFalse(row.asked)
+        lookup = { throw IOException() }
+        assertEquals(row,settle())
+    }
+    @Test fun A2_rejoinedAuthorSendsUnderNewSeatWithFreshId() = runTest {
+        afterUpload = { throw IOException() }
+        runOnce()
+        val old = row.media
+        row = row.copy(status=DraftStatus.REMOVED)
+        afterUpload = {}
+        retry(joinId="again")
+        runOnce()
+        assertEquals(DraftStatus.SENT,row.status)
+        assertNotEquals("relay giữ mã cũ cho lần vào trước",old,row.media)
+        assertEquals("again",row.boundJoin)
+    }
+    @Test fun A2_photoFromOldSeatDoesNotHideTheResend() = runTest {
+        afterSave = { throw IOException() }
+        runOnce()
+        val old = row.media
+        row = row.copy(status=DraftStatus.REMOVED)
+        afterSave = {}
+        retry(joinId="again")
+        runOnce()
+        assertEquals("ảnh ở lần vào cũ nhóm không còn thấy",setOf(old,row.media),server.keys)
+        assertNotEquals(old,row.media)
+    }
+    @Test fun A2_neverResendsToAnotherAlbum() {
+        row = row.copy(status=DraftStatus.REMOVED)
+        assertThrows(IllegalArgumentException::class.java) {
+            row.resend(TripTarget("other","join","round",listOf("A"),"UTC"),"A",null,"batch",0)
+        }
+    }
+    @Test fun A3_findsOnlyFilesWithoutADraft() {
+        val dir = java.nio.file.Files.createTempDirectory("trip").toFile()
+        try {
+            val kept = tripId(); val lost = tripId()
+            listOf("$kept.jpg","$lost.jpg","ghi-chu.txt").forEach { java.io.File(dir,it).writeText("x") }
+            assertEquals(listOf("$lost.jpg"),forgottenFiles(dir,setOf(kept)).map { it.name })
+            assertTrue(forgottenFiles(java.io.File(dir,"khong-co"),emptySet()).isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

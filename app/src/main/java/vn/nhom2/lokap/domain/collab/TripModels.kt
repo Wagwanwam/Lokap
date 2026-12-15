@@ -31,7 +31,9 @@ data class TripInvite(val key: String, val tripId: String, val target: String, v
 
 data class TripInfo(
     val id: String, val title: String, val start: String, val end: String, val zone: String, val intake: String = id,
-    val locked: Boolean = false, val revision: Long = 1
+    val locked: Boolean = false, val revision: Long = 1,
+    /** Đã đóng vĩnh viễn. Khi đó [locked] cũng là true, nên mọi chỗ chặn góp ảnh vẫn đúng. */
+    val closed: Boolean = false
 ) {
     fun validate() {
         require(title.isNotBlank() && title.length <= 80 && ZoneId.of(zone).id == zone &&
@@ -74,11 +76,14 @@ data class TripHome(
 data class HistoryRequest(val authorJoin: String, val recipientJoin: String, val stageId: String) {
     val key get() = "${recipientJoin}_$stageId"
 }
+/** Đề nghị chuyển chủ còn chờ. Chỉ chủ album và người được đề nghị thấy. */
+data class TripOffer(val to: String, val toJoin: String)
 data class TripAlbum(
     val info: TripInfo, val me: TripMember, val members: List<TripMember>, val stages: List<TripStage>,
     val photos: List<TripPhoto>, val invites: List<TripInvite>, val requests: List<Application>,
     val more: Boolean = false, val history: List<HistoryRequest> = emptyList(),
-    val asked: Set<HistoryRequest> = emptySet(), val shared: Set<TripGrant> = emptySet()
+    val asked: Set<HistoryRequest> = emptySet(), val shared: Set<TripGrant> = emptySet(),
+    val offer: TripOffer? = null
 )
 
 /** Thành viên vừa đổi mà ảnh chưa tải lại: bỏ ngay ảnh của người đã rời. null khi người xem đã sang lần vào khác. */
@@ -88,7 +93,9 @@ fun TripAlbum.withMembers(viewer: TripMember, all: List<TripMember>): TripAlbum?
     val joins = active.map { it.joinId }.toSet()
     return copy(me = viewer, members = active, photos = photos.filter { it.keep || it.authorJoin in joins },
         shared = shared.filterTo(mutableSetOf()) { it.recipientJoin in joins },
-        asked = asked.filterTo(mutableSetOf()) { it.authorJoin in joins && it.recipientJoin in joins })
+        asked = asked.filterTo(mutableSetOf()) { it.authorJoin in joins && it.recipientJoin in joins },
+        // Đổi chủ thì đề nghị cũ không còn nghĩa. Người được đề nghị rời rồi vào lại cũng vậy.
+        offer = offer?.takeIf { viewer.role == me.role && it.toJoin in joins })
 }
 
 interface TripRepository {
@@ -106,4 +113,24 @@ interface TripRepository {
     suspend fun grant(uid: String, t: String, photo: TripPhoto, recipient: TripMember, allow: Boolean)
     suspend fun updatePhoto(uid: String, t: String, photo: TripPhoto, keep: Boolean?)
     suspend fun toggle(uid: String, info: TripInfo)
+    /** Đề nghị [to] làm chủ, thay đề nghị đang chờ nếu có. null là rút đề nghị. */
+    suspend fun offer(uid: String, t: String, to: TripMember?)
+    suspend fun answer(uid: String, t: String, accept: Boolean)
+    suspend fun close(uid: String, t: String)
+}
+
+/** Phần Chuyến đi của việc xoá tài khoản. */
+interface TripAccount {
+    /** Album chưa đóng mà người này còn làm chủ. */
+    suspend fun owned(uid: String): List<TripInfo>
+    /** Còn dữ liệu chuyến đi mà chỉ relay dọn được. */
+    suspend fun joined(uid: String): Boolean
+    /** Xoá nháp và tệp ảnh trên máy. Chỉ gọi sau khi máy chủ đã xoá xong tài khoản. */
+    suspend fun forget(uid: String)
+
+    object None : TripAccount {
+        override suspend fun owned(uid: String) = emptyList<TripInfo>()
+        override suspend fun joined(uid: String) = false
+        override suspend fun forget(uid: String) = Unit
+    }
 }
