@@ -30,11 +30,8 @@ sealed interface TripAction {
     data class Save(val info: TripInfo, val create: Boolean) : TripAction
     data class Stage(val item: TripStage, val create: Boolean) : TripAction
     data class Invite(val name: String?) : TripAction
-    data class Revoke(val key: String) : TripAction
     data class Decide(val applicant: Application, val allow: Boolean) : TripAction
     data class Role(val member: TripMember, val role: String?) : TripAction
-    data class History(val item: HistoryRequest, val recipient: String, val dismiss: Boolean) : TripAction
-    data class Share(val photo: TripPhoto, val recipient: TripMember, val allow: Boolean) : TripAction
     data class Photo(val item: TripPhoto, val keep: Boolean?) : TripAction
     data class Choose(val files: List<SelectedImage>) : TripAction
     data class Send(val stage: String, val date: String) : TripAction
@@ -87,7 +84,12 @@ class TripViewModel @Inject constructor(
         watch?.cancel()
         if (current != id) pages.value = 1
         current = id
-        state.update { it.copy(album=null,invite=null,home=null,notice=null,qr=null) }
+        // 15/12: tải lại cùng album/danh sách (quay về từ bộ chọn ảnh, máy ảnh, app khác) thì giữ nguyên trên màn
+        // trong lúc nghe lại, không hiện "Đang kiểm tra quyền xem…" lần nữa.
+        state.update {
+            it.copy(album=it.album?.takeIf { a -> a.info.id == id }, home=it.home?.takeIf { id == null && key == null },
+                invite=it.invite?.takeIf { i -> i.key == key }, notice=null, qr=null)
+        }
         watch = viewModelScope.launch {
             try {
                 when {
@@ -100,7 +102,17 @@ class TripViewModel @Inject constructor(
                     }
                     else -> {
                         val result = repository.home(user)
-                        state.update { it.copy(home=result) }
+                        val ids = result.albums.map { it.id }
+                        // Hiện danh sách ngay, giữ ảnh bìa đã có; ảnh bìa mới về sau, lỗi thì để nền chuyển màu.
+                        state.update { it.copy(home=result.copy(covers=it.home?.covers.orEmpty().filterKeys { k -> k in ids })) }
+                        val covers = try {
+                            repository.covers(user,ids)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null
+                        }
+                        if (covers != null) state.update { it.copy(home=it.home?.copy(covers=covers)) }
                     }
                 }
             } catch (e: CancellationException) {
@@ -113,9 +125,10 @@ class TripViewModel @Inject constructor(
         }
     }
 
+    /** Ngừng nghe khi màn bị che; giữ album để lúc quay lại hiện ngay. Mã QR thì ẩn. */
     fun pause() {
         watch?.cancel()
-        state.update { it.copy(album=null,home=null,invite=null,qr=null) }
+        state.update { it.copy(qr=null) }
     }
 
     fun onAction(action: TripAction) {
@@ -154,15 +167,11 @@ class TripViewModel @Inject constructor(
                         if (action.name == null) state.update { it.copy(qr=raw) }
                         "Đã tạo lời mời"
                     }
-                    is TripAction.Revoke -> {
-                        repository.revoke(user,action.key)
-                        state.update { it.copy(qr=null) }
-                        "Đã thu hồi"
-                    }
                     TripAction.Join -> {
-                        repository.apply(user,checkNotNull(state.value.invite))
-                        events.send(TripEffect.Back)
-                        "Đang chờ duyệt"
+                        val ticket = checkNotNull(state.value.invite)
+                        repository.join(user,ticket)
+                        events.send(TripEffect.Open(ticket.tripId))
+                        "Đã vào album"
                     }
                     is TripAction.Decide -> {
                         repository.decide(user,t,action.applicant,action.allow)
@@ -172,25 +181,23 @@ class TripViewModel @Inject constructor(
                         repository.change(user,t,action.member,action.role)
                         "Đã cập nhật thành viên"
                     }
-                    is TripAction.History -> {
-                        repository.history(user,t,action.item,action.recipient,action.dismiss)
-                        if (action.dismiss) "Đã đóng yêu cầu" else "Đã hỏi tác giả"
-                    }
-                    is TripAction.Share -> {
-                        repository.grant(user,t,action.photo,action.recipient,action.allow)
-                        if (action.allow) "Đã cấp quyền xem ảnh" else "Đã rút quyền xem"
-                    }
                     is TripAction.Photo -> {
                         repository.updatePhoto(user,t,action.item,action.keep)
                         if (action.keep == null) "Đã rút ảnh" else "Đã cập nhật ảnh"
                     }
                     is TripAction.Send -> {
-                        val group = checkNotNull(album)
+                        val opened = checkNotNull(album)
                         val taken = action.date.takeIf { it.isNotBlank() }?.let {
-                            LocalDate.parse(it).atStartOfDay(ZoneId.of(group.info.zone)).toInstant()
+                            LocalDate.parse(it).atStartOfDay(ZoneId.of(opened.info.zone)).toInstant()
                         }
                         val files = state.value.selection
-                        require(files.isNotEmpty() && group.me.canSend)
+                        require(files.isNotEmpty() && opened.me.canSend)
+                        // Album chưa có chặng: tạo chặng "Chung" (mã = mã album) rồi gửi vào đó.
+                        val fallback = opened.info.defaultStage
+                        val group = if (opened.stages.isEmpty() && action.stage == fallback.id) {
+                            repository.ensureDefaultStage(user,opened)
+                            opened.copy(stages=listOf(fallback))
+                        } else opened
                         var earlier = 0
                         for ((index,image) in files.withIndex()) {
                             state.update { it.copy(notice="Đang gửi ${index + 1}/${files.size}") }

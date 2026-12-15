@@ -17,7 +17,14 @@ fun NavGraphBuilder.collabGraph(navController: NavController) {
     val join: (String) -> Unit = { navController.navigateSingleTop(TripJoinRoute(it)) }
     composable<TripsRoute> { TripDestination(back,open,join) }
     composable<TripRoute> { TripDestination(back,open,join,id=it.toRoute<TripRoute>().tripId) }
-    composable<TripJoinRoute> { TripDestination(back,open,join,token=it.toRoute<TripJoinRoute>().token) }
+    // Vào thẳng xong thì thay màn lời mời bằng album: Quay lại không về lời mời đã dùng.
+    val entered: (String) -> Unit = { id ->
+        navController.navigate(TripRoute(id)) {
+            popUpTo<TripJoinRoute> { inclusive = true }
+            launchSingleTop = true
+        }
+    }
+    composable<TripJoinRoute> { TripDestination(back,entered,join,token=it.toRoute<TripJoinRoute>().token) }
     composable<TripAddPhotoRoute> { TripDestination(back,open,join,image=it.toRoute<TripAddPhotoRoute>().imagePath) }
     composable<TwinShotRoute> { PlaceholderScreen(title = "TwinShot", onBack = back) }
     composable<TwinShotSessionRoute> { PlaceholderScreen(title = "Buổi hẹn", onBack = back) }

@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import vn.nhom2.lokap.domain.collab.Application
-import vn.nhom2.lokap.domain.collab.HistoryRequest
 import vn.nhom2.lokap.domain.collab.TripAlbum
 import vn.nhom2.lokap.domain.collab.TripHome
 import vn.nhom2.lokap.domain.collab.TripInfo
@@ -51,16 +50,24 @@ class FakeTripRepository(album: TripAlbum?) : TripRepository {
 
     override suspend fun contributed(uid: String, album: TripAlbum, media: String) = media in stored
 
-    override suspend fun home(uid: String) = TripHome()
+    var homeResult = TripHome()
+    var coverResult = emptyMap<String, String>()
+    var coverError: Exception? = null
+    override suspend fun home(uid: String) = homeResult
+    override suspend fun covers(uid: String, trips: List<String>): Map<String, String> {
+        coverError?.let { throw it }
+        return coverResult.filterKeys { it in trips }
+    }
     override suspend fun save(uid: String, trip: TripInfo, create: Boolean) = Unit
     override suspend fun saveStage(uid: String, t: String, stage: TripStage, create: Boolean) = Unit
     override suspend fun invite(uid: String, t: String, key: String, username: String) = Unit
-    override suspend fun invitation(uid: String, key: String): TripInvite = error("không dùng")
-    override suspend fun revoke(uid: String, key: String) = Unit
-    override suspend fun apply(uid: String, invite: TripInvite) = Unit
+    var invite: TripInvite? = null
+    override suspend fun invitation(uid: String, key: String): TripInvite = invite ?: error("không dùng")
+    val joined = mutableListOf<String>()
+    override suspend fun join(uid: String, invite: TripInvite) { joined += invite.tripId }
     override suspend fun decide(uid: String, t: String, applicant: Application, approve: Boolean) = Unit
     override suspend fun change(uid: String, t: String, member: TripMember, role: String?) = Unit
-    override suspend fun history(uid: String, t: String, request: HistoryRequest, recipient: String, dismiss: Boolean) = Unit
-    override suspend fun grant(uid: String, t: String, photo: TripPhoto, recipient: TripMember, allow: Boolean) = Unit
+    val defaultStages = mutableListOf<String>()
+    override suspend fun ensureDefaultStage(uid: String, album: TripAlbum) { defaultStages += album.info.id }
     override suspend fun updatePhoto(uid: String, t: String, photo: TripPhoto, keep: Boolean?) = Unit
 }

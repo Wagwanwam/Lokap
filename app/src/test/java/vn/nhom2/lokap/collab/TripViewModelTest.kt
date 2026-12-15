@@ -21,7 +21,9 @@ import org.junit.Test
 import vn.nhom2.lokap.collab.FakeTripRepository.Failure
 import vn.nhom2.lokap.data.fake.FakeAuthRepository
 import vn.nhom2.lokap.domain.collab.TripAlbum
+import vn.nhom2.lokap.domain.collab.TripHome
 import vn.nhom2.lokap.domain.collab.TripInfo
+import vn.nhom2.lokap.domain.collab.TripInvite
 import vn.nhom2.lokap.domain.collab.TripMember
 import vn.nhom2.lokap.domain.collab.TripPhoto
 import vn.nhom2.lokap.domain.collab.TripStage
@@ -29,6 +31,7 @@ import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.feature.trip.SelectedImage
 import vn.nhom2.lokap.feature.trip.TripAction
+import vn.nhom2.lokap.feature.trip.TripEffect
 import vn.nhom2.lokap.feature.trip.TripUi
 import vn.nhom2.lokap.feature.trip.TripViewModel
 
@@ -42,7 +45,7 @@ class TripViewModelTest {
     private val album = TripAlbum(
         info = TripInfo("trip", "Huế", "2026-12-15", "2026-12-18", "Asia/Ho_Chi_Minh"), me = me, members = listOf(me),
         stages = listOf(TripStage("hue", "Huế", "2026-12-15", 0), TripStage("hoian", "Hội An", "2026-12-16", 1)),
-        photos = emptyList(), invites = emptyList(), requests = emptyList(), more = true
+        photos = emptyList(), requests = emptyList(), more = true
     )
     private val repo = FakeTripRepository(album)
 
@@ -138,9 +141,80 @@ class TripViewModelTest {
     }
 
     @Test
+    fun returningFromPickerKeepsAlbumWithoutReopening() = runTest {
+        val vm = opened()
+        val seen = mutableListOf<TripAlbum?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.ui.collect { seen += it.album } }
+        vm.pause()
+        assertNotNull("che màn không xoá album", vm.ui.value.album)
+        vm.load("trip")
+        assertFalse("không hiện lại màn chờ", null in seen)
+        assertEquals(2, repo.observed)
+    }
+
+    @Test
+    fun albumWithoutStagesSendsToCommonStage() {
+        repo.albums.value = album.copy(stages = emptyList())
+        val vm = opened("a.jpg")
+        vm.onAction(TripAction.Send("trip", ""))
+        assertEquals(listOf("trip"), repo.defaultStages)
+        assertEquals(listOf("trip"), repo.stored.values.toList())
+        assertTrue(vm.ui.value.selection.isEmpty())
+    }
+
+    @Test
+    fun oldViewerRoleCanSend() {
+        repo.albums.value = album.copy(me = me.copy(role = "viewer"))
+        val vm = opened("a.jpg")
+        vm.onAction(TripAction.Send("hue", ""))
+        assertEquals(listOf("hue"), repo.stored.values.toList())
+        assertTrue(repo.defaultStages.isEmpty())
+    }
+
+    @Test
+    fun joiningOpensAlbumAtOnce() = runTest {
+        repo.invite = TripInvite("a".repeat(64), "trip", "", Instant.EPOCH, false)
+        val vm = TripViewModel(repo, auth)
+        val effects = mutableListOf<TripEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.effects.collect { effects += it } }
+        vm.load(key = "a".repeat(64))
+        vm.onAction(TripAction.Join)
+        assertEquals(listOf("trip"), repo.joined)
+        assertEquals(listOf<TripEffect>(TripEffect.Open("trip")), effects)
+    }
+
+    @Test
     fun losingAccessClearsAlbum() {
         val vm = opened()
         repo.albums.value = null
         assertNull(vm.ui.value.album)
+    }
+
+    private val twoAlbums = TripHome(albums = listOf(
+        TripInfo("a", "Đà Lạt", "2026-12-20", "2026-12-22", "Asia/Ho_Chi_Minh"),
+        TripInfo("b", "Huế", "2026-12-24", "2026-12-25", "Asia/Ho_Chi_Minh")
+    ))
+
+    @Test
+    fun listShowsCoversAfterLoading() {
+        repo.homeResult = twoAlbums
+        repo.coverResult = mapOf("a" to "https://res.cloudinary.com/x/a.jpg")
+        val vm = TripViewModel(repo, auth)
+        vm.load()
+        val home = checkNotNull(vm.ui.value.home)
+        assertEquals(2, home.albums.size)
+        assertEquals(mapOf("a" to "https://res.cloudinary.com/x/a.jpg"), home.covers)
+    }
+
+    @Test
+    fun coverFailureKeepsList() {
+        repo.homeResult = twoAlbums
+        repo.coverError = java.io.IOException("mất mạng")
+        val vm = TripViewModel(repo, auth)
+        vm.load()
+        val home = checkNotNull(vm.ui.value.home)
+        assertEquals(2, home.albums.size)
+        assertTrue(home.covers.isEmpty())
+        assertNull(vm.ui.value.notice)
     }
 }
