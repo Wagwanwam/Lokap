@@ -1,0 +1,94 @@
+{
+  "mau": "yeu-xa",
+  "trang": "chinh",
+  "kho": "vuong",
+  "nen": "#FDF2F8",
+  "phong_phu": "Itim",
+  "anh": [
+    {
+      "x": 0.0645,
+      "y": 0.1325,
+      "w": 0.395,
+      "h": 0.418,
+      "xoay": 0,
+      "bo_goc": 0.0085,
+      "vien_trang": 0
+    },
+    {
+      "x": 0.5405,
+      "y": 0.1325,
+      "w": 0.395,
+      "h": 0.418,
+      "xoay": 0,
+      "bo_goc": 0.0085,
+      "vien_trang": 0
+    }
+  ],
+  "chu": [
+    {
+      "ten": "Giờ bên này",
+      "x": 0.209,
+      "y": 0.571,
+      "w": 0.143,
+      "h": 0.0495,
+      "co": 17,
+      "dam": false,
+      "canh": "giua",
+      "phong": "phu",
+      "mau": "#18181B",
+      "xoay": 0
+    },
+    {
+      "ten": "Giờ bên kia",
+      "x": 0.685,
+      "y": 0.571,
+      "w": 0.143,
+      "h": 0.0495,
+      "co": 17,
+      "dam": false,
+      "canh": "giua",
+      "phong": "phu",
+      "mau": "#18181B",
+      "xoay": 0
+    },
+    {
+      "ten": "Hoạt động",
+      "x": 0.197,
+      "y": 0.625,
+      "w": 0.606,
+      "h": 0.058,
+      "co": 24,
+      "dam": true,
+      "canh": "giua",
+      "phong": "phu",
+      "mau": "#18181B",
+      "xoay": 0
+    },
+    {
+      "ten": "Lời bên này",
+      "x": 0.0665,
+      "y": 0.714,
+      "w": 0.4005,
+      "h": 0.239,
+      "co": 12,
+      "dam": false,
+      "canh": "trai",
+      "phong": "chinh",
+      "mau": "#18181B",
+      "xoay": 0
+    },
+    {
+      "ten": "Lời bên kia",
+      "x": 0.533,
+      "y": 0.714,
+      "w": 0.4005,
+      "h": 0.239,
+      "co": 12,
+      "dam": false,
+      "canh": "trai",
+      "phong": "chinh",
+      "mau": "#18181B",
+      "xoay": 0
+    }
+  ]
+}

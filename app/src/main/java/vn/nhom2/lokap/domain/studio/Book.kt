@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-const val TEMPLATE_VERSION = 1
+const val TEMPLATE_VERSION = 2
 
 /** Sáu mẫu của docx mục 06. Chuyến đi là nguồn ảnh, không phải mẫu thứ bảy. */
 enum class Template(val title: String, val hint: String) {
@@ -46,7 +46,9 @@ data class Page(
     val id: String, val layout: Layout, val photos: Map<Int, Placed> = emptyMap(), val lines: Map<Int, Line> = emptyMap(),
     /** yyyy-MM, chỉ dùng cho trang tháng. */
     val month: String = "",
-    val tint: Int = 0, val serif: Boolean = false, val stamp: Boolean = true
+    val tint: Int = 0, val serif: Boolean = false, val stamp: Boolean = true,
+    /** Chỉ dùng trên ảnh chụp nội dung trang gửi xin phép. */
+    val proof: Template? = null
 ) {
     /** Nội dung để so quyền: không tính mã trang, không phụ thuộc thứ tự thêm ảnh và chữ. */
     fun content() = copy(id = "", photos = photos.toSortedMap(), lines = lines.toSortedMap())
@@ -57,9 +59,10 @@ data class Page(
     }
 }
 
+// JSON cũ bỏ trường trùng giá trị mặc định. Luôn giải mã trường bị thiếu thành 1.
 @Serializable
 data class Book(
-    val title: String, val template: Template, val templateVersion: Int = TEMPLATE_VERSION,
+    val title: String, val template: Template, val templateVersion: Int = 1,
     val paper: Paper = Paper.SQUARE, val pages: List<Page> = emptyList(),
     /** Khay "Chưa xếp". Không thao tác nào được làm mất ảnh: gỡ khỏi trang thì vào đây. */
     val tray: List<PhotoRef> = emptyList(),

@@ -65,18 +65,18 @@ private fun ColumnScope.Page(page: BookPage) = when (page) {
         Text("HỘ CHIẾU",Modifier.fillMaxWidth(),textAlign=TextAlign.Center,color=Stamp,fontWeight=FontWeight.Bold)
         PaperFrame(page.photo,Modifier.fillMaxWidth().aspectRatio(1f))
         Text(page.title,Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=MaterialTheme.typography.headlineSmall)
-        Text("${page.start} – ${page.end}",Modifier.fillMaxWidth(),textAlign=TextAlign.Center)
+        Text(tripDates(page.start, page.end),Modifier.fillMaxWidth(),textAlign=TextAlign.Center)
     }
     is BookPage.Stage -> {
         Row(verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(page.stage.name,style=MaterialTheme.typography.titleLarge)
                 if (page.stage.place.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Place,"Địa điểm",Modifier.size(24.dp)); Text(page.stage.place)
+                    Icon(Icons.Rounded.Place,"Địa điểm",Modifier.size(24.dp)); Spacer(Modifier.width(8.dp)); Text(page.stage.place)
                 }
             }
             // Tem chỉ ghi lại chặng đã đặt, không xác nhận ai có mặt.
-            Text(page.stage.day,Modifier.rotate(-8f).border(2.dp,Stamp,RoundedCornerShape(6.dp)).padding(8.dp),
+            Text(tripDates(page.stage.day),Modifier.rotate(-8f).border(2.dp,Stamp,RoundedCornerShape(6.dp)).padding(8.dp),
                 color=Stamp,fontWeight=FontWeight.Bold)
         }
         PaperFrame(page.large,Modifier.fillMaxWidth().aspectRatio(4f/3f))

@@ -19,10 +19,19 @@ data class Source(
 /** Chỉ xếp ảnh đã chọn trong [source]. Ảnh chưa có chỗ vào khay. */
 fun draftBook(template: Template, title: String, paper: Paper, source: Source): Book {
     val middle = when (template) {
-        Template.LOVE -> pairs(source.shots) + words(source.words, always = false)
-        Template.YOUTH -> chapters(source.shots) + words(source.words, always = true)
-        Template.PASSPORT -> source.legs.map { stage(it, source.shots) } + words(source.words, always = true)
-        Template.DAYS -> months(source) + highlight(source.shots)
+        Template.LOVE -> when (source.shots.size) {
+            0, 1 -> listOf(Page(newId(), Layout.PAIR, source.shots.map(Shot::ref).slots()))
+            else -> pairs(source.shots)
+        } + words(source.words, always = false)
+        Template.YOUTH -> chapters(source.shots).ifEmpty { listOf(Page(newId(), Layout.CHAPTER)) } + words(source.words, always = true)
+        Template.PASSPORT -> source.legs.map { stage(it, source.shots) }.ifEmpty {
+            listOf(Page(newId(), Layout.STAGE, source.shots.take(4).map(Shot::ref).slots(), lines(title)))
+        } + words(source.words, always = true)
+        Template.DAYS -> months(source).ifEmpty {
+            // Không tự gán ngày cho ảnh thiếu dữ liệu. Người dùng có thể xếp ảnh từ khay.
+            val month = YearMonth.now()
+            listOf(Page(newId(), Layout.MONTH, lines = lines("Tháng ${month.monthValue}/${month.year}"), month = month.toString()))
+        } + highlight(source.shots)
         Template.DISTANCE -> source.pairs.map(::twin).ifEmpty { listOf(Page(newId(), Layout.TWIN)) }
         Template.PARALLEL -> parallel(source.shots)
     }
@@ -30,7 +39,7 @@ fun draftBook(template: Template, title: String, paper: Paper, source: Source): 
     val cover = source.cover ?: source.shots.firstOrNull()?.ref
     val pages = listOf(Page(newId(), Layout.COVER, listOfNotNull(cover).slots(), lines(title, dates))) +
         middle + Page(newId(), Layout.END)
-    return Book(title, template, paper = paper, pages = pages).collect(source.shots.map { it.ref })
+    return Book(title, template, templateVersion = TEMPLATE_VERSION, paper = paper, pages = pages).collect(source.shots.map { it.ref })
 }
 
 /** Bản thử với mẫu khác, cùng những ảnh đang có trong sách. Sách cũ không đổi cho tới khi người dùng áp dụng. */

@@ -1,6 +1,13 @@
 package vn.nhom2.lokap.feature.trip
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.draw.clip
+import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
+import vn.nhom2.lokap.core.designsystem.component.EmptyState
+import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -24,63 +31,94 @@ internal fun TripDraft.note(): String = if (asked && !scheduled) {
     DraftStatus.SENT -> "Đã gửi"
 }
 
+internal fun TripUi.albumName(trip: String): String {
+    if (trip.isBlank()) return "Chưa chọn album"
+    return album?.info?.takeIf { it.id == trip }?.title
+        ?: home?.albums?.find { it.id == trip }?.title ?: "Album khác"
+}
+
+@Composable
+private fun DraftNote(draft: TripDraft) {
+    val colors = LokapTheme.colors
+    val (icon, color) = when {
+        draft.asked && !draft.scheduled -> Icons.Rounded.ErrorOutline to colors.error
+        draft.status == DraftStatus.QUEUED -> Icons.Rounded.CloudOff to colors.textSecondary
+        draft.scheduled -> Icons.Rounded.CloudUpload to colors.success
+        draft.status == DraftStatus.LOCAL -> Icons.Rounded.AddLocationAlt to colors.primaryText
+        else -> Icons.Rounded.ErrorOutline to colors.error
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(icon, null, Modifier.size(24.dp), tint = color)
+        Text(draft.note(), color = color, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
 @Composable
 internal fun DraftList(ui: TripUi, trip: String?, pick: () -> Unit, camera: () -> Unit, action: (TripAction) -> Unit) {
     val targets = ui.targets.filter { trip == null || it.trip == trip }
     val rows = ui.drafts.filter { trip == null || it.trip.isBlank() || it.trip == trip }
-    LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Row {
-                OutlinedButton(onClick=pick,enabled=!ui.busy) { Text("Chọn ảnh") }
-                TextButton(onClick=camera,enabled=!ui.busy) { Text("Chụp ảnh") }
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (ui.offline) Text("Chưa có mạng. Chỉ hiện ảnh của bạn trên máy này.")
+                if (rows.isEmpty()) EmptyState("Không có ảnh chờ")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = pick, modifier = Modifier.weight(1f), enabled = !ui.busy) { Text("Chọn ảnh") }
+                    OutlinedButton(onClick = camera, modifier = Modifier.weight(1f), enabled = !ui.busy) { Text("Chụp ảnh") }
+                }
+                if (targets.isEmpty() && rows.isNotEmpty()) Text("Mở album khi có mạng để chọn chặng.")
             }
-            if (rows.isEmpty()) Text("Chưa có ảnh chờ")
-            if (ui.offline) Text("Chưa có mạng. Chỉ hiện ảnh của bạn trên máy này.")
-            if (targets.isEmpty()) Text("Mở album khi có mạng để chọn chặng.")
         }
-        items(rows,key={ it.key }) { draft ->
+        items(rows, key = { it.key }) { draft ->
             var discard by remember { mutableStateOf(false) }
             var edit by remember { mutableStateOf(false) }
             val allowed = targets.filter { draft.trip.isEmpty() || it.trip == draft.trip }
+            val index = allowed.find { it.trip == draft.trip }?.stages?.indexOf(draft.stage) ?: -1
+            val stage = ui.album?.takeIf { it.info.id == draft.trip }?.stages?.find { it.id == draft.stage }
             OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        PrivateImage(draft.path,Modifier.size(76.dp))
-                        Column(Modifier.weight(1f).padding(start=12.dp)) {
-                            val target = allowed.firstOrNull { it.trip == draft.trip }
-                            val index = target?.stages?.indexOf(draft.stage) ?: -1
-                            if (draft.trip.isNotBlank()) Text("Album ${draft.trip.take(6)}" +
-                                if (index >= 0) " · Chặng ${index+1}" else "")
-                            Text(draft.note())
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PrivateImage(draft.path, Modifier.size(88.dp).clip(RoundedCornerShape(12.dp)))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(ui.albumName(draft.trip), style = MaterialTheme.typography.titleMedium)
+                            Text(stage?.name ?: when {
+                                index >= 0 -> "Chặng ${index + 1}"
+                                draft.stage.isEmpty() -> "Chưa chọn chặng"
+                                else -> "Chặng cũ"
+                            }, color = LokapTheme.colors.textSecondary)
+                            DraftNote(draft)
                         }
                     }
-                    if (draft.status == DraftStatus.SENDING) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (draft.status == DraftStatus.CONFIRMING) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    else if (draft.scheduled) {
-                        TextButton(enabled=!ui.busy,onClick={ action(TripAction.Stop(draft.key,false)) }) {
-                            Text("Dừng gửi và giữ nháp")
-                        }
-                    } else {
-                        Row {
-                            if (allowed.isNotEmpty()) TextButton(enabled=!ui.busy,onClick={ edit=true }) {
-                                Text(if (draft.stage.isEmpty()) "Chọn chặng" else "Sửa hoặc gửi lại")
+                    if (draft.status == DraftStatus.SENDING || draft.status == DraftStatus.CONFIRMING)
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (draft.status != DraftStatus.CONFIRMING) Row(
+                        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (draft.scheduled) {
+                            OutlinedButton({ action(TripAction.Stop(draft.key, false)) },
+                                Modifier.weight(1f), enabled = !ui.busy) { Text("Dừng gửi") }
+                        } else {
+                            OutlinedButton({ edit = true }, Modifier.weight(1f), enabled = !ui.busy && allowed.isNotEmpty()) {
+                                Text(if (draft.stage.isBlank()) "Chọn chặng" else "Gửi lại")
                             }
-                            TextButton(enabled=!ui.busy,onClick={ discard=true }) { Text("Xoá nháp") }
+                            IconButton({ discard = true }, enabled = !ui.busy) {
+                                Icon(Icons.Rounded.DeleteOutline, "Xoá nháp", tint = LokapTheme.colors.error)
+                            }
                         }
                     }
                 }
             }
-            if (discard) Form("Xoá nháp?",{ discard=false },{
-                discard=false
-                action(TripAction.Stop(draft.key,true))
-            },true) { Text("Chỉ xoá bản trên máy. Ảnh đã gửi vẫn ở trong nhóm.") }
-            if (edit) DraftTargetForm(draft,allowed,ui.album,{ edit=false },action)
+            if (discard && !draft.scheduled) Form("Xoá nháp?", { discard = false }, {
+                discard = false
+                action(TripAction.Stop(draft.key, true))
+            }, !ui.busy, "Xoá", true) { Text("Chỉ xoá bản trên máy. Ảnh đã gửi vẫn ở trong nhóm.") }
+            if (edit && !draft.scheduled) DraftTargetForm(draft, allowed, ui, { edit = false }, action)
         }
     }
 }
 
 @Composable
-private fun DraftTargetForm(draft: TripDraft, targets: List<TripTarget>, album: TripAlbum?,
+private fun DraftTargetForm(draft: TripDraft, targets: List<TripTarget>, ui: TripUi,
     close: () -> Unit, action: (TripAction) -> Unit) {
     var trip by rememberSaveable { mutableStateOf(draft.trip.ifBlank { targets.singleOrNull()?.trip.orEmpty() }) }
     var stage by rememberSaveable { mutableStateOf(draft.stage) }
@@ -88,13 +126,13 @@ private fun DraftTargetForm(draft: TripDraft, targets: List<TripTarget>, album: 
     Form("Gửi ảnh cho nhóm?",close,{
         action(TripAction.Retry(draft,checkNotNull(target),stage))
         close()
-    },target != null && stage in target.stages && (draft.status != DraftStatus.LOCKED || target.intake != draft.intake)) {
+    },!ui.busy && target != null && stage in target.stages && (draft.status != DraftStatus.LOCKED || target.intake != draft.intake), "Gửi") {
         targets.forEach { item ->
-            val title = album?.info?.takeIf { it.id == item.trip }?.title ?: "Album ${item.trip.take(6)}"
+            val title = ui.albumName(item.trip)
             FilterChip(selected=item.trip==trip,onClick={ trip=item.trip; stage="" },label={ Text(title) })
         }
         target?.stages?.forEachIndexed { index, id ->
-            val name = album?.stages?.find { it.id == id }?.name ?: "Chặng ${index+1}"
+            val name = ui.album?.takeIf { it.info.id == trip }?.stages?.find { it.id == id }?.name ?: "Chặng ${index+1}"
             FilterChip(selected=stage==id,onClick={ stage=id },label={ Text(name) })
         }
         val rejoined = target != null && draft.joinId.isNotEmpty() && target.joinId != draft.joinId
@@ -106,26 +144,28 @@ private fun DraftTargetForm(draft: TripDraft, targets: List<TripTarget>, album: 
 }
 
 @Composable
-internal fun IntakeControl(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit) {
-    var confirm by remember { mutableStateOf(false) }
+internal fun IntakeControl(group: TripAlbum, ui: TripUi, action: (TripAction) -> Unit, close: () -> Unit) {
     val locked = group.info.locked
-    if (group.info.closed) {
-        Text("Album đã đóng")
-        return
-    }
     val count = ui.drafts.count { it.trip == group.info.id && it.scheduled }
-    if (locked) Text("Đã dừng nhận ảnh")
-    if (!group.me.canApprove) return
-    TextButton(enabled=!ui.busy,onClick={ confirm=true }) {
-        Text(if (locked) "Mở lại" else "Dừng nhận ảnh")
-    }
-    if (confirm) key(group.info.intake,locked) {
-        Form(if (locked) "Mở đợt nhận mới?" else "Dừng nhận ảnh?",{ confirm=false },{
-            confirm=false
+    key(group.info.intake, locked) {
+        Form(if (locked) "Mở đợt nhận mới?" else "Dừng nhận ảnh?", close, {
+            close()
             action(TripAction.Toggle)
-        },true) {
+        }, !ui.busy, if (locked) "Mở lại" else "Dừng nhận", !locked) {
             if (!locked) Text("Máy này còn $count ảnh chờ gửi vào album.")
             Text("Ảnh chưa được máy chủ nhận sẽ về nháp. Tác giả cần xác nhận để gửi lại.")
         }
     }
+}
+
+@LokapAdaptivePreviews
+@Composable
+private fun DraftListPreview() {
+    val group = sampleAlbum()
+    val draft = TripDraft("an", "sample", group.info.id, group.me.joinId, group.info.intake, "s")
+    val ui = TripUi(album = group, targets = listOf(group.target()), drafts = listOf(
+        draft.copy(stage = ""), draft.copy(key = "waiting", status = DraftStatus.QUEUED),
+        draft.copy(key = "failed", status = DraftStatus.FAILED)
+    ))
+    LokapTheme { DraftList(ui, group.info.id, {}, {}, {}) }
 }
