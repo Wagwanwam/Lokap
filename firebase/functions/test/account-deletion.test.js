@@ -141,6 +141,33 @@ const KEPT = [
   'landmarks/vm_1', 'landmarks/vm_1/reports/alice', 'deletedAccounts/alice'
 ];
 
+// Đợt 4 (Thành phố): alice góp tư liệu h1 (bob báo sai), báo sai h2 của bob và h3 (phiếu cũ chưa có reporterId),
+// nhờ bob chụp tiếp (r1, cả hai trả lời) và được bob nhờ (r2). r3, h2, h3 và phiếu của carol là của người khác.
+const city = () => ({
+  'landmarks/vm_1/history/h1': { authorId: 'alice', status: 'approved' },
+  'landmarks/vm_1/history/h1/historyReports/bob': { reporterId: 'bob', reason: 'Sai năm' },
+  'landmarks/vm_1/history/h2': { authorId: 'bob', status: 'approved' },
+  'landmarks/vm_1/history/h2/historyReports/alice': { reporterId: 'alice', reason: 'Sai góc' },
+  'landmarks/vm_1/history/h2/historyReports/carol': { reporterId: 'carol', reason: 'Sai tên' },
+  'landmarks/vm_2/history/h3': { authorId: 'bob', status: 'approved' },
+  'landmarks/vm_2/history/h3/historyReports/alice': { reason: 'Phiếu cũ, chưa có reporterId' },
+  'cityQuota/alice': { count: 2 },
+  'cityQuota/bob': { count: 1 },
+  'reshootRequests/r1': { fromId: 'alice', toId: 'bob' },
+  'reshootRequests/r1/replies/bob': { authorId: 'bob', imagePublicId: 'lokap/reshoot/bob/r1' },
+  'reshootRequests/r1/replies/alice': { authorId: 'alice', imagePublicId: 'lokap/reshoot/alice/r1' },
+  'reshootRequests/r2': { fromId: 'bob', toId: 'alice' },
+  'reshootRequests/r2/replies/alice': { authorId: 'alice', imagePublicId: 'lokap/reshoot/alice/r2' },
+  'reshootRequests/r3': { fromId: 'bob', toId: 'carol' },
+  'reshootRequests/r3/replies/carol': { authorId: 'carol', imagePublicId: 'lokap/reshoot/carol/r3' },
+  'placeProfiles/vm_1': { updatedBy: 'alice', status: 'open' }
+});
+
+const KEPT_CITY = [
+  'landmarks/vm_1/history/h2', 'landmarks/vm_1/history/h2/historyReports/carol', 'landmarks/vm_2/history/h3',
+  'cityQuota/bob', 'reshootRequests/r3', 'reshootRequests/r3/replies/carol', 'placeProfiles/vm_1'
+];
+
 function fakeCloudinary({ fail = false } = {}) {
   const calls = [];
   return {
@@ -184,8 +211,9 @@ test('deletes everything the account owns or caused, keeps landmarks and reports
   const result = await deleteAccount('alice');
 
   assert.deepEqual(result, {
-    cloudinary: 'deleted', images: 4, imagesSkipped: 1, audio: 1, posts: 3, comments: 1, reposts: 1, messages: 1,
-    notifications: 2, reactions: 2, friendships: 3, blocks: 2, feedExclusions: 2, trips: 0
+    cloudinary: 'deleted', images: 6, imagesSkipped: 1, audio: 1, posts: 3, comments: 1, reposts: 1, messages: 1,
+    notifications: 2, reactions: 2, friendships: 3, blocks: 2, feedExclusions: 2, trips: 0,
+    history: 0, historyReports: 0, reshoots: 0
   });
   assert.deepEqual([...documents.keys()].sort(), [...KEPT].sort());
   assert.deepEqual(documents.get('users/bob'), { username: 'bob', friendCount: 0 }, 'accepted friend: count − 1');
@@ -200,6 +228,8 @@ test('deletes everything the account owns or caused, keeps landmarks and reports
     ['ids', ['lokap/posts/alice/a1', 'lokap/a2']],
     ['prefix', 'lokap/posts/alice/'],
     ['prefix', 'lokap/avatars/alice/'],
+    ['prefix', 'lokap/history/alice/'],
+    ['prefix', 'lokap/reshoot/alice/'],
     // Voice kèm ảnh nằm cùng folder bài nhưng ở loại video của Cloudinary
     ['prefix', 'lokap/posts/alice/', 'video']
   ]);
@@ -232,9 +262,15 @@ test('queries only need the indexes listed in the README', async () => {
     { scope: 'collection:trips/transfers', filters: ['toUid =='], orders: [] },
     { scope: 'collection:tripInvites', filters: ['ownerId =='], orders: [] },
     { scope: 'collection:tripInvites', filters: ['targetUid =='], orders: [] },
+    { scope: 'collection:reshootRequests', filters: ['fromId =='], orders: [] },
+    { scope: 'collection:reshootRequests', filters: ['toId =='], orders: [] },
+    // Reports written before reporterId existed: one pass over the group by document name (no index).
+    { scope: 'group:historyReports', filters: [], orders: [] },
     // Collection-group scope: need single-field overrides (comments.authorId, notifications.actorId)…
     { scope: 'group:comments', filters: ['authorId =='], orders: [] },
     { scope: 'group:notifications', filters: ['actorId =='], orders: [] },
+    { scope: 'group:history', filters: ['authorId =='], orders: [] },
+    { scope: 'group:historyReports', filters: ['reporterId =='], orders: [] },
     // …or the existing composite index reposts (uid ASC, createdAt DESC).
     { scope: 'group:reposts', filters: ['uid =='], orders: ['createdAt desc'] }
   ];
@@ -271,7 +307,8 @@ test('a failed step throws, and running again finishes the job', async () => {
   const third = await deleteAccount('alice');
   assert.deepEqual({ ...third, images: 0, audio: 0 }, {
     cloudinary: 'deleted', images: 0, imagesSkipped: 0, audio: 0, posts: 0, comments: 0, reposts: 0, messages: 0,
-    notifications: 0, reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0
+    notifications: 0, reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0,
+    history: 0, historyReports: 0, reshoots: 0
   });
   assert.equal(documents.get('users/bob').friendCount, 0, 'the friend is not decremented twice');
 });
@@ -459,4 +496,43 @@ test('redacts photo snapshots in earlier replies without deleting the other send
     assert.deepEqual(documents.get(path + 'old' + i), { senderId: 'bob', body: 'giữ lại' });
   }
   assert.deepEqual(documents.get(path + 'other'), keep);
+});
+
+test('Đợt 4: tư liệu, phiếu báo sai, lời nhờ Chụp tiếp và hạn mức đi cùng tài khoản', async () => {
+  const { deleteAccount, documents, cloudinary } = harness({ documents: { ...seed(), ...city() } });
+  const result = await deleteAccount('alice');
+  assert.equal(result.history, 1);
+  assert.equal(result.historyReports, 2, 'h2 theo reporterId, h3 là phiếu cũ tìm theo mã');
+  assert.equal(result.reshoots, 2, 'nhờ đi và được nhờ, kèm ảnh trả lời của cả hai');
+  assert.deepEqual([...documents.keys()].sort(), [...KEPT, ...KEPT_CITY].sort());
+  const prefixes = cloudinary.calls.filter(([kind]) => kind === 'prefix').map(([, prefix]) => prefix);
+  assert.ok(prefixes.includes('lokap/history/alice/') && prefixes.includes('lokap/reshoot/alice/'));
+  assert.ok(!prefixes.some((prefix) => prefix.includes('/bob/')), 'ảnh trả lời của bạn bè nằm ở thư mục của họ');
+});
+
+test('Đợt 4: dừng giữa bước city thì lần chạy sau làm nốt', async () => {
+  const { deleteAccount, documents, auth, hooks } = harness({ documents: { ...seed(), ...city() } });
+  let failures = 1;
+  hooks.beforeWrite = (op) => {
+    if (op.type === 'delete' && op.ref.path.startsWith('reshootRequests/') && failures-- > 0) {
+      throw Object.assign(new Error('unavailable'), { code: 14 });
+    }
+  };
+  await assert.rejects(deleteAccount('alice'), (error) => error instanceof AccountDeletionError && error.step === 'city');
+  assert.ok(!documents.has('landmarks/vm_1/history/h1'), 'tư liệu đã xoá trước khi lỗi');
+  assert.ok(documents.has('cityQuota/alice') && documents.has('users/alice'));
+  assert.deepEqual(auth.deleted, []);
+  await deleteAccount('alice');
+  assert.deepEqual([...documents.keys()].sort(), [...KEPT, ...KEPT_CITY].sort());
+  assert.deepEqual(auth.deleted, ['alice']);
+});
+
+test('Đợt 4: phiếu cũ được quét qua nhiều trang', async () => {
+  const documents = { ...seed() };
+  for (let i = 0; i < PAGE_SIZE + 5; i++) {
+    documents[`landmarks/vm_${String(i).padStart(4, '0')}/history/h/historyReports/${i === PAGE_SIZE + 2 ? 'alice' : 'zed'}`] =
+      { reason: 'cũ' };
+  }
+  const { deleteAccount } = harness({ documents });
+  assert.equal((await deleteAccount('alice')).historyReports, 1);
 });
