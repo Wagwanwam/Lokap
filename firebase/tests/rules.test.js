@@ -1280,3 +1280,90 @@ describe('Hồi quy 14/12 đợt 3 · báo cáo, địa danh, tuổi, chú thíc
     await assertSucceeds(deleteDoc(doc(as('bob'), 'posts/friends/comments/c1')));
   });
 });
+
+// Docx mục 24, ca A08 (P0): hủy bạn, chặn rồi kết bạn lại. Quyền ảnh riêng cũ không tự khôi phục,
+// khi bị chặn không đọc được bài trong app. Các test dưới cố ý KHÔNG dọn viewerIds (app dọn sau,
+// có thể hỏng khi mất mạng) để kiểm phần rules tự chặn được.
+describe('Hồi quy A08 · hủy bạn, chặn, kết bạn lại', () => {
+  const refriend = async () => {
+    await setDoc(doc(as('bob'), 'friendships/alice_bob'), {
+      users: ['alice', 'bob'], requesterId: 'bob', addresseeId: 'alice', status: 'pending', createdAt: serverTimestamp()
+    });
+    await changeFriendship(as('alice'), 'alice', 'bob', true).commit();
+  };
+  const oldPrivate = ['friends', 'direct', 'publicLater'];
+
+  test('hủy bạn rồi kết bạn lại: bài riêng cũ chưa dọn viewerIds không mở lại', async () => {
+    const b = as('bob');
+    await changeFriendship(b, 'bob', 'alice', false).commit();
+    await refriend();
+    for (const id of oldPrivate) await assertFails(getDoc(doc(b, 'posts', id)));
+    await assertSucceeds(getDoc(doc(b, 'posts/publicNow')));
+  });
+
+  test('bài gửi sau khi kết bạn lại thì bạn đọc được', async () => {
+    await changeFriendship(as('bob'), 'bob', 'alice', false).commit();
+    await refriend();
+    await env.withSecurityRulesDisabled((ctx) =>
+      setDoc(doc(ctx.firestore(), 'posts/afterRefriend'), post({ createdAt: later(60_000), takenAt: later(60_000) })));
+    await assertSucceeds(getDoc(doc(as('bob'), 'posts/afterRefriend')));
+  });
+
+  test('đang bị chặn: không đọc, không thả cảm xúc, không bình luận bài nào của người chặn', async () => {
+    const b = as('bob');
+    await blockPair(as('alice'), 'alice', 'bob', true);
+    for (const id of [...oldPrivate, 'publicNow']) await assertFails(getDoc(doc(b, 'posts', id)));
+    await assertFails(updateDoc(doc(b, 'posts/publicNow'), { 'reactions.bob': '❤️' }));
+    await assertFails(getDocs(collection(b, 'posts/publicNow/comments')));
+  });
+
+  test('chặn, gỡ chặn rồi kết bạn lại: bài riêng cũ vẫn đóng', async () => {
+    const a = as('alice'), b = as('bob');
+    await blockPair(a, 'alice', 'bob', true);
+    await unblockPair(a, 'alice', 'bob');
+    await refriend();
+    for (const id of oldPrivate) await assertFails(getDoc(doc(b, 'posts', id)));
+  });
+
+  test('dọn viewerIds xong, bảng tin của bạn sau khi kết bạn lại chỉ còn bài mới', async () => {
+    const a = as('alice'), b = as('bob');
+    await changeFriendship(b, 'bob', 'alice', false).commit();
+    // Như detachViewers của app: rút bob khỏi mọi bài đang có tên, kể cả bài public
+    for (const id of [...oldPrivate, 'publicNow']) await updateDoc(doc(a, 'posts', id), { viewerIds: arrayRemove('bob') });
+    await refriend();
+    await env.withSecurityRulesDisabled((ctx) =>
+      setDoc(doc(ctx.firestore(), 'posts/afterRefriend'), post({ createdAt: later(60_000), takenAt: later(60_000) })));
+    const feed = await assertSucceeds(friendFeed(b, 'bob'));
+    assert.deepEqual(feed.docs.map((d) => d.id), ['afterRefriend']);
+  });
+});
+
+// Docx mục 24, ca A01 (P0): mức "Việt Nam" không lưu tỉnh, GPS hay tài liệu vị trí riêng.
+describe('Hồi quy A01 · mức Việt Nam không lưu vị trí', () => {
+  const country = post({ locationLevel: 'country', provinceCode: null, provinceName: null, displayLat: null, displayLng: null });
+  const write = (db, id, data, location) => {
+    const batch = writeBatch(db);
+    batch.set(doc(db, `posts/${id}`), { ...bindImage(id, data), createdAt: serverTimestamp() });
+    if (location) batch.set(doc(db, `posts/${id}/private/location`), { lat: 16.07, lng: 108.22, accuracyM: 20 });
+    return batch.commit();
+  };
+
+  test('bài mức Việt Nam không tỉnh, không toạ độ thì gửi được', async () => {
+    await assertSucceeds(write(as('alice'), 'vn1', country));
+  });
+
+  test('bài mức Việt Nam kèm tỉnh hoặc phường bị từ chối', async () => {
+    await assertFails(write(as('alice'), 'vn2', { ...country, provinceCode: 'da-nang', provinceName: 'Đà Nẵng' }));
+    await assertFails(write(as('alice'), 'vn3', { ...country, wardCode: 'hai-chau', wardName: 'Hải Châu' }));
+  });
+
+  test('bài mức Việt Nam không được kèm toạ độ gốc trong private/location', async () => {
+    await assertFails(write(as('alice'), 'vn4', country, true));
+  });
+
+  test('không thêm toạ độ gốc vào bài mức Việt Nam đã gửi', async () => {
+    const a = as('alice');
+    await write(a, 'vn5', country);
+    await assertFails(setDoc(doc(a, 'posts/vn5/private/location'), { lat: 16.07, lng: 108.22, accuracyM: 20 }));
+  });
+});

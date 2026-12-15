@@ -82,7 +82,7 @@ Lokap/
 ## Luật hiển thị (hàm `canRead()` trong `firebase/firestore.rules`)
 
 Viewer V thấy bài P khi V là tác giả, hoặc P.status = active và một trong hai:
-- V nằm trong P.viewerIds (bạn bè của tác giả lúc gửi / người nhận bài riêng; bạn bè thấy bài public ngay, kể cả đang hẹn giờ);
+- V nằm trong P.viewerIds (bạn bè của tác giả lúc gửi / người nhận bài riêng; bạn bè thấy bài public ngay, kể cả đang hẹn giờ) và khi mở bài, V là bạn từ trước lúc tạo bài (`acceptedAt` ≤ `createdAt`, kết bạn lại không mở lại bài cũ);
 - P.audience = public và P.publicVisibleAt ≤ giờ server.
 
 Báo cáo: mỗi người 1 phiếu, tài khoản ≥ 7 ngày và ≥ 1 bạn, đủ 3 phiếu thì `status = hidden` kèm thông báo cho tác giả không có tên người báo cáo (rules ép); khôi phục trong Firebase Console. Giới hạn: truy vấn list không kiểm được bạn bè/chặn theo từng bài, app lọc lại. Lượt đăng lại và `viewerIds` của bài public ai đăng nhập cũng đọc được (đã ghi trong chính sách riêng tư). Chặn: xoá quan hệ bạn + rút tên khỏi viewerIds hai phía; người bị chặn vẫn thấy bài public của người chặn ở Khám phá (giới hạn của Rules).
