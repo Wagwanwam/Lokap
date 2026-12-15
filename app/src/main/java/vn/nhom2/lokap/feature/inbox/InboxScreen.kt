@@ -22,6 +22,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -70,6 +74,7 @@ import vn.nhom2.lokap.core.designsystem.adaptive.centeredMaxWidth
 import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
+import vn.nhom2.lokap.core.media.NowPlayingReader
 import vn.nhom2.lokap.core.navigation.PaneHandoffEffect
 import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.core.navigation.TwinShotRoute
@@ -363,14 +368,155 @@ fun InboxScreen(
         )
 
         // Màn thấp (điện thoại ngang): bỏ hàng story để danh sách còn chỗ
+        var previewNoteFriend by remember { mutableStateOf<User?>(null) }
         if (uiState.friends.isNotEmpty() && searchQuery.isBlank() && !windowClass.isShort) {
             ActiveFriendsStoriesBar(
                 friends = uiState.friends,
                 onSelectFriend = { friend ->
-                    onAction(InboxAction.SelectFriendToChat(friend))
+                    if (friend.note?.isActive() == true) {
+                        previewNoteFriend = friend
+                    } else {
+                        onAction(InboxAction.SelectFriendToChat(friend))
+                    }
                 },
                 onCameraClick = {
                     onNavigateToTab(MainTab.CAMERA)
+                }
+            )
+        }
+        val activePreviewFriend = previewNoteFriend
+        val activePreviewNote = activePreviewFriend?.note?.takeIf { it.isActive() }
+        if (activePreviewFriend != null && activePreviewNote != null) {
+            val context = LocalContext.current
+            AlertDialog(
+                onDismissRequest = { previewNoteFriend = null },
+                containerColor = colors.surface,
+                titleContentColor = colors.textPrimary,
+                textContentColor = colors.textSecondary,
+                shape = RoundedCornerShape(20.dp),
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AvatarRing(
+                            avatarUrl = activePreviewFriend.avatarUrl,
+                            displayName = activePreviewFriend.displayName,
+                            size = 38.dp
+                        )
+                        Column {
+                            Text(
+                                text = activePreviewFriend.displayName,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "@${activePreviewFriend.username}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (activePreviewNote.text.isNotBlank()) {
+                            Text(
+                                text = activePreviewNote.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        }
+                        if (activePreviewNote.hasMusic) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.primarySoft.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        NowPlayingReader.openTrack(
+                                            context = context,
+                                            title = activePreviewNote.trackTitle.orEmpty(),
+                                            artist = activePreviewNote.trackArtist,
+                                            appName = activePreviewNote.musicApp
+                                        )
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MusicNote,
+                                        contentDescription = null,
+                                        tint = colors.onPrimarySoft,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = activePreviewNote.trackTitle.orEmpty(),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val sub = listOfNotNull(
+                                            activePreviewNote.trackArtist?.takeIf { it.isNotBlank() },
+                                            activePreviewNote.musicApp?.takeIf { it.isNotBlank() }
+                                        ).joinToString(" · ")
+                                        if (sub.isNotBlank()) {
+                                            Text(
+                                                text = sub,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Nghe nhạc",
+                                        tint = colors.primaryText,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                dismissButton = {
+                    if (activePreviewNote.hasMusic) {
+                        TextButton(
+                            onClick = {
+                                NowPlayingReader.openTrack(
+                                    context = context,
+                                    title = activePreviewNote.trackTitle.orEmpty(),
+                                    artist = activePreviewNote.trackArtist,
+                                    appName = activePreviewNote.musicApp
+                                )
+                            }
+                        ) {
+                            Text("Nghe nhạc", color = colors.primaryText, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        TextButton(onClick = { previewNoteFriend = null }) {
+                            Text("Đóng", color = colors.textSecondary)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val target = activePreviewFriend
+                            previewNoteFriend = null
+                            onAction(InboxAction.SelectFriendToChat(target))
+                        }
+                    ) {
+                        Text("Nhắn tin", color = colors.primaryText, fontWeight = FontWeight.Bold)
+                    }
                 }
             )
         }
@@ -587,6 +733,9 @@ private fun ActiveFriendsStoriesBar(
     val spacing = LokapTheme.spacing
     // Chữ lớn: chỉ còn vòng ảnh, nhãn ẩn (tên đọc qua contentDescription)
     val showLabels = !isLargeFont()
+    val sortedFriends = remember(friends) {
+        friends.sortedByDescending { it.note?.isActive() == true }
+    }
 
     LazyRow(
         modifier = Modifier
@@ -633,13 +782,13 @@ private fun ActiveFriendsStoriesBar(
             }
         }
 
-        items(items = friends, key = { it.id }) { friend ->
+        items(items = sortedFriends, key = { it.id }) { friend ->
+            val activeNote = remember(friend.note) { friend.note?.takeIf { it.isActive() } }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                // Có nhãn: mỗi mục rộng đều 56dp như cũ; chữ lớn ẩn nhãn thì co theo avatar
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom),
                 modifier = Modifier
-                    .then(if (showLabels) Modifier.width(56.dp) else Modifier)
+                    .then(if (showLabels) Modifier.widthIn(min = 60.dp, max = 82.dp) else Modifier)
                     .clip(RoundedCornerShape(12.dp))
                     .clickable { onSelectFriend(friend) }
                     .then(
@@ -647,15 +796,56 @@ private fun ActiveFriendsStoriesBar(
                         else Modifier.semantics { contentDescription = friend.displayName }
                     )
             ) {
+                if (activeNote != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceHigh,
+                        border = BorderStroke(
+                            width = 0.7.dp,
+                            color = if (activeNote.hasMusic) colors.primary.copy(alpha = 0.45f) else colors.outline.copy(alpha = 0.3f)
+                        ),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier.widthIn(max = 82.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            if (activeNote.hasMusic) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = colors.primaryText,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                            Text(
+                                text = activeNote.trackTitle?.takeIf { it.isNotBlank() } ?: activeNote.text,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = if (activeNote.hasMusic) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
                 AvatarRing(
                     avatarUrl = friend.avatarUrl,
                     displayName = friend.displayName,
-                    size = 52.dp
+                    size = 52.dp,
+                    hasNewPost = activeNote != null
                 )
                 if (showLabels) {
                     Text(
                         text = friend.displayName.split(" ").lastOrNull() ?: friend.displayName,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

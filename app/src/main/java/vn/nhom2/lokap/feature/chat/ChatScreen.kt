@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.toClipEntry
@@ -46,6 +47,7 @@ import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
 import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.readableOn
+import vn.nhom2.lokap.core.media.NowPlayingReader
 import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.popBackStackSafely
@@ -259,6 +261,33 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = spacing.md, vertical = spacing.xs)
+                )
+            }
+
+            val friendNote = remember(uiState.friend?.note) {
+                uiState.friend?.note?.takeIf { it.isActive() }
+            }
+            if (friendNote != null) {
+                val context = LocalContext.current
+                ChatFriendNoteBanner(
+                    friendName = uiState.friend?.displayName.orEmpty(),
+                    note = friendNote,
+                    hasCustomWallpaper = hasCustomWallpaper,
+                    onPlayMusic = if (friendNote.hasMusic) {
+                        {
+                            NowPlayingReader.openTrack(
+                                context = context,
+                                title = friendNote.trackTitle.orEmpty(),
+                                artist = friendNote.trackArtist,
+                                appName = friendNote.musicApp
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
 
@@ -524,6 +553,127 @@ private fun ChatTopBar(
                     tint = if (hasCustomWallpaper) Color.White.copy(alpha = 0.85f) else colors.textSecondary,
                     modifier = Modifier.size(26.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatFriendNoteBanner(
+    friendName: String,
+    note: ProfileNote,
+    hasCustomWallpaper: Boolean,
+    onPlayMusic: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (hasCustomWallpaper) {
+            colors.surface.copy(alpha = 0.86f)
+        } else {
+            colors.surfaceHigh.copy(alpha = 0.92f)
+        },
+        border = BorderStroke(
+            width = 0.8.dp,
+            color = if (note.hasMusic) colors.primary.copy(alpha = 0.38f) else colors.outline.copy(alpha = 0.28f)
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(colors.primarySoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (note.hasMusic) Icons.Rounded.MusicNote else Icons.AutoMirrored.Rounded.Chat,
+                    contentDescription = null,
+                    tint = colors.onPrimarySoft,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                if (note.hasMusic) {
+                    val trackLine = buildString {
+                        append(note.trackTitle.orEmpty())
+                        if (!note.trackArtist.isNullOrBlank()) {
+                            append(" · ")
+                            append(note.trackArtist)
+                        }
+                    }
+                    Text(
+                        text = trackLine,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (note.text.isNotBlank()) {
+                    Text(
+                        text = if (note.hasMusic) note.text else "$friendName: ${note.text}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else if (!note.musicApp.isNullOrBlank()) {
+                    Text(
+                        text = "Đang nghe trên ${note.musicApp}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (onPlayMusic != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.primary,
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onPlayMusic)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Nghe bài hát",
+                            tint = colors.onPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Nghe",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.onPrimary
+                        )
+                    }
+                }
             }
         }
     }

@@ -286,14 +286,22 @@ internal fun ProfileHeaderSection(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val noteContext = LocalContext.current
                     if (activeNote != null || uiState.isMe) {
                         ProfileNoteBubble(
                             note = activeNote,
                             isMe = uiState.isMe,
-                            onClick = if (uiState.isMe) {
-                                { onAction(ProfileAction.OpenNoteSheet) }
-                            } else {
-                                null
+                            onClick = when {
+                                uiState.isMe -> ({ onAction(ProfileAction.OpenNoteSheet) })
+                                activeNote?.hasMusic == true -> ({
+                                    NowPlayingReader.openTrack(
+                                        context = noteContext,
+                                        title = activeNote.trackTitle.orEmpty(),
+                                        artist = activeNote.trackArtist,
+                                        appName = activeNote.musicApp
+                                    )
+                                })
+                                else -> null
                             }
                         )
                     }

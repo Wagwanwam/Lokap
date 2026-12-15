@@ -123,16 +123,15 @@ jobs:
           TITLE="Lokap (${BUILD_TYPE}) — Build #${GITHUB_RUN_NUMBER}"
           NOTES="Bản build #${GITHUB_RUN_NUMBER} từ nhánh ${GITHUB_REF_NAME} (commit ${GITHUB_SHA:0:7})."
           APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_NAME}"
-          cat <<EOF > version.json
-          {
-            "versionCode": ${GITHUB_RUN_NUMBER},
-            "versionName": "1.0.${GITHUB_RUN_NUMBER}",
-            "apkUrl": "${APK_URL}",
-            "notes": "${NOTES}"
-          }
-          EOF
+          jq -n \
+            --argjson code "${GITHUB_RUN_NUMBER}" \
+            --arg name "1.0.${GITHUB_RUN_NUMBER}" \
+            --arg url "${APK_URL}" \
+            --arg notes "${NOTES}" \
+            '{versionCode: $code, versionName: $name, apkUrl: $url, notes: $notes}' > version.json
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA"
+            gh release delete-asset "$TAG" version.json -y >/dev/null 2>&1 || true
             gh release upload "$TAG" "$APK_NAME" version.json --clobber
           else
             gh release create "$TAG" "$APK_NAME" version.json --title "$TITLE" --notes "$NOTES" --prerelease --target "$GITHUB_SHA"

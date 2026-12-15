@@ -42,7 +42,8 @@ class ChatViewModel @Inject constructor(savedStateHandle: SavedStateHandle,
             combine(messages.observeChat(conversationId), social.graph) { result, graph -> result to graph }.collect { (result, graph) ->
                 latestChat = result.getOrNull()
                 val conv = latestChat?.conversation
-                val friend = conv?.friend
+                val rawFriend = conv?.friend
+                val friend = rawFriend?.let { graph.users[it.id] ?: it }
                 val canMessage = friend != null && graph.canMessageUser(friend.id)
                 val now = Instant.now()
                 val uid = auth.currentUser.value?.id.orEmpty()

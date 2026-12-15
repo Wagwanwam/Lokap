@@ -6,6 +6,7 @@ import android.content.Intent
 import android.media.MediaMetadata
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 
@@ -70,5 +71,51 @@ object NowPlayingReader {
             )
         }
         return null
+    }
+
+    fun openTrack(
+        context: Context,
+        title: String,
+        artist: String? = null,
+        appName: String? = null
+    ) {
+        val query = listOf(title.trim(), artist?.trim().orEmpty())
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+        if (query.isEmpty()) return
+        val encoded = Uri.encode(query)
+
+        val candidates: List<String> = when (appName?.trim()) {
+            "Spotify" -> listOf(
+                "spotify:search:$encoded",
+                "https://open.spotify.com/search/$encoded"
+            )
+            "YouTube Music" -> listOf(
+                "https://music.youtube.com/search?q=$encoded"
+            )
+            "Apple Music" -> listOf(
+                "https://music.apple.com/search?term=$encoded"
+            )
+            "Zing MP3" -> listOf(
+                "https://zingmp3.vn/tim-kiem/tat-ca?q=$encoded"
+            )
+            "NhacCuaTui" -> listOf(
+                "https://www.nhaccuatui.com/tim-kiem?q=$encoded"
+            )
+            "SoundCloud" -> listOf(
+                "https://soundcloud.com/search?q=$encoded"
+            )
+            else -> listOf(
+                "https://music.youtube.com/search?q=$encoded",
+                "https://open.spotify.com/search/$encoded"
+            )
+        }
+
+        for (uriString in candidates) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(intent) }.isSuccess) return
+        }
     }
 }
