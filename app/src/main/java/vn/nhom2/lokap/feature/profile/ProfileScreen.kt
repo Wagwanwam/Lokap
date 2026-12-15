@@ -789,8 +789,9 @@ private fun ProfileHeaderSection(
 /** Lối vào Bạn bè / Dấu chân / Dấu mộc / Album chung trên hồ sơ của mình: 4 ô bằng nhau, icon trên chữ dưới. */
 @Composable
 private fun ProfileShortcutRow(onAction: (ProfileAction) -> Unit, onOpenTrips: () -> Unit) {
+    // Nhãn dài ("Album chung") xuống 2 dòng; 4 ô luôn cao bằng nhau
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         ProfileShortcutTile(
@@ -834,6 +835,7 @@ private fun ProfileShortcutTile(
         color = colors.surface.copy(alpha = 0.7f),
         border = BorderStroke(0.7.dp, colors.outline.copy(alpha = 0.2f)),
         modifier = modifier
+            .fillMaxHeight()
             .heightIn(min = 64.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(role = Role.Button, onClickLabel = "Mở $label", onClick = onClick)
@@ -853,7 +855,8 @@ private fun ProfileShortcutTile(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.textPrimary,
-                maxLines = 1,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
