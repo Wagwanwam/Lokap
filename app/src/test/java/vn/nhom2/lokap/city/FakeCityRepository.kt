@@ -13,6 +13,8 @@ import vn.nhom2.lokap.domain.city.HistoryItem
 import vn.nhom2.lokap.domain.city.HistoryLoad
 import vn.nhom2.lokap.domain.city.HistoryReport
 import vn.nhom2.lokap.domain.city.HistoryStatus
+import vn.nhom2.lokap.domain.city.PlaceProfile
+import vn.nhom2.lokap.domain.model.Landmark
 import vn.nhom2.lokap.domain.city.YearKind
 import vn.nhom2.lokap.domain.city.YearSpan
 
@@ -120,6 +122,29 @@ class FakeCityRepository(
     override suspend fun dismissReport(report: HistoryReport): Result<Unit> {
         reports.value = reports.value - report
         return Result.success(Unit)
+    }
+
+    // ---------- Đợt 4b ----------
+    val profiles = MutableStateFlow<Map<String, PlaceProfile>>(emptyMap())
+    val createdSuccessors = mutableListOf<Pair<String, String>>()
+
+    override fun observeProfiles(): Flow<Map<String, PlaceProfile>> = profiles
+    override fun observeProfile(landmarkId: String): Flow<PlaceProfile?> = profiles.map { it[landmarkId] }
+
+    override suspend fun saveProfile(profile: PlaceProfile, note: String?): Result<Unit> {
+        if (!reviewer) return Result.failure(IllegalStateException("Chỉ người duyệt mới sửa được hồ sơ nơi"))
+        profiles.value = profiles.value + (profile.landmarkId to profile)
+        return Result.success(Unit)
+    }
+
+    override suspend fun createSuccessor(old: Landmark, oldProfile: PlaceProfile, newName: String): Result<String> {
+        if (!reviewer) return Result.failure(IllegalStateException("Chỉ người duyệt mới tạo được hồ sơ nơi kế tiếp"))
+        if (!oldProfile.status.isGone) return Result.failure(IllegalStateException("Đánh dấu nơi cũ đã đóng cửa trước"))
+        val id = old.id + "_2"
+        createdSuccessors += old.id to newName
+        profiles.value = profiles.value + (old.id to oldProfile.copy(successorId = id)) +
+            (id to PlaceProfile(id, predecessorId = old.id))
+        return Result.success(id)
     }
 
     private fun replace(id: String, block: (HistoryItem) -> HistoryItem) {

@@ -123,6 +123,7 @@ import kotlinx.coroutines.withContext
 import java.time.Instant
 import vn.nhom2.lokap.core.image.ImageProcessor
 import vn.nhom2.lokap.core.image.StampRenderer
+import vn.nhom2.lokap.feature.city.CityPlaceSuggestion
 import vn.nhom2.lokap.domain.model.PhotoDecoration
 import java.io.File
 import vn.nhom2.lokap.core.designsystem.adaptive.FormMaxWidth
@@ -258,7 +259,16 @@ fun ComposerRoute(
             state = state,
             onAction = viewModel::onAction,
             onLocationClick = onLocationClick,
-            onAddToTrip = onAddToTrip?.let { addToTrip -> { addToTrip(imagePath) } }
+            onAddToTrip = onAddToTrip?.let { addToTrip -> { addToTrip(imagePath) } },
+            // Đợt 4b: gợi ý địa danh dùng lại vị trí vừa lấy; chọn thì như mở từ màn Địa danh
+            placeSuggestion = {
+                CityPlaceSuggestion(
+                    allowed = state.locationStatus == LocationAcquisitionState.READY &&
+                        state.locationLevel != LocationLevel.COUNTRY && !state.isLandmarkMode &&
+                        state.directRecipient == null && !state.isSubmitting,
+                    onPick = viewModel::initLandmark
+                )
+            }
         )
         // Lỗi gửi bài hiện ở đáy màn; nút Gửi đã mở lại để thử lần nữa
         SnackbarHost(
@@ -284,7 +294,9 @@ fun ComposerScreen(
     /** Khác null khi chưa có vị trí vì quyền/GPS: nhãn vị trí thành nút xin quyền lại. */
     onLocationClick: (() -> Unit)? = null,
     /** Khác null thì có nút "Thêm vào chuyến đi" cạnh Bạn bè / Công khai. */
-    onAddToTrip: (() -> Unit)? = null
+    onAddToTrip: (() -> Unit)? = null,
+    /** Thẻ gợi ý địa danh của feature/city, đặt dưới nhãn vị trí. */
+    placeSuggestion: (@Composable () -> Unit)? = null
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
@@ -370,6 +382,8 @@ fun ComposerScreen(
                         onClick = { onAction(ComposerAction.OnOpenPlaceSheet) }
                     )
                 }
+
+                placeSuggestion?.invoke()
 
                 Spacer(modifier = Modifier.weight(1f))
 

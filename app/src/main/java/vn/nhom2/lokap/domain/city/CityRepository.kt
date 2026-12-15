@@ -1,6 +1,7 @@
 package vn.nhom2.lokap.domain.city
 
 import kotlinx.coroutines.flow.Flow
+import vn.nhom2.lokap.domain.model.Landmark
 
 /** Mở một tư liệu: có thể đã bị rút hoặc không còn quyền xem (A06, mở từ thông báo cũ). */
 sealed interface HistoryLoad {
@@ -56,4 +57,20 @@ interface CityRepository {
     suspend fun report(item: HistoryItem, reason: String): Result<Unit>
 
     suspend fun dismissReport(report: HistoryReport): Result<Unit>
+
+    // ---------- Đợt 4b · hồ sơ nơi ----------
+
+    /** Mọi hồ sơ nơi (tối đa 500), theo landmarkId. */
+    fun observeProfiles(): Flow<Map<String, PlaceProfile>>
+
+    fun observeProfile(landmarkId: String): Flow<PlaceProfile?>
+
+    /** Người duyệt lưu hồ sơ kèm một dòng lịch sử. */
+    suspend fun saveProfile(profile: PlaceProfile, note: String?): Result<Unit>
+
+    /**
+     * Tạo địa danh kế tiếp ở cùng địa chỉ (mã VietMap + "#2") rồi nối hai hồ sơ: nơi cũ (đã đóng cửa, phá dỡ
+     * hoặc chuyển đi) trỏ tới nơi mới, nơi mới đang mở và trỏ ngược lại. Trả về id địa danh mới.
+     */
+    suspend fun createSuccessor(old: Landmark, oldProfile: PlaceProfile, newName: String): Result<String>
 }

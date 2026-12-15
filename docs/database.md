@@ -318,3 +318,19 @@ Index: `history (status, submittedAt)` phạm vi COLLECTION_GROUP cho hàng ch�
 Relay `sign-upload` nhận thêm `kind: history` và `kind: reshoot` (public_id là UUID bỏ gạch). Chưa deploy relay thì bản có relay sẽ báo "yêu cầu không hợp lệ" khi gửi tư liệu; chế độ Firebase Emulator dùng preset Unsigned như ảnh bài.
 
 Để sau: xoá tư liệu, phiếu báo sai và `cityQuota` khi xoá tài khoản (chờ Chuyến đi 2c gộp `account-deletion.js`); thông báo kết quả duyệt; làm mờ khuôn mặt hoặc biển số trong ảnh trước khi công khai.
+
+## Thành phố đổi thay · phần 4b (15/12/2026)
+
+Nơi cũ, tên cũ và gợi ý địa danh sau khi chụp.
+
+| Đường dẫn | Trường |
+| --- | --- |
+| `placeProfiles/{landmarkId}` | `names[{name, searchName, fromYear, toYear}] (≤ 10), status (open, closed, demolished, relocated, unverified), closedFrom, closedTo, successorId, predecessorId, source, radiusM (30–2000, mặc định 150), lastChangeId, updatedBy, updatedAt`. Ai đăng nhập cũng đọc; chỉ người duyệt ghi. Không có hồ sơ = đang mở, bán kính 150 m. |
+| `placeProfiles/{landmarkId}/changes/{changeId}` | `by, at, status, note`. Mỗi lần ghi hồ sơ phải kèm đúng một dòng lịch sử cùng lệnh ghi (rules ép `lastChangeId` mới và `existsAfter` / `getAfter`). Chỉ người duyệt đọc. |
+| `landmarks/{id}/history/{historyId}.placeNote` | Tuỳ chọn, ≤ 200 ký tự: người góp báo "nơi này đã đổi tên hoặc đóng cửa". Hiện trong hàng chờ duyệt; người duyệt tự sửa hồ sơ nơi, không có gì tự đổi. |
+
+- **Đóng cửa và nơi kế tiếp**: người duyệt đánh dấu nơi cũ đã đóng cửa (kèm năm), rồi "Tạo hồ sơ nơi kế tiếp" tạo một địa danh mới cùng địa chỉ (mã VietMap gốc + `#2`, nên không trùng id), và nối hai hồ sơ bằng `successorId` / `predecessorId` trong một lệnh ghi. Tư liệu cũ vẫn ở nơi cũ. Màn địa danh hiện nhãn "Đã đóng cửa từ 2019", tên theo thời kỳ, liên kết "Nay là" / "Trước đây"; nơi đã đóng không có nút mời ghé.
+- **Nơi cũ** (nút trên bản đồ): danh sách nơi đã đóng cửa, phá dỡ, chuyển đi hoặc có tên cũ; tìm không dấu theo tên hiện tại và tên cũ. Đọc tối đa 500 hồ sơ.
+- **Gợi ý địa danh sau khi chụp**: thẻ dưới nhãn vị trí ở màn soạn. Không gọi GPS thêm: dùng lại vị trí màn soạn vừa lấy (`LocationRepository.lastFix`, có `fixElapsedMs`). Chỉ hiện khi vị trí ≤ 2 phút, sai số ≤ 100 m, mức vị trí khác "Việt Nam", ảnh chưa gắn địa danh và không gửi riêng. Ứng viên: `khoảng cách − sai số ≤ radiusM`, bỏ nơi đã đóng cửa/phá dỡ/chuyển đi, tối đa 3, gần nhất trước. Không tự gắn, kể cả khi chỉ có một ứng viên. Bỏ qua thì các ứng viên đó ẩn tới khi tắt hẳn app. Tắt hẳn bằng công tắc "Gợi ý địa danh" trong Cài đặt (lưu trên máy). Chọn một ứng viên thì màn soạn chuyển sang chế độ địa danh như khi mở từ màn Địa danh (ảnh công khai).
+
+Để sau: người duyệt chưa có màn xem lịch sử `changes`; chưa gộp hai địa danh trùng; thông báo cho người góp khi hồ sơ nơi đổi theo ghi chú của họ.

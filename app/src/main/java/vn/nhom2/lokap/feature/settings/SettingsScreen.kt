@@ -2,6 +2,7 @@ package vn.nhom2.lokap.feature.settings
 
 import kotlinx.coroutines.launch
 import androidx.compose.material3.CircularProgressIndicator
+import vn.nhom2.lokap.feature.city.CityPlaceSuggestionSwitch
 import vn.nhom2.lokap.feature.auth.rememberGoogleSignInLauncher
 import vn.nhom2.lokap.feature.auth.GoogleSignInResult
 import vn.nhom2.lokap.domain.repository.ReauthMethod
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -427,6 +429,13 @@ fun SettingsScreen(
                         title = "Mức vị trí",
                         trailingText = uiState.defaultLocationLevel.labelVi,
                         onClick = { onAction(SettingsAction.OpenLocationLevelDialog) }
+                    )
+
+                    // Đợt 4b: thẻ gợi ý địa danh sau khi chụp (lưu trên máy)
+                    SettingsItemRow(
+                        icon = Icons.Rounded.Place,
+                        title = "Gợi ý địa danh",
+                        trailingContent = { CityPlaceSuggestionSwitch() }
                     )
 
                     // "Hiện Online" đã ẩn: app chưa có trạng thái online ở đâu nên công tắc không có tác dụng

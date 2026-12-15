@@ -44,6 +44,7 @@ import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -59,6 +60,10 @@ import vn.nhom2.lokap.domain.city.CityRepository
 import vn.nhom2.lokap.domain.city.HistoryItem
 import vn.nhom2.lokap.domain.city.HistoryStatus
 import vn.nhom2.lokap.domain.city.TimeMap
+import vn.nhom2.lokap.domain.city.PlaceProfile
+import vn.nhom2.lokap.domain.city.PlaceStatus
+import vn.nhom2.lokap.domain.model.Landmark
+import vn.nhom2.lokap.domain.repository.LandmarkRepository
 
 // ---------- Điểm vào từ màn của nhóm (một dòng gọi, không sửa ViewModel của màn đó) ----------
 
@@ -70,13 +75,37 @@ fun ProvideCityNavigator(navController: NavController, content: @Composable () -
     CompositionLocalProvider(LocalCityNavigator provides { route -> navController.navigateSingleTop(route) }, content = content)
 }
 
+/** Tình trạng nơi hiện dưới nút "Qua năm tháng": nhãn đóng cửa, tên cũ, nơi trước và sau (A05). */
+data class PlaceStatusView(
+    val profile: PlaceProfile,
+    val successor: Landmark?,
+    val predecessor: Landmark?
+) {
+    /** Có gì để hiện: hồ sơ đang mở, không tên cũ, không nơi trước/sau thì không hiện gì. */
+    val isVisible: Boolean get() = profile.status.isGone || profile.status == PlaceStatus.UNVERIFIED ||
+        profile.names.isNotEmpty() || successor != null || predecessor != null
+}
+
 @HiltViewModel
-class CityEntryViewModel @Inject constructor(repository: CityRepository) : ViewModel() {
+class CityEntryViewModel @Inject constructor(
+    repository: CityRepository,
+    landmarks: LandmarkRepository
+) : ViewModel() {
     private val landmarkId = MutableStateFlow<String?>(null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val approved: StateFlow<ApprovedHistory?> = landmarkId.filterNotNull()
         .flatMapLatest { repository.observeApproved(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val place: StateFlow<PlaceStatusView?> = landmarkId.filterNotNull()
+        .flatMapLatest { id -> repository.observeProfile(id) }
+        .combine(landmarks.landmarks) { profile, all ->
+            profile?.let { p ->
+                PlaceStatusView(p, all.firstOrNull { it.id == p.successorId }, all.firstOrNull { it.id == p.predecessorId })
+            }?.takeIf { it.isVisible }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun bind(id: String) {
@@ -102,16 +131,54 @@ private fun CityTimeMapEntry(
 ) {
     LaunchedEffect(landmarkId) { vm.bind(landmarkId) }
     val approved by vm.approved.collectAsStateWithLifecycle()
+    val place by vm.place.collectAsStateWithLifecycle()
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
     val count = approved?.let { if (it.items.isEmpty()) null else TimeMap.countLabel(it) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(spacing.xs)) {
+        place?.let { PlaceStatusBlock(it, navigate) }
+        EntryButton(count, modifier) { navigate(CityTimeMapRoute(landmarkId, landmarkName)) }
+    }
+}
+
+/** Nơi đã đóng cửa chỉ có nhãn và liên kết, không có nút mời ghé hay dẫn đường. */
+@Composable
+private fun PlaceStatusBlock(view: PlaceStatusView, navigate: (Route) -> Unit) {
+    val colors = LokapTheme.colors
+    val p = view.profile
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (p.status != PlaceStatus.OPEN) {
+            Text(p.statusLabel, style = MaterialTheme.typography.labelLarge,
+                color = if (p.status.isGone) colors.accentYellowStrong else colors.textSecondary)
+        }
+        if (p.names.isNotEmpty()) {
+            Text("Tên cũ: " + p.names.joinToString(" · ") { listOf(it.name, it.period).filter(String::isNotBlank).joinToString(" ") },
+                style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        }
+        view.successor?.let { next ->
+            Text("Nay là: ${next.name}", style = MaterialTheme.typography.labelLarge, color = colors.primary,
+                modifier = Modifier.clip(LokapTheme.shapes.pill).clickable(role = Role.Button) { navigate(Route.Landmark(id = next.id)) }
+                    .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 12.dp))
+        }
+        view.predecessor?.let { prev ->
+            Text("Trước đây: ${prev.name}", style = MaterialTheme.typography.labelLarge, color = colors.primary,
+                modifier = Modifier.clip(LokapTheme.shapes.pill).clickable(role = Role.Button) { navigate(Route.Landmark(id = prev.id)) }
+                    .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 12.dp))
+        }
+    }
+}
+
+@Composable
+private fun EntryButton(count: String?, modifier: Modifier, onClick: () -> Unit) {
+    val colors = LokapTheme.colors
+    val spacing = LokapTheme.spacing
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(LokapTheme.shapes.pill)
             .background(colors.surfaceHigh)
             .border(1.dp, colors.outline, LokapTheme.shapes.pill)
-            .clickable(role = Role.Button) { navigate(CityTimeMapRoute(landmarkId, landmarkName)) }
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = spacing.lg, vertical = spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.sm)

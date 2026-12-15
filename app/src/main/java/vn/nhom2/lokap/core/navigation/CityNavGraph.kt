@@ -5,6 +5,8 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
 import vn.nhom2.lokap.feature.city.ContributeRoute
+import vn.nhom2.lokap.feature.city.GhostPlacesRoute
+import vn.nhom2.lokap.feature.city.PlaceProfileRoute
 import vn.nhom2.lokap.feature.city.HistoryDetailRoute
 import vn.nhom2.lokap.feature.city.MyHistoryRoute
 import vn.nhom2.lokap.feature.city.ReviewRoute
@@ -23,7 +25,8 @@ fun NavGraphBuilder.cityGraph(navController: NavController) {
             onContribute = { navController.navigateSingleTop(CityContributeRoute(route.landmarkId, route.landmarkName)) },
             onOpenItem = { open(it.landmarkId, it.id) },
             onMine = { navController.navigateSingleTop(CityMineRoute) },
-            onReview = { navController.navigateSingleTop(CityReviewRoute) }
+            onReview = { navController.navigateSingleTop(CityReviewRoute) },
+            onEditPlace = { navController.navigateSingleTop(CityPlaceProfileRoute(route.landmarkId, route.landmarkName)) }
         )
     }
     composable<CityContributeRoute> {
@@ -53,4 +56,8 @@ fun NavGraphBuilder.cityGraph(navController: NavController) {
         )
     }
     composable<CityReviewRoute> { ReviewRoute(onBack = back, onOpenItem = open) }
+    composable<CityGhostRoute> {
+        GhostPlacesRoute(onBack = back, onOpen = { navController.navigateSingleTop(Route.Landmark(id = it)) })
+    }
+    composable<CityPlaceProfileRoute> { PlaceProfileRoute(onBack = back) }
 }

@@ -1049,12 +1049,13 @@ service cloud.firestore {
         && cityText(d.angle, 60) && cityText(d.story, 500)
         && cityOptional(d.originalAuthor, 100) && cityFilled(d.source, 200)
         && d.edition in ['original', 'restored', 'colorized']
-        && d.allowReshoot is bool;
+        && d.allowReshoot is bool
+        && cityOptional(d.placeNote, 200);
     }
 
     function historyKeys() {
       return ['landmarkId', 'authorId', 'author', 'imageUrl', 'imagePublicId', 'yearKind', 'yearFrom', 'yearTo',
-              'angle', 'story', 'originalAuthor', 'source', 'edition', 'allowReshoot', 'status', 'version',
+              'angle', 'story', 'originalAuthor', 'source', 'edition', 'allowReshoot', 'placeNote', 'status', 'version',
               'reviewedVersion', 'reviewNote', 'reviewedBy', 'reviewedAt', 'submittedAt', 'updatedAt',
               'withdrawnBy', 'withdrawReason'];
     }
@@ -1120,7 +1121,7 @@ service cloud.firestore {
         let d = request.resource.data;
         return resource.data.authorId == uid() && resource.data.status == 'needs_info'
           && changedKeys().hasOnly(['yearKind', 'yearFrom', 'yearTo', 'angle', 'story', 'originalAuthor', 'source',
-                                    'edition', 'allowReshoot', 'status', 'version', 'submittedAt', 'updatedAt'])
+                                    'edition', 'allowReshoot', 'placeNote', 'status', 'version', 'submittedAt', 'updatedAt'])
           && validHistoryContent(d)
           && d.status == 'pending' && d.version == resource.data.version + 1
           && d.submittedAt == request.time && d.updatedAt == request.time;
@@ -1175,6 +1176,46 @@ service cloud.firestore {
         && !exists(historyPath(request.resource.data.lastLandmarkId, request.resource.data.lastHistoryId))
         && getAfter(historyPath(request.resource.data.lastLandmarkId, request.resource.data.lastHistoryId))
              .data.authorId == uid();
+    }
+    // Hồ sơ nơi (Đợt 4b): tên theo thời kỳ, tình trạng, bán kính gợi ý, nơi trước/sau. Không đụng `landmarks`.
+    // Chỉ người duyệt sửa, mỗi lần sửa kèm một bản ghi `changes/{id}` trong cùng lệnh ghi.
+    function validPlaceProfile(d) {
+      let keys = ['names', 'status', 'closedFrom', 'closedTo', 'successorId', 'predecessorId', 'source', 'radiusM',
+                  'lastChangeId', 'updatedBy', 'updatedAt'];
+      return d.keys().hasOnly(keys) && d.keys().hasAll(keys)
+        && d.names is list && d.names.size() <= 10
+        && d.status in ['open', 'closed', 'demolished', 'relocated', 'unverified']
+        && (d.closedFrom == null || (d.closedFrom is int && d.closedFrom >= 1800 && d.closedFrom <= request.time.year()))
+        && (d.closedTo == null || (d.closedTo is int && d.closedFrom is int && d.closedTo >= d.closedFrom
+            && d.closedTo <= request.time.year()))
+        && (d.status != 'open' || (d.closedFrom == null && d.closedTo == null))
+        && (d.successorId == null || (d.successorId is string && d.successorId.size() <= 80))
+        && (d.predecessorId == null || (d.predecessorId is string && d.predecessorId.size() <= 80))
+        && cityText(d.source, 200)
+        && d.radiusM is int && d.radiusM >= 30 && d.radiusM <= 2000
+        && d.lastChangeId is string && d.lastChangeId.matches('^[0-9a-f]{32}$')
+        && d.updatedBy == uid() && d.updatedAt == request.time;
+    }
+
+    match /placeProfiles/{landmarkId} {
+      allow read: if signedIn();
+      allow create, update: if verified() && isReviewer()
+        && exists(docPath('landmarks', landmarkId))
+        && validPlaceProfile(request.resource.data)
+        && request.resource.data.successorId != landmarkId && request.resource.data.predecessorId != landmarkId
+        && (resource == null || request.resource.data.lastChangeId != resource.data.lastChangeId)
+        && existsAfter(/databases/$(database)/documents/placeProfiles/$(landmarkId)/changes/$(request.resource.data.lastChangeId));
+
+      match /changes/{changeId} {
+        allow read: if isReviewer();
+        allow create: if verified() && isReviewer() && changeId.matches('^[0-9a-f]{32}$')
+          && !exists(/databases/$(database)/documents/placeProfiles/$(landmarkId)/changes/$(changeId))
+          && request.resource.data.keys().hasOnly(['by', 'at', 'status', 'note'])
+          && request.resource.data.by == uid() && request.resource.data.at == request.time
+          && request.resource.data.status == getAfter(/databases/$(database)/documents/placeProfiles/$(landmarkId)).data.status
+          && cityOptional(request.resource.data.note, 300)
+          && getAfter(/databases/$(database)/documents/placeProfiles/$(landmarkId)).data.lastChangeId == changeId;
+      }
     }
     // ===== HẾT KHU THÀNH PHỐ =====
   }

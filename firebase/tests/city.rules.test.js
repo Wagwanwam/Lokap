@@ -34,7 +34,7 @@ const history = (uid, id, over = {}) => ({
   imagePublicId: `lokap/history/${uid}/${id}`,
   yearKind: 'range', yearFrom: 1995, yearTo: 1998,
   angle: 'Bờ Đông', story: 'Ảnh giấy của ba', originalAuthor: null, source: 'Album gia đình',
-  edition: 'original', allowReshoot: true,
+  edition: 'original', allowReshoot: true, placeNote: null,
   status: 'pending', version: 1,
   reviewedVersion: null, reviewNote: null, reviewedBy: null, reviewedAt: null,
   withdrawnBy: null, withdrawReason: null,
@@ -297,5 +297,57 @@ describe('4a · Báo sai', () => {
     await assertSucceeds(getDoc(doc(as('carol'), path(H1))));
     await assertFails(deleteDoc(doc(as('dung'), `${path(H1)}/historyReports/dung`)));
     await assertSucceeds(deleteDoc(doc(as('bob'), `${path(H1)}/historyReports/dung`)));
+  });
+});
+
+describe('4b · Hồ sơ nơi (tên cũ, đóng cửa, nơi kế tiếp)', () => {
+  const NEXT = 'vm_next000000000000000';
+  const C1 = 'c'.repeat(32);
+  const C2 = 'd'.repeat(32);
+  const profile = (over = {}) => ({
+    names: [{ name: 'Quán Gió', searchName: 'quan gio', fromYear: 1998, toYear: 2019 }],
+    status: 'closed', closedFrom: 2019, closedTo: null,
+    successorId: NEXT, predecessorId: null, source: 'Người dân xác nhận', radiusM: 150,
+    lastChangeId: C1, updatedBy: 'bob', updatedAt: serverTimestamp(), ...over
+  });
+  const save = (uid, data, change = data.lastChangeId, lm = LM) => {
+    const db = as(uid);
+    const batch = writeBatch(db);
+    batch.set(doc(db, `placeProfiles/${lm}`), { ...data, updatedBy: uid });
+    batch.set(doc(db, `placeProfiles/${lm}/changes/${change}`),
+      { by: uid, at: serverTimestamp(), status: data.status, note: 'Đóng cửa năm 2019' });
+    return batch.commit();
+  };
+
+  test('người duyệt tạo và sửa hồ sơ kèm lịch sử; ai đăng nhập cũng đọc', async () => {
+    await assertSucceeds(save('bob', profile()));
+    await assertSucceeds(getDoc(doc(as('dung'), `placeProfiles/${LM}`)));
+    await assertSucceeds(getDocs(collection(as('dung'), 'placeProfiles')));
+    await assertSucceeds(save('carol', profile({ lastChangeId: C2, closedTo: 2020 })));
+    await assertSucceeds(getDocs(collection(as('carol'), `placeProfiles/${LM}/changes`)));
+    await assertFails(getDocs(collection(as('dung'), `placeProfiles/${LM}/changes`)));
+  });
+
+  test('người thường không sửa được, kể cả người tạo địa danh', async () => {
+    await assertFails(save('dung', profile()));
+    await assertFails(save('alice', profile()));
+  });
+
+  test('thiếu bản ghi lịch sử, dùng lại mã lịch sử cũ hoặc dữ liệu sai bị từ chối', async () => {
+    await assertFails(setDoc(doc(as('bob'), `placeProfiles/${LM}`), profile()));
+    await assertSucceeds(save('bob', profile()));
+    await assertFails(save('bob', profile({ closedTo: 2021 })));
+    await assertFails(save('bob', profile({ lastChangeId: C2, status: 'gone' })));
+    await assertFails(save('bob', profile({ lastChangeId: C2, radiusM: 5 })));
+    await assertFails(save('bob', profile({ lastChangeId: C2, status: 'open' })));
+    await assertFails(save('bob', profile({ lastChangeId: C2, successorId: LM })));
+    await assertFails(save('bob', profile({ lastChangeId: C2, closedFrom: 2019, closedTo: 2010 })));
+    await assertFails(save('bob', profile({ lastChangeId: C2 }), C2, 'vm_missing000000000000'));
+    await assertSucceeds(save('bob', profile({ lastChangeId: C2, status: 'open', closedFrom: null, successorId: null })));
+  });
+
+  test('người góp ghi chú "đổi tên / đóng cửa" kèm tư liệu, không quá 200 ký tự', async () => {
+    await assertSucceeds(submit('alice', H1, { placeNote: 'Quán đóng năm 2019, nay là tiệm sách' }));
+    await assertFails(submit('alice', H2, { placeNote: 'x'.repeat(201) }));
   });
 });
