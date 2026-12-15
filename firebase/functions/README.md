@@ -156,7 +156,8 @@ the job, and a call after full success changes nothing (`auth/user-not-found` is
 Order (`src/account-deletion.js`):
 
 1. **Cloudinary** (needs `imagePublicId` before the posts go): delete the posts' public ids (batches of
-   ≤ 100) and everything under `lokap/posts/<uid>/` and `lokap/avatars/<uid>/` (Admin API, basic auth,
+   ≤ 100) and everything under `lokap/posts/<uid>/`, `lokap/avatars/<uid>/`, `lokap/history/<uid>/` and
+   `lokap/reshoot/<uid>/` (Admin API, basic auth,
    `invalidate=true`). A post id is chosen by its author and rules only check that `imagePublicId` ends
    with it, so ids in another user's folder or named `avatar_*` are skipped (`imagesSkipped`). Trip photos
    come from `trips/*/uploads` reserved in the user's name, never by folder: the folder is shared. A
@@ -171,21 +172,27 @@ Order (`src/account-deletion.js`):
    `friendChanges/<uid>`. Trip data: `tripInvites` from or to the user, `kept` and `receipts`, then for each
    `tripUsers/<uid>/trips` entry the user's tenures (photos, grants, requests), the grants and requests tied to
    them in other tenures, covers showing the user's photos (with print consents), `ballots`, `words`, `printRequests` addressed to the user, `uploads`, `transfers`, `joinRequests`, `members`, and that index entry last.
-5. Every subcollection of `users/<uid>` (private, devices, notifications, chatPreferences, quota…), then
+5. City data (Đợt 4): the user's history copies (group `history`, `authorId`) with the reports others filed
+   on them; reports the user filed (group `historyReports`, `reporterId`, plus one pass over the group by
+   document id for reports written before that field existed); `reshootRequests` the user sent (`fromId`)
+   or received (`toId`) with both replies (unreadable once the friendship is gone; the friend's reply image
+   stays in the friend's folder, as when a request is withdrawn); `cityQuota/<uid>`.
+6. Every subcollection of `users/<uid>` (private, devices, notifications, chatPreferences, quota…), then
    one transaction: delete `usernames/*` pointing to the uid and `users/<uid>`, write
    `deletedAccounts/<uid>` `{deletedAt: serverTimestamp}`.
-6. `auth.deleteUser(uid)`.
+7. `auth.deleteUser(uid)`.
 
 **Kept on purpose:** landmarks the user created (others' photos are tagged to them, `createdBy` keeps
-the uid); closed trips, their stages and other members' photos; report ballots (`posts/*/reports/*`, `landmarks/*/reports/*`, including ballots under the
+the uid) and place profiles they edited as a reviewer (`updatedBy`, `changes/*.by`); closed trips, their stages and other members' photos; report ballots (`posts/*/reports/*`, `landmarks/*/reports/*`, including ballots under the
 user's deleted posts, as in the app's `deletePostTree`). Replies sent by the other person retain their text, but lose `replyTo` when it quotes the deleted user's photo,
 including old embedded URLs and captions. **Not touched:** the `conversations/<pair>` document (members, readAt), the user's `votes` on other people's comments,
 the uid inside friends' `viewerIds` and their posts' `notificationReceipts/<uid>`, `pushDeliveries`
 receipts (no contents) and Cloudinary images counted in `imagesSkipped`.
 
 Firestore indexes the queries need (`test/account-deletion.test.js` checks the query shapes):
-collection-group single-field indexes on `comments.authorId` and `notifications.actorId`; the existing
-composite `reposts (uid ASC, createdAt DESC)` collection group; everything else uses automatic
+collection-group single-field indexes on `comments.authorId`, `notifications.actorId`, `history.authorId`
+and `historyReports.reporterId`; the existing composite `reposts (uid ASC, createdAt DESC)` collection
+group; everything else (including the `historyReports` pass by name) uses automatic
 single-field indexes. Until they are deployed those steps fail with 503 `incomplete`.
 
 **TwinShot (Đợt 5)** runs between `friendships` and `blocks` (step `twinShot`). Shots
@@ -228,7 +235,7 @@ static output of this project (that is why `public/.gitkeep` exists) and `cleanU
    Cloud Firestore APIs.
 2. Firebase Console → Authentication → Settings → **Authorized domains** → add `lokap-push.vercel.app`
    (the production domain). Without it the Google button fails with `auth/unauthorized-domain`.
-3. Deploy the two collection-group indexes above (from `Lokap/firebase`) before using delete-account.
+3. Deploy the collection-group indexes above (from `Lokap/firebase`) before using delete-account.
 4. Cloudinary Console → Settings → Upload → Upload presets → the app's preset → **Signing mode: Signed**,
    but only **after every phone runs the new APK** that asks `/api/sign-upload` first. Old APKs upload
    unsigned and would fail once the preset is Signed. After the switch nobody can upload with only the

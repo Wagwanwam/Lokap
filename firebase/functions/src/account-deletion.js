@@ -9,8 +9,14 @@ export const POST_PAGE_SIZE = 20;
 /** Report ballots stay under a deleted post by policy (same as the app's deletePostTree). */
 export const KEPT_POST_COLLECTIONS = Object.freeze(['reports']);
 
-/** Cloudinary folders that only ever hold this user's uploads (see CloudinaryUploader and api/sign-upload). */
-export const userImagePrefixes = (uid) => [`lokap/posts/${uid}/`, `lokap/avatars/${uid}/`];
+/**
+ * Cloudinary folders that only ever hold this user's uploads (see CloudinaryUploader and api/sign-upload):
+ * posts, avatar, city history copies (Đợt 4a) and reshoot replies (Đợt 4c). Friends' reshoot replies stay in
+ * their own folders, as when a request is withdrawn.
+ */
+export const userImagePrefixes = (uid) => [
+  `lokap/posts/${uid}/`, `lokap/avatars/${uid}/`, `lokap/history/${uid}/`, `lokap/reshoot/${uid}/`
+];
 
 // Only signed user layouts and legacy flat post ids belong to account cleanup.
 // A post's imagePublicId alone never establishes ownership of shared trip media.
@@ -42,7 +48,10 @@ export class AccountDeletionError extends Error {
  *
  * Order: verify no unclosed owned trips → Cloudinary (needs the posts' imagePublicId) → own posts → comments, reposts, sent messages,
  * caused notifications and reactions elsewhere → friendships (accepted: the friend's friendCount − 1 in the
- * same transaction) → blocks, feedExclusions, friendChanges → trip data → users/{uid} subcollections → one transaction
+ * same transaction) → TwinShot (open pairs ended, own shots, twinActive and twinClock) → blocks, feedExclusions,
+ * friendChanges → trip data → city data (history copies with the
+ * reports filed on them, reports the user filed, reshoot requests either way with their replies, cityQuota)
+ * → users/{uid} subcollections → one transaction
  * deleting usernames + users/{uid} and writing the deletedAccounts tombstone → Firebase Auth user.
  *
  * Kept on purpose: landmarks the user created (other people's photos hang on them) and report ballots
@@ -305,6 +314,50 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     return docs.length;
   }
 
+  /**
+   * Đợt 4 (Thành phố). History copies go with the reports others filed on them (reviewers would otherwise see
+   * reports for a copy that no longer exists). Reports the user filed are found by reporterId; ones written before
+   * that field existed are found by their id (= reporter uid) with one pass over the group.
+   * Reshoot requests the user sent or received are unreadable once the friendship is gone, so the whole request
+   * goes, with both replies. Landmarks and place profiles stay (other people's photos and history hang on them).
+   */
+  async function deleteCityData(uid) {
+    const counts = { history: 0, historyReports: 0, reshoots: 0 };
+    const history = db.collectionGroup('history').where('authorId', '==', uid).select().limit(POST_PAGE_SIZE);
+    for (;;) {
+      const { docs } = await history.get();
+      await Promise.all(docs.map((doc) => deleteTree(doc.ref)));
+      counts.history += docs.length;
+      if (docs.length < POST_PAGE_SIZE) break;
+    }
+    counts.historyReports = await deleteMatching(db.collectionGroup('historyReports').where('reporterId', '==', uid));
+    const legacy = db.collectionGroup('historyReports').select('reporterId').limit(PAGE_SIZE);
+    let last = null;
+    for (;;) {
+      const { docs } = await (last ? legacy.startAfter(last) : legacy).get();
+      const mine = docs.filter((doc) => doc.id === uid);
+      if (mine.length) {
+        const batch = db.batch();
+        for (const doc of mine) batch.delete(doc.ref);
+        await batch.commit();
+        counts.historyReports += mine.length;
+      }
+      if (docs.length < PAGE_SIZE) break;
+      last = docs.at(-1);
+    }
+    for (const field of ['fromId', 'toId']) {
+      const requests = db.collection('reshootRequests').where(field, '==', uid).select().limit(POST_PAGE_SIZE);
+      for (;;) {
+        const { docs } = await requests.get();
+        await Promise.all(docs.map((doc) => deleteTree(doc.ref)));
+        counts.reshoots += docs.length;
+        if (docs.length < POST_PAGE_SIZE) break;
+      }
+    }
+    await db.collection('cityQuota').doc(uid).delete();
+    return counts;
+  }
+
   async function deleteProfile(uid) {
     const userRef = db.collection('users').doc(uid);
     // private, devices, notifications, chatPreferences… (whatever exists, nested included)
@@ -322,7 +375,7 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     if (typeof uid !== 'string' || !uid) throw new TypeError('uid is required');
     const counts = {
       images: 0, imagesSkipped: 0, audio: 0, posts: 0, comments: 0, reposts: 0, messages: 0, notifications: 0,
-      reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0
+      reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0, history: 0, historyReports: 0, reshoots: 0
     };
     let step = 'trips';
     let cloudinaryState;
@@ -359,6 +412,8 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
       await db.collection('friendChanges').doc(uid).delete();
       step = 'tripData';
       counts.trips = await deleteTripData(uid);
+      step = 'city';
+      Object.assign(counts, await deleteCityData(uid));
       step = 'profile';
       await deleteProfile(uid);
       step = 'auth';

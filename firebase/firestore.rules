@@ -1405,9 +1405,10 @@ service cloud.firestore {
         && (resource.data.authorId == uid() || resource.data.status == 'approved' || isReviewer());
     }
 
-    // Phiếu báo sai của tư liệu đã duyệt: người duyệt đọc theo nhóm để xử lý.
+    // Phiếu báo sai của tư liệu đã duyệt: người duyệt đọc theo nhóm để xử lý; người báo tìm phiếu của chính mình
+    // (xoá tài khoản) bằng reporterId.
     match /{path=**}/historyReports/{reporterId} {
-      allow list: if isReviewer();
+      allow list: if isReviewer() || (signedIn() && resource.data.reporterId == uid());
     }
 
     match /landmarks/{landmarkId}/history/{historyId} {
@@ -1482,13 +1483,16 @@ service cloud.firestore {
       match /historyReports/{reporterId} {
         allow get: if signedIn() && (reporterId == uid() || isReviewer());
         allow create: if verified() && reporterId == uid()
-          && request.resource.data.keys().hasOnly(['landmarkId', 'historyId', 'reason', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['landmarkId', 'historyId', 'reporterId', 'reason', 'createdAt'])
+          && request.resource.data.reporterId == uid()
           && request.resource.data.landmarkId == landmarkId && request.resource.data.historyId == historyId
           && cityFilled(request.resource.data.reason, 300)
           && request.resource.data.createdAt == request.time
           && get(historyPath(landmarkId, historyId)).data.status == 'approved'
           && get(historyPath(landmarkId, historyId)).data.authorId != uid();
-        allow delete: if isReviewer();
+        // Người duyệt xử lý xong thì xoá. Người báo tự rút phiếu của mình (không có bộ đếm tự ẩn nên rút không
+        // làm lệch gì); xoá tài khoản trong app đi đường này.
+        allow delete: if isReviewer() || (signedIn() && reporterId == uid());
       }
     }
 

@@ -21,6 +21,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import vn.nhom2.lokap.data.local.ReportedPostStore
+import vn.nhom2.lokap.data.city.FirestoreCityRepository
 import vn.nhom2.lokap.data.remote.RelayClient
 import com.google.firebase.firestore.Query
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -478,6 +479,10 @@ class FirebaseAuthRepository @Inject constructor(
         }
         val relationships = db.collection(Fs.FRIENDSHIPS).whereArrayContains(Fs.PAIR_USERS, uid)
             .get(Source.SERVER).await().documents
+        // Thành phố: lời nhờ "Chụp tiếp" chỉ tìm được khi còn là bạn, nên dọn trước khi xoá quan hệ.
+        val friends = relationships.filter { it.getString(Fs.STATUS) == Fs.ACCEPTED }
+            .mapNotNull { pair -> (pair.get(Fs.PAIR_USERS) as? List<*>)?.filterIsInstance<String>()?.firstOrNull { it != uid } }
+        FirestoreCityRepository.deleteAccountData(db, uid, friends)
         relationships.forEach { relationship ->
             val members = relationship.get(Fs.PAIR_USERS) as List<*>
             val other = members.filterIsInstance<String>().single { it != uid }
@@ -509,6 +514,8 @@ class FirebaseAuthRepository @Inject constructor(
             tx.delete(userRef.collection(Fs.PRIVATE).document(Fs.PROFILE))
             // Bộ đếm hạn mức địa danh: rules chỉ cho xoá cùng lệnh xoá hồ sơ
             tx.delete(userRef.collection("quota").document("landmarks"))
+            // Hạn mức gửi tư liệu Thành phố: cũng chỉ xoá được cùng lệnh xoá hồ sơ
+            tx.delete(db.collection("cityQuota").document(uid))
             tx.delete(userRef)
             // Bia mộ (rules bắt buộc kèm lệnh xoá hồ sơ): không ai tạo lại hồ sơ cho uid này để đưa số bạn về 0
             tx.set(db.collection("deletedAccounts").document(uid), mapOf("deletedAt" to FieldValue.serverTimestamp()))
