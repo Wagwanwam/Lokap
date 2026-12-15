@@ -54,6 +54,8 @@ interface TripQueue : TripPending {
 
 /** Mỗi lần chạy mới đều đọc lại bản ghi bền. Ghi checkpoint trước khi làm việc có tác dụng phụ. */
 class TripDelivery(private val remote: TripTransfer) {
+    private companion object { const val MAX_ATTEMPTS = 5 }
+
     suspend fun run(initial: TripDraft, valid: () -> Boolean, save: suspend (TripDraft) -> Unit) {
         if (!initial.scheduled || !valid()) return
         var row = initial
@@ -74,6 +76,11 @@ class TripDelivery(private val remote: TripTransfer) {
                 return
             }
             checkGate()
+            // Có thể bị ngắt ở lần cuối. Đối soát biên nhận trước khi dừng tự gửi.
+            if (row.attempts >= MAX_ATTEMPTS) {
+                checkpoint(row.copy(status=DraftStatus.FAILED))
+                return
+            }
             val moved = row.boundStage != null && (row.boundStage != row.stage || row.boundIntake != row.intake)
             checkpoint(row.copy(status=DraftStatus.SENDING, attempts=row.attempts+1,
                 lastAttempt=System.currentTimeMillis(), boundStage=row.stage, boundIntake=row.intake,
@@ -95,11 +102,11 @@ class TripDelivery(private val remote: TripTransfer) {
             throw e
         } catch (e: Exception) {
             if (!valid()) return
-            val attempts = maxOf(initial.attempts+1,row.attempts)
+            val attempts = maxOf(initial.attempts+1,row.attempts).coerceAtMost(MAX_ATTEMPTS)
             val status = when {
                 e is TripDenied && e.reason == TripGate.LOCKED -> DraftStatus.LOCKED
                 e is TripDenied -> DraftStatus.REMOVED
-                e is IOException && attempts < 5 -> DraftStatus.QUEUED
+                e is IOException && attempts < MAX_ATTEMPTS -> DraftStatus.QUEUED
                 else -> DraftStatus.FAILED
             }
             checkpoint(row.copy(status=status, attempts=attempts))

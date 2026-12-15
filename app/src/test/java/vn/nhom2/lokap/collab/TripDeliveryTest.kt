@@ -143,4 +143,23 @@ class TripDeliveryTest {
         assertNotEquals(old,row.media)
         assertEquals(listOf(row.media),sent)
     }
+
+    @Test fun D03_interruptedFifthAttemptChecksReceiptButNeverSendsASixth() = runTest {
+        row = row.copy(status=DraftStatus.SENDING,attempts=5,boundStage="A",boundIntake="round")
+        runOnce()
+        assertEquals(1,checks)
+        assertTrue(sent.isEmpty())
+        assertTrue(server.isEmpty())
+        assertEquals(DraftStatus.FAILED,row.status)
+        assertEquals(5,row.attempts)
+    }
+
+    @Test fun D03_interruptedFifthAttemptRecognizesCommittedPhoto() = runTest {
+        row = row.copy(status=DraftStatus.CONFIRMING,attempts=5,boundStage="A",boundIntake="round",url="saved")
+        server[row.media]="A"
+        runOnce()
+        assertEquals(DraftStatus.SENT,row.status)
+        assertEquals(1,checks)
+        assertTrue(sent.isEmpty())
+    }
 }

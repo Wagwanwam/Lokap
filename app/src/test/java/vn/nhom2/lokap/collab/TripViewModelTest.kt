@@ -186,4 +186,22 @@ class TripViewModelTest {
         assertEquals(DraftStatus.QUEUED,reopened.ui.value.drafts.single().status)
         assertTrue(repo.stored.isEmpty())
     }
+
+    @Test fun D03_otherScreenRemovingADraftClearsItsSelection() {
+        val first = opened("photo.jpg")
+        val key = first.ui.value.selection.single().id
+        val second = TripViewModel(repo,auth,repo)
+        second.onAction(TripAction.Stop(key,true))
+        assertTrue(first.ui.value.drafts.isEmpty())
+        assertTrue(first.ui.value.selection.isEmpty())
+    }
+
+    @Test fun D03_otherScreenQueuingADraftDoesNotLeaveASendButton() {
+        val first = opened("photo.jpg")
+        val draft = first.ui.value.drafts.single()
+        val second = TripViewModel(repo,auth,repo)
+        second.onAction(TripAction.Retry(draft,album.target(),"hue"))
+        assertEquals(DraftStatus.QUEUED,first.ui.value.drafts.single().status)
+        assertTrue(first.ui.value.selection.isEmpty())
+    }
 }

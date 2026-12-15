@@ -960,8 +960,11 @@ service cloud.firestore {
         allow list: if owner();
         allow create: if apply(request.resource.data);
         allow update: if decide(request.resource.data) ||
-          (apply(request.resource.data) && get(docPath('tripInvites',request.resource.data.inviteId)).data.createdAt >
-            (resource.data.status == 'pending' ? resource.data.requestedAt : resource.data.decidedAt));
+          // Chỉ lời mời đích danh hợp lệ trong apply mới được thay yêu cầu QR đang chờ bằng approved.
+          (apply(request.resource.data) && (
+            (resource.data.status == 'pending' && request.resource.data.status == 'approved') ||
+            get(docPath('tripInvites',request.resource.data.inviteId)).data.createdAt >
+              (resource.data.status == 'pending' ? resource.data.requestedAt : resource.data.decidedAt)));
       }
       // Nhãn tối thiểu để chọn chặng. Thông tin hành trình cũ ở details, không gắn vào nhãn.
       match /stages/{s} {

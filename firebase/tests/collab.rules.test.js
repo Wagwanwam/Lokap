@@ -453,3 +453,27 @@ test('D03 biên nhận riêng theo mã ảnh chỉ ghi kèm ảnh, vẫn đối 
   await ok(getDoc(doc(b,receipt)));
   await deny(deleteDoc(doc(b,receipt)));
 });
+
+test('C1 lời mời đích danh còn hạn dùng được khi đã quét QR sau lúc được mời',async()=>{
+  await setup();
+  const b=as('binh'), qr='f'.repeat(64);
+  await seed({[inv]:ticket('binh'),['tripInvites/'+qr]:ticket()});
+  await ok(setDoc(R(b,join),{...pending,inviteId:qr,joinId:k,requestedAt:now()}));
+  await deny(getDoc(doc(b,root)));
+  await deny(accept(b,'editor'));
+  await ok(accept(b));
+  const seatDoc=await ok(getDoc(R(b,member)));
+  if(seatDoc.data().role!=='contributor' || seatDoc.data().joinId!==j) throw Error('sai lần vào');
+  await deny(accept(b));
+});
+test('C1 vẫn chặn lời mời cũ sau khi chủ từ chối QR hoặc thu hồi trước khi đồng ý',async()=>{
+  await setup();
+  const b=as('binh'), a=as('an'), qr='f'.repeat(64);
+  await seed({[inv]:ticket('binh'),['tripInvites/'+qr]:ticket()});
+  await ok(setDoc(R(b,join),{...pending,inviteId:qr,joinId:k,requestedAt:now()}));
+  await seed({[inv]:{...ticket('binh'),revoked:true}});
+  await deny(accept(b));
+  await seed({[inv]:ticket('binh')});
+  await ok(updateDoc(R(a,join),{status:'rejected',decidedAt:now()}));
+  await deny(accept(b));
+});

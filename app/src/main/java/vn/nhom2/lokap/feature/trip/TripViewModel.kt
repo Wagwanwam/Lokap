@@ -99,8 +99,17 @@ class TripViewModel @Inject constructor(
                 .collect { (rows,targets) ->
                     if (auth.currentUser.value?.id != uid) return@collect
                     val sent = rows.any { it.status == DraftStatus.SENT }
-                    state.update { it.copy(drafts=rows.filter { row -> row.status != DraftStatus.SENT },
-                        targets=targets,notice=if (sent) "Đã gửi ảnh" else it.notice) }
+                    val byKey = rows.associateBy { it.key }
+                    state.update { ui ->
+                        // Room có thể chưa phát đủ các ảnh vừa chọn trong cùng một lượt.
+                        val previous = ui.drafts.mapTo(mutableSetOf()) { it.key }
+                        val selected = ui.selection.filter { image ->
+                            val row = byKey[image.id]
+                            if (row == null) image.id !in previous else row.status == DraftStatus.LOCAL
+                        }
+                        ui.copy(drafts=rows.filter { it.status != DraftStatus.SENT },selection=selected,
+                            targets=targets,notice=if (sent) "Đã gửi ảnh" else ui.notice)
+                    }
                 }
         }
         viewModelScope.launch {
