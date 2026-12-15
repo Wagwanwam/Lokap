@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Public
@@ -59,6 +60,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -167,6 +170,13 @@ fun FeedScreen(
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
+
+    state.reportingPostId?.let { postId ->
+        ReportReasonDialog(
+            onDismiss = { onAction(FeedAction.OnDismissReport) },
+            onReport = { reason -> onAction(FeedAction.OnReport(postId, reason)) }
+        )
+    }
 
     state.pendingBlock?.let { target ->
         BlockUserDialog(
@@ -288,7 +298,9 @@ fun FeedScreen(
                         canRepost = state::canRepost,
                         commentsCountMap = state.commentsCountMap,
                         now = state.now,
-                        onAction = onAction
+                        onAction = onAction,
+                        isLoadingMore = state.isLoadingMoreExplore,
+                        currentUserId = state.currentUserId
                     )
                 }
             }
@@ -1052,12 +1064,27 @@ private fun TwitterExploreFeed(
     canRepost: (Post) -> Boolean,
     commentsCountMap: Map<String, Int>,
     now: java.time.Instant,
-    onAction: (FeedAction) -> Unit
+    onAction: (FeedAction) -> Unit,
+    isLoadingMore: Boolean = false,
+    currentUserId: String = ""
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
+    val listState = rememberLazyListState()
+    val currentOnAction by rememberUpdatedState(onAction)
+
+    // Cuộn tới gần cuối (còn 3 ô) thì xin trang cũ hơn; chỉ phát khi vừa chạm tới, không lặp khi đứng yên
+    LaunchedEffect(listState, posts.isEmpty()) {
+        if (posts.isEmpty()) return@LaunchedEffect
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 3
+        }.collect { nearEnd -> if (nearEnd) currentOnAction(FeedAction.OnExploreEndReached) }
+    }
 
     LazyColumn(
+        state = listState,
         // Màn rộng: cột bài không quá 600dp, căn giữa
         modifier = Modifier
             .fillMaxSize()
@@ -1211,9 +1238,71 @@ private fun TwitterExploreFeed(
                         isReposted = repostState.isMine,
                         count = repostState.count,
                         enabled = canRepost(post)
-                    ) { onAction(FeedAction.OnToggleRepost(post.id)) }
+                    ) { onAction(FeedAction.OnToggleRepost(post.id)) },
+                    headerTrailing = if (post.author.id != currentUserId) {
+                        {
+                            ExplorePostMenu(
+                                authorName = post.author.displayName,
+                                onReport = { onAction(FeedAction.OnOpenReport(post.id)) },
+                                onBlock = { onAction(FeedAction.OnBlockUser(post.author.id, post.author.displayName)) }
+                            )
+                        }
+                    } else {
+                        null
+                    }
                 )
             }
+            if (isLoadingMore) {
+                item(key = "explore_loading_more") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = spacing.md),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .semantics { contentDescription = "Đang tải thêm" },
+                            color = colors.primary,
+                            strokeWidth = 3.dp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** ⋯ trên bài người khác ở Khám phá: Báo cáo (chọn lý do) / Chặn. */
+@Composable
+private fun ExplorePostMenu(authorName: String, onReport: () -> Unit, onBlock: () -> Unit) {
+    val colors = LokapTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = "Tùy chọn bài viết",
+                tint = colors.textSecondary,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = colors.surfaceHigh
+        ) {
+            DropdownMenuItem(
+                text = { Text(text = "Báo cáo bài viết", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary) },
+                onClick = { expanded = false; onReport() },
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
+            DropdownMenuItem(
+                text = { Text(text = "Chặn $authorName", style = MaterialTheme.typography.bodyLarge, color = colors.error) },
+                onClick = { expanded = false; onBlock() },
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
         }
     }
 }

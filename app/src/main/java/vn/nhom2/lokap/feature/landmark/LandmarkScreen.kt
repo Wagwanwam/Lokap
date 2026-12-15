@@ -77,19 +77,21 @@ import vn.nhom2.lokap.core.navigation.popBackStackSafely
 import vn.nhom2.lokap.domain.model.Landmark
 import vn.nhom2.lokap.domain.model.LandmarkPhotoTab
 import vn.nhom2.lokap.domain.model.Post
-import vn.nhom2.lokap.domain.model.ReportReasons
 import vn.nhom2.lokap.domain.model.reactionTotal
+import vn.nhom2.lokap.feature.city.CityTimeMapEntry
+import vn.nhom2.lokap.feature.city.ProvideCityNavigator
 
 fun NavGraphBuilder.landmarkScreen(navController: NavController) {
     composable<Route.Landmark> {
-        LandmarkRoute(
+        // Nút "Qua năm tháng" (Đợt 4) mở màn Thành phố qua CompositionLocal, không đổi tham số của màn
+        ProvideCityNavigator(navController) { LandmarkRoute(
             onBackClick = { navController.popBackStackSafely() },
             onNavigateToPostDetail = { postId -> navController.navigateSingleTop(Route.PostDetail(id = postId)) },
             onNavigateToCamera = { id -> navController.navigateSingleTop(Route.LandmarkCamera(landmarkId = id)) },
             onNavigateToComposer = { path, id ->
                 navController.navigateSingleTop(Route.Composer(imagePath = path, landmarkId = id))
             }
-        )
+        ) }
     }
 }
 
@@ -276,6 +278,8 @@ private fun LandmarkContent(
                     provinceName = uiState.provinceName,
                     photoCount = uiState.totalPostCount
                 )
+
+                CityTimeMapEntry(landmarkId = landmark.id, landmarkName = landmark.name)
 
                 if (landmark.coverUrl != null && landmark.coverAttribution.isNotBlank()) {
                     // Canh phải theo mép ảnh bìa (≤ 560dp), không theo mép màn
@@ -724,45 +728,13 @@ private fun AttachPostSheet(posts: List<Post>, busy: Boolean, onAction: (Landmar
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReportLandmarkSheet(onAction: (LandmarkAction) -> Unit) {
-    val colors = LokapTheme.colors
-    val spacing = LokapTheme.spacing
-    val shapes = LokapTheme.shapes
-    ModalBottomSheet(
-        onDismissRequest = { onAction(LandmarkAction.OnDismissReport) },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = shapes.sheet,
-        containerColor = colors.surface,
-        contentColor = colors.textPrimary
-    ) {
-        // Máy thấp / chữ lớn: danh sách lý do cuộn được
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = spacing.lg, vertical = spacing.md),
-            verticalArrangement = Arrangement.spacedBy(spacing.md)
-        ) {
-            Text(text = "Báo cáo địa danh", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-            ReportReasons.forEach { reason ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(shapes.card)
-                        .background(colors.surfaceHigh)
-                        .border(1.dp, colors.outline, shapes.card)
-                        .clickable(role = Role.Button) { onAction(LandmarkAction.OnSubmitReport(reason)) }
-                        .padding(horizontal = spacing.lg, vertical = spacing.md),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(text = reason, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
-                }
-            }
-        }
-    }
+    ReportReasonDialog(
+        onDismiss = { onAction(LandmarkAction.OnDismissReport) },
+        onReport = { reason -> onAction(LandmarkAction.OnSubmitReport(reason)) },
+        title = "Báo cáo địa danh"
+    )
 }
 
 @Composable

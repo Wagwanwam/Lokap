@@ -56,9 +56,9 @@ class FeedComposerLogicTest {
     }
 
     // ViewModel nhận Repository; bản giả bọc đúng các store cũ nên hành vi tuần 2 không đổi
-    private fun feed() = FeedViewModel(FakePostRepository(), FakeSocialRepository(), FakeAuthRepository(), ContentTestRepository(), ContentTestRepository(), ContentTestRepository())
+    private fun feed() = FeedViewModel(FakePostRepository(), FakeSocialRepository(), FakeAuthRepository(), ContentTestRepository(), ContentTestRepository(), ContentTestRepository(), FakeSettingsRepository())
 
-    private fun composer() = ComposerViewModel(FakePostRepository(), FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository())
+    private fun composer() = ComposerViewModel(FakePostRepository(), FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository(), vn.nhom2.lokap.data.fake.FakeSocialRepository())
 
     // ---------- Feed ----------
 
@@ -149,7 +149,7 @@ class FeedComposerLogicTest {
 
     @Test
     fun `làm mới khi mất mạng thì hiện offline, vẫn giữ bài đã có`() {
-        val vm = FeedViewModel(OfflinePostRepository(), FakeSocialRepository(), FakeAuthRepository(), ContentTestRepository(), ContentTestRepository(), ContentTestRepository())
+        val vm = FeedViewModel(OfflinePostRepository(), FakeSocialRepository(), FakeAuthRepository(), ContentTestRepository(), ContentTestRepository(), ContentTestRepository(), FakeSettingsRepository())
         vm.onAction(FeedAction.OnRefresh)
         assertTrue(vm.uiState.value.isOffline)
         assertFalse(vm.uiState.value.isRefreshing)
@@ -160,7 +160,7 @@ class FeedComposerLogicTest {
     @Test
     fun `bài trong máy về muộn thì tắt màn chờ ngay, không đợi server`() {
         val repo = SlowCachePostRepository()
-        val vm = FeedViewModel(repo, FakeSocialRepository(), FakeAuthRepository(), ContentTestRepository(), ContentTestRepository(), ContentTestRepository())
+        val vm = FeedViewModel(repo, FakeSocialRepository(), FakeAuthRepository(), ContentTestRepository(), ContentTestRepository(), ContentTestRepository(), FakeSettingsRepository())
         assertTrue("Chưa có gì trong máy, đang hỏi server", vm.uiState.value.isLoading)
         repo.cache.value = SampleData.posts.take(3)
         assertFalse("Room đã có bài thì hiện ngay", vm.uiState.value.isLoading)
@@ -247,7 +247,7 @@ class FeedComposerLogicTest {
 
     @Test
     fun `gửi thất bại thì báo lỗi, mở lại nút Gửi và không quay về Camera`() = runBlocking {
-        val vm = ComposerViewModel(OfflinePostRepository(), FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository())
+        val vm = ComposerViewModel(OfflinePostRepository(), FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository(), vn.nhom2.lokap.data.fake.FakeSocialRepository())
         vm.onAction(ComposerAction.OnCaptionChange("mất mạng"))
         vm.onAction(ComposerAction.OnSendClick)
         val effect = withTimeoutOrNull(1000) { vm.effects.first() }
@@ -255,5 +255,32 @@ class FeedComposerLogicTest {
         assertFalse(vm.uiState.value.isSubmitting)
         assertTrue(vm.uiState.value.canSend)
         Unit
+    }
+    // ---------- Mục 23: Feed báo cáo bằng hộp chọn lý do ----------
+
+    @Test
+    fun feedReportSendsChosenReason() {
+        val reported = mutableListOf<Pair<String, String>>()
+        val repo = object : vn.nhom2.lokap.domain.repository.PostRepository by FakePostRepository() {
+            override suspend fun reportPost(postId: String, reason: String): Result<Unit> {
+                reported += postId to reason
+                return Result.success(Unit)
+            }
+        }
+        val vm = FeedViewModel(repo, FakeSocialRepository(), FakeAuthRepository(), ContentTestRepository(), ContentTestRepository(), ContentTestRepository(), FakeSettingsRepository())
+        vm.onAction(FeedAction.OnOpenReport("p1"))
+        assertEquals("p1", vm.uiState.value.reportingPostId)
+        vm.onAction(FeedAction.OnReport("p1", vn.nhom2.lokap.domain.model.ReportReasons[1]))
+        assertEquals(listOf("p1" to "Nhạy cảm"), reported)
+        assertNull(vm.uiState.value.reportingPostId)
+        assertTrue(reported.none { it.second == "Nội dung không phù hợp" })
+    }
+
+    @Test
+    fun feedReportDismissSendsNothing() {
+        val vm = feed()
+        vm.onAction(FeedAction.OnOpenReport("p1"))
+        vm.onAction(FeedAction.OnDismissReport)
+        assertNull(vm.uiState.value.reportingPostId)
     }
 }

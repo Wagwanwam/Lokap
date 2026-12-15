@@ -221,6 +221,15 @@ class FakePostRepository @Inject constructor() : PostRepository {
 
     override suspend fun refreshRegionPosts(level: String, code: String, limit: Long): Result<Boolean> = Result.success(false)
 
+    override suspend fun loadOlderPublicPosts(limit: Long): Result<Boolean> = Result.success(false)
+
+    override suspend fun unsentCount(): Int {
+        val me = SampleSocialData.getCurrentUser().id
+        return FakePostStore.posts.value.count {
+            it.author.id == me && (it.sendState == PostSendState.PENDING || it.sendState == PostSendState.FAILED)
+        }
+    }
+
     override suspend fun setPostLandmark(postId: String, landmark: Landmark?): Result<Unit> {
         val post = FakePostStore.posts.value.firstOrNull { it.id == postId }
             ?: return Result.failure(AppException("Bài đã bị xoá hoặc ẩn", AppException.Reason.NOT_FOUND))
@@ -301,7 +310,8 @@ class FakeSocialRepository @Inject constructor() : SocialRepository {
         val myId = SampleSocialData.getCurrentUser().id
         return SocialGraph(
             statuses = statuses.filterKeys { it != myId },
-            users = SampleSocialData.directoryUsers.filter { it.id != myId }.associateBy { it.id }
+            users = SampleSocialData.directoryUsers.filter { it.id != myId }.associateBy { it.id },
+            isLoaded = true
         )
     }
 

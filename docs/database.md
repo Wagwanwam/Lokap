@@ -72,7 +72,7 @@ toạ độ và cũng không lưu toạ độ gốc. Điểm cố định, khôn
 
 Khi mở trực tiếp một bài, tác giả đọc được bài của mình. Người khác cần không có chặn ở cả hai chiều, bài đang `active` và thỏa một trong hai điều kiện sau.
 
-- Đang là bạn và nằm trong `viewerIds`. Nếu có `acceptedAt` thì bài phải được tạo từ mốc kết bạn hiện tại trở đi.
+- Đang là bạn từ trước khi bài được tạo (`acceptedAt` ≤ `createdAt` của bài) và nằm trong `viewerIds`. Hủy bạn rồi kết bạn lại thì bài riêng cũ không mở lại, kể cả khi `viewerIds` chưa được dọn. Quan hệ cũ thiếu `acceptedAt` thì chỉ cần đang là bạn.
 - Bài công khai đã đến thời điểm `publicVisibleAt`.
 
 Cùng điều kiện áp dụng cho đọc từng bài và truy vấn danh sách. Firestore từ chối toàn bộ truy vấn nếu không chứng minh được quyền với từng tác giả, kể cả khi tên người xem vẫn còn trong `viewerIds`. Ứng dụng còn lọc dữ liệu đã lưu trên máy theo quan hệ đang có.
@@ -124,7 +124,7 @@ Ghi (tóm tắt `firestore.rules`):
 
 Firestore không join được nên danh sách người xem nằm sẵn trong bài:
 
-- Khi gửi, `UploadPostWorker` lấy danh sách bạn đã xác nhận từ máy chủ. Bài gửi riêng chỉ có tác giả và người nhận từ chat. Chế độ Toàn quốc không ghi GPS, tên tỉnh hay tọa độ hiển thị.
+- Khi gửi, `UploadPostWorker` lấy danh sách bạn đã xác nhận từ máy chủ. Bài gửi riêng chỉ có tác giả và người nhận từ chat. Chế độ Toàn quốc không ghi GPS, tên tỉnh hay tọa độ hiển thị; rules từ chối `private/location` của bài mức này.
 - Khi hủy kết bạn hoặc chặn, quy tắc thu hồi quyền ngay. Mỗi bên chỉ dọn danh sách trên bài do mình đăng, khi thao tác hoặc trong lần làm mới kế tiếp.
 - Khi tác giả làm mới bảng tin, `reconcileMyPosts` cập nhật thông tin tác giả và chỉ thu hẹp danh sách cũ. Ứng dụng loại người đã hết bạn hoặc có `acceptedAt` sau ngày đăng, kể cả trường hợp kết bạn lại. Dữ liệu cũ thiếu mốc thời gian cần được rà soát riêng. Bài công khai đến giờ vẫn tuân theo quy tắc công khai.
 - Người đọc tài liệu bài công khai vẫn nhận được cả trường `viewerIds`. Đây là danh sách được cấp quyền, không phải lịch sử xem ảnh.
@@ -266,3 +266,59 @@ nhưng thành công ghi chỉ được báo khi máy chủ xác nhận. Không t
 Kiểm thử luật: `firebase/tests/rules.test.js`. Kiểm thử Android opt-in:
 `LiveFirebaseSocialUiTest` dùng hai tài khoản test đã xác nhận email, thao tác UI thật và đối chiếu
 `Source.SERVER` (không chấp nhận cache hay lệnh ghi còn chờ). Mật khẩu chỉ truyền lúc chạy, không lưu trong mã nguồn.
+
+## Album Chuyến đi · phần 2a
+
+Trong phần này, `T` là `trips/{tripId}`, `J` là `T/tenures/{joinId}`. Mọi thao tác từ app cần phiên đã xác minh và hồ sơ. Đọc nội dung nhóm cần tư cách đang hoạt động và không có chặn hai chiều với chủ. Ảnh còn kiểm tra chặn với tác giả. Quyền cuối cùng do Firestore Rules trong KHU COLLAB kiểm tra.
+
+| Đường dẫn | Dữ liệu và điều kiện |
+|---|---|
+| `T` | `ownerId, title, startDate, endDate, zoneId, state, intakeId, createdAt`. Ngày dạng yyyy-MM-dd theo múi giờ của album. Khi tạo, `state=OPEN` và `intakeId=tripId`. Tạo đồng thời chủ, lần vào và chỉ mục. Thành viên đọc từng album. Chỉ chủ sửa tên, khoảng ngày và múi giờ. |
+| `tripUsers/{uid}/trips/{tripId}` | Chỉ lưu `tripId` để tra cứu album hoặc trạng thái xin vào. Chỉ UID đó được đọc. Chỉ mục còn sau khi rời, không cấp quyền đọc album. |
+| `tripInvites/{digest}` | `ownerId, tripId, targetUid, createdAt, revoked`. QR dùng 32 byte ngẫu nhiên, SHA-256 phần token mã hoá base64url, ID hex 64 ký tự. Token gốc chỉ hiện trong phiên. Coi cả digest là bí mật. Chủ liệt kê theo ownerId, người nhận theo targetUid. QR có targetUid rỗng, người quét có thể tra đúng mã. Không đưa tên, lịch trình, ảnh vào lời mời. |
+| `T/joinRequests/{uid}` | `inviteId, joinId, requestedAt, status` và `decidedAt` khi xử lý. Người xin đọc từng yêu cầu của mình. Chủ duyệt hoặc từ chối. Cả hai cách mời đều kiểm tra đúng đích, chặn, thu hồi và giờ máy chủ trước khi xin và khi duyệt. Hết hạn từ đúng 24 giờ. Yêu cầu hết hiệu lực có thể vẫn mang trạng thái pending nhưng không duyệt được. |
+| `T/members/{uid}`, `J` | Thành viên có `role, active, approvedAt, joinId` và `endedAt` khi rời. J chứa `uid, approvedAt` bất biến. Khi duyệt, cập nhật yêu cầu và ghi cả hai tài liệu trong cùng giao dịch. Chủ duy nhất là owner. Chủ đổi vai trò của người khác giữa editor, contributor, viewer. Vào lại cần lời mời mới sau khi rời và một joinId mới. |
+| `T/stages/{stageId}`, `…/details/place` | Chủ hoặc chủ biên tạo và sắp chặng. Nhãn chung gồm name, day, position, authorId, createdAt. Không ghi thông tin riêng trong nhãn. Địa điểm tuỳ chọn ghi riêng lúc tạo chặng, chỉ đọc trực tiếp nếu createdAt từ mốc vào của người xem. |
+| `T/uploads/{mediaId}` | Relay Admin giữ chỗ khi ký, gắn `uid, joinId, stageId, intakeId`. App không được đọc hoặc ghi trực tiếp. Giữ chỗ chưa chứng minh tệp đã tải thành công. |
+| `J/photos/{mediaId}` | `mediaId, authorId, stageId, intakeId, submittedAt, takenAt, mediaVersion, state, keepOnLeave, publicId, previewUrl`. Chủ, chủ biên và người góp có thể đăng cho chính lần vào của mình. Mốc gửi từ máy chủ, ngày chụp có thể trống. Tác giả chọn giữ ảnh hoặc rút ảnh. Khi rút chuyển active thành withdrawn và xoá URL, giữ ID để ngăn ghi lại. |
+| `J/historyRequests/{recipientJoinId}_{stageId}` | J của tác giả. Chủ xin xem theo chặng với `recipient, recipientJoin, stageId, createdAt`. Chỉ tác giả của lần vào đó đọc hoặc đóng yêu cầu. Thao tác này không tạo quyền. |
+| `J/grants/{mediaId}` | J của người nhận. Tác giả cấp hoặc rút từng ảnh cũ, lưu `authorJoin, recipientId, purpose=VIEW_GROUP, mediaVersion=1, updatedAt`. Không có URL. Không cấp quyền in, xuất hay công khai. |
+
+### Đọc ảnh và thu hồi quyền
+
+- Với mỗi lần vào của mỗi tác giả, lọc `state == active`, `submittedAt >= approvedAt` của người đọc, xếp theo submittedAt giảm dần. Nếu lần vào của tác giả đã kết thúc, thêm `keepOnLeave == true`. Hai chỉ mục ghép cho collection photos tương ứng nằm cuối mảng indexes.
+- Mỗi lần bấm xem thêm tăng giới hạn mỗi truy vấn từ 61 lên 121, 181… và đọc lại phần đầu. Số đếm là ảnh đã tải sau kiểm quyền và khử trùng theo mediaId. Không lưu tổng hoặc ảnh bìa trên album.
+- Đọc danh sách grants của lần vào hiện tại, sau đó đọc trực tiếp từng ảnh. Rules xét lại tác giả, trạng thái, chặn, phiên bản và mục đích. Không dùng giờ EXIF để phân quyền. App bỏ snapshot từ cache và không lưu ảnh nhóm vào bộ đệm Coil.
+- Chỉ gửi bản JPEG đã xử lý qua `/api/sign-trip-upload`, đường dẫn `lokap/trips/{tripId}/{mediaId}`, cấm ghi đè. Ký thất bại thì dừng. Ảnh không tạo post hoặc thông báo. URL Cloudinary công khai có thể được dùng bên ngoài sau khi rút quyền. Chưa có cơ chế xoá tệp mồ côi hoặc thu hồi URL. Chỉ dùng ảnh giả trong môi trường thử được phép.
+- Kiểm thử bằng `firebase/tests/collab.rules.test.js`, `firebase/functions/test/sign-trip-upload.test.js` và [kịch bản trên điện thoại](kiem-thu/collab-chuyen-di.md).
+
+## Thành phố đổi thay · phần 4a (15/12/2026)
+
+Tư liệu ảnh cũ của địa danh. Rules ở khu THÀNH PHỐ, test ở `firebase/tests/city.rules.test.js`.
+
+| Đường dẫn | Trường và luật |
+| --- | --- |
+| `reviewers/{uid}` | Tạo tay trên Firebase Console. Mỗi người chỉ `get` được document của chính mình; app dùng để hiện nút "Duyệt tư liệu". |
+| `landmarks/{landmarkId}/history/{historyId}` | `landmarkId, authorId, author{username, displayName, avatarUrl}, imageUrl, imagePublicId (lokap/history/<uid>/<historyId>), yearKind (exact, approx, range, unknown), yearFrom, yearTo, angle, story, originalAuthor, source, edition (original, restored, colorized), allowReshoot, status (pending, needs_info, approved, withdrawn), version, reviewedVersion, reviewNote, reviewedBy, reviewedAt, submittedAt, updatedAt, withdrawnBy, withdrawReason`. Không có trường vị trí nào. `historyId` là UUID bỏ gạch (32 ký tự hex) và cũng là public_id của ảnh. |
+| `landmarks/{landmarkId}/history/{historyId}/historyReports/{uid}` | `landmarkId, historyId, reason, createdAt`. Báo sai tư liệu đã duyệt: mỗi người một phiếu, không báo tư liệu của mình, không tự ẩn. Người duyệt đọc theo nhóm và xoá phiếu sau khi xử lý. |
+| `cityQuota/{uid}` | `windowStart, count, lastLandmarkId, lastHistoryId, updatedAt`. Tối đa 10 tư liệu mỗi 24 giờ, tăng trong cùng lệnh ghi tạo tư liệu. |
+
+Vòng đời một tư liệu:
+
+- **Gửi**: app chép ảnh chọn từ máy ra file tạm (`newImageDraft`), vẽ lại thành JPEG mới trong `filesDir/city/<uid>/` (giữ tỉ lệ, cạnh dài ≤ 1600, không còn EXIF/GPS). Nháp nằm trong Room riêng `city.db` (không đổi `LokapDatabase`), lọc theo `ownerUid`. Khi gửi, ảnh lên Cloudinary ở `lokap/history/<uid>/<historyId>`, rồi một giao dịch ghi tư liệu `pending, version 1` cùng hạn mức. Bài đăng gốc (nếu có) không đổi.
+- **Duyệt**: chỉ người có `reviewers/{uid}`, không duyệt tư liệu của mình. Lệnh duyệt ghi `reviewedVersion` = phiên bản đang xem; rules ép bằng `version` hiện tại nên tác giả vừa gửi bản mới thì lệnh duyệt bản cũ bị từ chối. `needs_info` phải có `reviewNote`.
+- **Bổ sung**: chỉ từ `needs_info`, tác giả sửa năm, nguồn, câu chuyện…, `version + 1`, về lại `pending`. Không đổi được ảnh (đổi ảnh thì góp tư liệu mới).
+- **Đã duyệt**: tác giả không sửa được nữa, chỉ rút được.
+- **Rút**: tác giả rút bất cứ lúc nào; người duyệt ẩn phải ghi lý do. Trạng thái cuối, không quay lại.
+
+Ai đọc được (`match /{path=**}/history/{historyId}`, áp cả cho truy vấn nhóm):
+
+- Đã duyệt: ai đăng nhập cũng đọc, trừ người bị chặn hai phía khi mở một tư liệu (`get`). Truy vấn danh sách không kiểm được chặn theo từng tác giả nên app lọc lại theo `SocialGraph.excludedUserIds`.
+- Chờ duyệt, cần bổ sung, đã rút: chỉ tác giả và người duyệt. Đã rút thì người ngoài bị từ chối ngay, kể cả khi mở từ liên kết cũ.
+- Thanh năm, bìa theo năm, so sánh và số đếm chỉ tính tư liệu đã duyệt (`TimeMap` trong `domain/city`). Năm trống hiện "Chưa có ảnh năm …" và gợi ý năm gần nhất, không lấy ảnh năm khác bù vào. Ảnh "Chưa rõ năm" ở nhóm riêng. Tải tối đa 200 tư liệu, nhiều hơn thì hiện "200+".
+
+Index: `history (status, submittedAt)` phạm vi COLLECTION_GROUP cho hàng chờ, `fieldOverrides` cho `history.authorId` phạm vi COLLECTION_GROUP cho "Tư liệu của tôi" (giống `comments.authorId`).
+
+Relay `sign-upload` nhận thêm `kind: history` và `kind: reshoot` (public_id là UUID bỏ gạch). Chưa deploy relay thì bản có relay sẽ báo "yêu cầu không hợp lệ" khi gửi tư liệu; chế độ Firebase Emulator dùng preset Unsigned như ảnh bài.
+
+Để sau: xoá tư liệu, phiếu báo sai và `cityQuota` khi xoá tài khoản (chờ Chuyến đi 2c gộp `account-deletion.js`); thông báo kết quả duyệt; làm mờ khuôn mặt hoặc biển số trong ảnh trước khi công khai.

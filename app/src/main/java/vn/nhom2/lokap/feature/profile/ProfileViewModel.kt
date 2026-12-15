@@ -29,7 +29,7 @@ import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.model.MapBubble
 import vn.nhom2.lokap.domain.model.MapBubbleType
 import vn.nhom2.lokap.domain.model.Post
-import vn.nhom2.lokap.domain.model.Province
+import vn.nhom2.lokap.domain.model.pickCover
 import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.AuthStoreException
@@ -132,19 +132,25 @@ class ProfileViewModel @Inject constructor(
                 val provinces = ProvinceCatalog.allProvinces
                 val provinceByCode = provinces.associateBy { it.code }
 
-                val published = snap.userPosts.filter {
+                val status = if (isMe) FriendStatus.NONE else snap.graph.statusOf(user.id)
+                val showFootprints = isMe || status == FriendStatus.FRIENDS
+                // Dấu chân: chỉ bài đã gửi, không tính bài gửi riêng; người lạ không thấy
+                val published = if (showFootprints) snap.userPosts.filter {
                     it.sendState == PostSendState.SENT && it.audience != Audience.DIRECT
-                }
+                } else emptyList()
+                val now = posts.now()
                 val postsByProvince = published
                     .mapNotNull { post -> post.location.provinceCode?.let(provinceByCode::get)?.let { it to post } }
                     .groupBy({ it.first }, { it.second })
 
                 val visitedProvinces = postsByProvince.map { (province, postsInProvince) ->
+                    val cover = pickCover(postsInProvince, now)
                     VisitedProvinceUi(
                         code = province.code,
                         name = province.name,
                         postCount = postsInProvince.size,
-                        photoUrls = postsInProvince.map { it.imageUrl }.take(4),
+                        photoUrls = (listOfNotNull(cover) + postsInProvince.filterNot { it.id == cover?.id })
+                            .take(4).map { it.imageUrl },
                         lat = province.lat,
                         lng = province.lng
                     )
@@ -161,7 +167,10 @@ class ProfileViewModel @Inject constructor(
                         isUserNotFound = false,
                         isMe = isMe,
                         user = user,
-                        friendStatus = if (isMe) FriendStatus.NONE else snap.graph.statusOf(user.id),
+                        friendStatus = status,
+                        showFootprints = showFootprints,
+                        selectedTab = if (!showFootprints && prev.selectedTab == ProfileTab.FOOTPRINTS)
+                            ProfileTab.PHOTOS else prev.selectedTab,
                         visitedProvincesCount = visitedProvinces.size,
                         totalProvincesCount = provinces.size,
                         postCount = snap.userPosts.size,
@@ -172,32 +181,19 @@ class ProfileViewModel @Inject constructor(
                         savedPosts = snap.saved,
                         repostedPosts = snap.reposted,
                         visitedProvinces = visitedProvinces,
-                        mapBubbles = provinceBubbles(published, provinces),
-                        landmarks = landmarksForMap(active, published, posts.now()).filter { it.postCount > 0 },
-                        mapCamera = if (prev.isLoading) initialCamera else prev.mapCamera
+                        mapBubbles = visitedProvinces.map { province ->
+                            MapBubble(
+                                id = "profile_prov_${province.code}", type = MapBubbleType.PROVINCE,
+                                code = province.code, label = province.name, lat = province.lat, lng = province.lng,
+                                postCount = province.postCount, coverImageUrl = province.photoUrls.firstOrNull(),
+                                hasFriendPosts = true
+                            )
+                        },
+                        landmarks = landmarksForMap(active, published, now).filter { it.postCount > 0 },
+                        mapCamera = if (prev.isLoading || prev.showFootprints != showFootprints) initialCamera else prev.mapCamera
                     )
                 }
             }
-        }
-    }
-
-    /** Bong bóng tỉnh trên bản đồ "Dấu chân": mỗi tỉnh có bài một bong bóng, ảnh bìa là bài mới nhất. */
-    private fun provinceBubbles(userPosts: List<Post>, provinces: List<Province>): List<MapBubble> {
-        val postsByProvince = userPosts.groupBy { it.location.provinceCode }
-        return provinces.mapNotNull { province ->
-            val provincePosts = postsByProvince[province.code].orEmpty()
-            if (provincePosts.isEmpty()) return@mapNotNull null
-            MapBubble(
-                id = "profile_prov_${province.code}",
-                type = MapBubbleType.PROVINCE,
-                code = province.code,
-                label = province.name,
-                lat = province.lat,
-                lng = province.lng,
-                postCount = provincePosts.size,
-                coverImageUrl = provincePosts.maxByOrNull { it.takenAt }?.imageUrl,
-                hasFriendPosts = true
-            )
         }
     }
 
@@ -233,35 +229,19 @@ class ProfileViewModel @Inject constructor(
             }
 
             is ProfileAction.SelectTab -> {
-                _uiState.update { it.copy(selectedTab = action.tab) }
+                _uiState.update {
+                    if (action.tab == ProfileTab.FOOTPRINTS && !it.showFootprints) it
+                    else it.copy(selectedTab = action.tab)
+                }
             }
 
             is ProfileAction.ClickPost -> {
                 _effects.trySend(ProfileEffect.NavigateToPostDetail(action.postId))
             }
 
-            is ProfileAction.ClickProvinceCard -> {
-                val targetProvince = _uiState.value.visitedProvinces.find { it.code == action.provinceCode }
-                if (targetProvince != null) {
-                    _uiState.update {
-                        it.copy(
-                            mapCamera = MapCameraState(
-                                centerLat = targetProvince.lat,
-                                centerLng = targetProvince.lng,
-                                zoom = 8.5f
-                            )
-                        )
-                    }
-                }
-                _effects.trySend(ProfileEffect.NavigateToRegionAlbum(action.provinceCode))
-            }
+            is ProfileAction.ClickProvinceCard -> openProvince(action.provinceCode, moveCamera = true)
 
-            is ProfileAction.ClickMapBubble -> {
-                val provinceCode = action.bubble.code
-                if (provinceCode != null) {
-                    _effects.trySend(ProfileEffect.NavigateToRegionAlbum(provinceCode))
-                }
-            }
+            is ProfileAction.ClickMapBubble -> action.bubble.code?.let { openProvince(it, moveCamera = false) }
 
             is ProfileAction.UpdateMapCamera -> {
                 _uiState.update { it.copy(mapCamera = action.camera) }
@@ -366,6 +346,19 @@ class ProfileViewModel @Inject constructor(
                     onFailure = { _effects.send(ProfileEffect.ShowMessage(it.message ?: "Không mở được cuộc trò chuyện")) }) }
             }
         }
+    }
+
+    private fun openProvince(code: String, moveCamera: Boolean) {
+        val state = _uiState.value
+        val userId = state.user?.id ?: return
+        if (!state.showFootprints) return
+        val province = state.visitedProvinces.firstOrNull { it.code == code } ?: return
+        if (moveCamera) {
+            _uiState.update {
+                it.copy(mapCamera = MapCameraState(centerLat = province.lat, centerLng = province.lng, zoom = 8.5f))
+            }
+        }
+        _effects.trySend(ProfileEffect.NavigateToRegionAlbum(code, userId))
     }
 
     /** Thao tác bạn bè với người đang xem: thành công hay lỗi đều báo một câu; trạng thái mới tự về qua graph. */

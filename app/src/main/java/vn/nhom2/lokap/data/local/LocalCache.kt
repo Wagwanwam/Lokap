@@ -16,6 +16,9 @@ import vn.nhom2.lokap.core.audio.VoiceRecorder
 import vn.nhom2.lokap.data.repository.clearSingletonImageCaches
 import vn.nhom2.lokap.data.worker.UploadPostWorker
 
+/** Thư mục trong cacheDir chứa ảnh đang hiện trên widget. */
+internal const val WIDGET_CACHE_DIR = "widget"
+
 /** Dữ liệu của người đang đăng nhập nằm trên máy. Đăng xuất / xoá tài khoản thì xoá sạch. */
 @Singleton
 class LocalCache @Inject constructor(
@@ -89,11 +92,15 @@ class LocalCache @Inject constructor(
 
 /**
  * Xoá ảnh nháp trong cacheDir: lokap_*.jpg (ảnh vừa chụp, ảnh đã lọc màu, ảnh đại diện tạm)
- * thư mục gallery/ (ảnh chép từ thư viện, còn nguyên EXIF có toạ độ GPS) và voice kèm ảnh.
+ * thư mục gallery/ (ảnh chép từ thư viện, còn nguyên EXIF có toạ độ GPS), voice kèm ảnh và ảnh bạn bè lưu cho widget.
  */
 internal fun deleteImageDrafts(cacheDir: File) {
     cacheDir.listFiles { file -> file.isFile && file.name.startsWith("lokap_") && file.name.endsWith(".jpg") }
         ?.forEach { it.delete() }
     File(cacheDir, "gallery").deleteRecursively()
     File(cacheDir, "voice").listFiles().orEmpty().forEach { VoiceRecorder.discardClip(cacheDir, it.absolutePath) }
+    File(cacheDir, WIDGET_CACHE_DIR).deleteRecursively()
 }
+
+/** File ảnh tạm có tên mà [deleteImageDrafts] nhận ra: app bị tắt giữa chừng thì đăng xuất vẫn dọn được. */
+internal fun newImageDraft(cacheDir: File): File = File.createTempFile("lokap_draft_", ".jpg", cacheDir)

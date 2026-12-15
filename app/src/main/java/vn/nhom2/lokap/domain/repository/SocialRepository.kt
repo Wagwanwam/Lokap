@@ -12,7 +12,9 @@ data class SocialGraph(
     /** Server creation time of the current received invitation, keyed by its sender. */
     val pendingRequestCreatedAt: Map<String, Instant> = emptyMap(),
     /** Ẩn nội dung ở cả hai phía. Chỉ người tự chặn mới có trạng thái BLOCKED trong Cài đặt. */
-    val excludedUserIds: Set<String> = emptySet()
+    val excludedUserIds: Set<String> = emptySet(),
+    /** false = chưa có danh sách nào được server xác nhận, khác với "không có bạn nào". */
+    val isLoaded: Boolean = false
 ) {
     fun statusOf(userId: String): FriendStatus = statuses[userId] ?: FriendStatus.NONE
 

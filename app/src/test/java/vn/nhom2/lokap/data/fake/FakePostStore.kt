@@ -3,12 +3,15 @@ package vn.nhom2.lokap.data.fake
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import vn.nhom2.lokap.domain.model.*
 object FakePostStore {
 
@@ -120,8 +123,16 @@ object FakePostStore {
         _posts.update { current -> current.filterNot { it.author.id == authorId } }
     }
 
-    /** Trả kho về dữ liệu mẫu (unit test dùng chung object này). */
+    /** Số lần gửi giả chưa kết thúc hẳn (kể cả đang huỷ dở); test kiểm tra resetForTest dọn sạch. */
+    internal fun activeSendsForTest(): Int = storeScope.coroutineContext[Job]?.children?.count { !it.isCompleted } ?: 0
+
+    /**
+     * Trả kho về dữ liệu mẫu (unit test dùng chung object này). Gọi trước Dispatchers.resetMain().
+     * Huỷ và CHỜ lần gửi giả còn treo dừng hẳn: nó chạy 1,5 giây thật trên Dispatchers.Default; nếu nó còn
+     * đang đánh thức collector lúc test gọi resetMain thì lỗi ném giữa vòng cập nhật StateFlow và kho kẹt luôn.
+     */
     internal fun resetForTest() {
+        runBlocking { storeScope.coroutineContext[Job]?.children?.forEach { it.cancelAndJoin() } }
         _posts.value = SampleData.posts
     }
 }

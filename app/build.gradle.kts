@@ -193,6 +193,9 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.work.runtime.ktx)
 
+    // Widget màn hình chính: ảnh mới nhất của bạn bè (mục 1)
+    implementation(libs.androidx.glance.appwidget)
+
     // Firebase: đăng nhập + Firestore
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.analytics)

@@ -21,13 +21,13 @@ import vn.nhom2.lokap.domain.model.AppSettingsData
 import vn.nhom2.lokap.domain.model.AccountContactData
 import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.repository.AuthRepository
+import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.domain.repository.AccountContactRepository
 import vn.nhom2.lokap.domain.repository.AuthStoreException
 import vn.nhom2.lokap.domain.repository.AppCacheRepository
 import vn.nhom2.lokap.domain.repository.DeviceSettingsRepository
 import vn.nhom2.lokap.domain.repository.SettingsRepository
 import vn.nhom2.lokap.domain.repository.SocialRepository
-import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.feature.auth.AuthValidators
 
 /**
@@ -291,14 +291,24 @@ class SettingsViewModel @Inject constructor(
             }
 
             SettingsAction.OpenLogoutDialog -> {
-                _uiState.update { it.copy(showLogoutDialog = true, logoutPendingSends = 0, logoutPendingDeletes = 0) }
-                // Báo trước những gì còn dở trên máy (ảnh chưa gửi sẽ huỷ, ảnh chờ xoá xoá tiếp khi đăng nhập lại)
                 viewModelScope.launch {
-                    val pending = posts?.unsyncedPosts() ?: return@launch
+                    // Đếm lỗi (Room hỏng): vẫn cho đăng xuất nhưng phải cảnh báo, vì đăng xuất xoá ảnh chờ gửi
+                    val unsent = if (posts == null) 0 else runCatching { posts.unsentCount() }.getOrNull()
+                    // Báo trước những gì còn dở trên máy (ảnh chờ xoá xoá tiếp khi đăng nhập lại)
+                    val pending = runCatching { posts?.unsyncedPosts() }.getOrNull()
                     _uiState.update {
-                        it.copy(logoutPendingSends = pending.pendingSends, logoutPendingDeletes = pending.pendingDeletes)
+                        it.copy(
+                            showLogoutDialog = true,
+                            unsentCount = unsent,
+                            logoutPendingSends = pending?.pendingSends ?: 0,
+                            logoutPendingDeletes = pending?.pendingDeletes ?: 0
+                        )
                     }
                 }
+            }
+
+            SettingsAction.WaitForUnsent -> {
+                _uiState.update { it.copy(showLogoutDialog = false) }
             }
 
             SettingsAction.DismissLogoutDialog -> {

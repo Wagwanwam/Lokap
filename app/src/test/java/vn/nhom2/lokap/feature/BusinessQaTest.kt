@@ -46,7 +46,7 @@ class BusinessQaTest {
             override val publicPosts = flowOf(listOf(sample("hn", "Hà Nội"), sample("dn", "Đà Nẵng")))
         }
         val vm = FeedViewModel(repo, FakeSocialRepository(), FakeAuthRepository(),
-            ContentTestRepository(), ContentTestRepository(), ContentTestRepository())
+            ContentTestRepository(), ContentTestRepository(), ContentTestRepository(), FakeSettingsRepository())
         assertEquals(2, vm.uiState.value.allPublicPosts.size)
         vm.onAction(FeedAction.OnSelectProvince("Đà Nẵng"))
         assertEquals(listOf("Đà Nẵng"), vm.uiState.value.explorePosts.map { it.location.provinceName })
@@ -55,7 +55,7 @@ class BusinessQaTest {
     private fun settings() = SettingsViewModel(
         FakeAuthRepository(), FakeSettingsRepository(), FakeSocialRepository(),
         TestDeviceSettingsRepository(), TestAppCacheRepository(),
-        PersistentAccountContactRepository(TestContactPreferences())
+        PersistentAccountContactRepository(TestContactPreferences()), FakePostRepository()
     )
 
     private fun countryDraft(audience: Audience) {
@@ -68,7 +68,7 @@ class BusinessQaTest {
                 return Result.success("qa")
             }
         }
-        val vm = ComposerViewModel(repo, FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository())
+        val vm = ComposerViewModel(repo, FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository(), vn.nhom2.lokap.data.fake.FakeSocialRepository())
         vm.initImagePath("local-qa.jpg")
         vm.onAction(ComposerAction.OnSelectAudience(audience))
         vm.onAction(ComposerAction.OnSendClick)

@@ -1,0 +1,365 @@
+package vn.nhom2.lokap.data.city
+
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
+import java.time.Year
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.tasks.await
+import java.io.File
+import vn.nhom2.lokap.data.remote.CloudinaryUploader
+import vn.nhom2.lokap.data.remote.toAppException
+import vn.nhom2.lokap.data.remote.toAuthorMap
+import vn.nhom2.lokap.data.remote.toUser
+import vn.nhom2.lokap.data.repository.retryListen
+import vn.nhom2.lokap.data.repository.watch
+import vn.nhom2.lokap.domain.city.ApprovedHistory
+import vn.nhom2.lokap.domain.city.CityRepository
+import vn.nhom2.lokap.domain.city.Edition
+import vn.nhom2.lokap.domain.city.HistoryAuthor
+import vn.nhom2.lokap.domain.city.HistoryContent
+import vn.nhom2.lokap.domain.city.HistoryDraft
+import vn.nhom2.lokap.domain.city.HistoryItem
+import vn.nhom2.lokap.domain.city.HistoryLoad
+import vn.nhom2.lokap.domain.city.HistoryReport
+import vn.nhom2.lokap.domain.city.HistoryStatus
+import vn.nhom2.lokap.domain.city.YearKind
+import vn.nhom2.lokap.domain.city.YearSpan
+import vn.nhom2.lokap.domain.repository.AppException
+import vn.nhom2.lokap.domain.repository.SocialRepository
+
+/**
+ * Tư liệu địa danh trên Firestore (`landmarks/{id}/history`). Truy vấn khớp rules khu THÀNH PHỐ:
+ * danh sách công khai luôn lọc `status == approved`, hàng chờ dùng truy vấn nhóm `status == pending`
+ * (chỉ người duyệt), "Tư liệu của tôi" dùng truy vấn nhóm theo `authorId`.
+ */
+@Singleton
+class FirestoreCityRepository @Inject constructor(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth,
+    private val social: SocialRepository,
+    private val drafts: CityDraftDao,
+    private val images: CityImageStore,
+    private val cloud: CloudinaryUploader
+) : CityRepository {
+
+    private val reviewerCache = ConcurrentHashMap<String, Boolean>()
+
+    private fun uidOrNull(): String? = auth.currentUser?.uid
+    private fun uid(): String = uidOrNull() ?: throw AppException("Hãy đăng nhập lại", AppException.Reason.NOT_SIGNED_IN)
+    private fun historyRef(landmarkId: String, id: String) =
+        db.collection(LANDMARKS).document(landmarkId).collection(HISTORY).document(id)
+
+    override fun observeApproved(landmarkId: String): Flow<ApprovedHistory> {
+        val query = db.collection(LANDMARKS).document(landmarkId).collection(HISTORY)
+            .whereEqualTo(STATUS, HistoryStatus.APPROVED.wire)
+            .limit(ApprovedHistory.LIMIT + 1L)
+        return query.watch().map { docs -> docs.mapNotNull { it.toHistory() } }
+            .combine(social.graph) { items, graph ->
+                // Rules không lọc được chặn trong truy vấn danh sách: app lọc lại
+                ApprovedHistory(
+                    items = items.take(ApprovedHistory.LIMIT).filterNot { it.author.id in graph.excludedUserIds },
+                    truncated = items.size > ApprovedHistory.LIMIT
+                )
+            }
+            .retryListen(ApprovedHistory.Empty)
+    }
+
+    override fun observeItem(landmarkId: String, historyId: String): Flow<HistoryLoad> =
+        historyRef(landmarkId, historyId).watch()
+            .map { snap -> snap.toHistory()?.let { HistoryLoad.Loaded(it) } ?: HistoryLoad.Gone }
+            .map { load ->
+                // Tư liệu đã rút chỉ tác giả còn mở được (để xem lý do); rules đã chặn người khác
+                if (load is HistoryLoad.Loaded && load.item.status == HistoryStatus.WITHDRAWN &&
+                    load.item.author.id != uidOrNull()) HistoryLoad.Gone else load
+            }
+            .onStart { emit(HistoryLoad.Loading) }
+            .catch { error ->
+                if (error is FirebaseFirestoreException && error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    emit(HistoryLoad.Gone)
+                } else throw error
+            }
+
+    override fun observeMine(): Flow<List<HistoryItem>> {
+        val uid = uidOrNull() ?: return flowOf(emptyList())
+        return db.collectionGroup(HISTORY).whereEqualTo(AUTHOR_ID, uid).limit(MINE_LIMIT)
+            .watch().map { docs -> docs.mapNotNull { it.toHistory() }.sortedByDescending { it.submittedAt } }
+            .retryListen(emptyList())
+    }
+
+    override fun observeDrafts(): Flow<List<HistoryDraft>> {
+        val uid = uidOrNull() ?: return flowOf(emptyList())
+        return drafts.observe(uid).map { list -> list.map { it.toDraft() } }
+    }
+
+    override fun observeQueue(): Flow<List<HistoryItem>> =
+        db.collectionGroup(HISTORY).whereEqualTo(STATUS, HistoryStatus.PENDING.wire)
+            .orderBy(SUBMITTED_AT, Query.Direction.ASCENDING).limit(QUEUE_LIMIT)
+            .watch().map { docs -> docs.mapNotNull { it.toHistory() } }
+
+    override fun observeReports(): Flow<List<HistoryReport>> =
+        db.collectionGroup(REPORTS).limit(QUEUE_LIMIT).watch()
+            .map { docs -> docs.mapNotNull { it.toReport() }.sortedBy { it.createdAt } }
+
+    override suspend fun isReviewer(): Boolean {
+        val uid = uidOrNull() ?: return false
+        reviewerCache[uid]?.let { return it }
+        val value = runCatching { db.collection(REVIEWERS).document(uid).get(Source.SERVER).await().exists() }
+            .getOrElse { if (it is CancellationException) throw it else return false }
+        reviewerCache[uid] = value
+        return value
+    }
+
+    override suspend fun createDraft(landmarkId: String, landmarkName: String, imageUri: String): Result<HistoryDraft> =
+        attempt("Không đọc được ảnh này") {
+            val uid = uid()
+            val id = newId()
+            val file = images.importDraft(uid, id, imageUri)
+            val draft = HistoryDraft(id, uid, landmarkId, landmarkName, file.absolutePath, HistoryContent(),
+                System.currentTimeMillis())
+            drafts.upsert(draft.toEntity())
+            draft
+        }
+
+    override suspend fun draft(id: String): HistoryDraft? = uidOrNull()?.let { drafts.get(id, it)?.toDraft() }
+
+    override suspend fun saveDraft(id: String, content: HistoryContent) {
+        val uid = uidOrNull() ?: return
+        val current = drafts.get(id, uid) ?: return
+        drafts.upsert(current.toDraft().copy(content = content, updatedAt = System.currentTimeMillis()).toEntity())
+    }
+
+    override suspend fun deleteDraft(id: String) {
+        val uid = uidOrNull() ?: return
+        drafts.get(id, uid)?.let { images.delete(it.imagePath) }
+        drafts.delete(id, uid)
+    }
+
+    override suspend fun submit(draftId: String): Result<String> = attempt("Chưa gửi được tư liệu, thử lại sau") {
+        val uid = uid()
+        val draft = drafts.get(draftId, uid)?.toDraft() ?: throw AppException("Nháp không còn trên máy")
+        draft.content.problem(Year.now().value)?.let { throw AppException(it) }
+        val file = File(draft.imagePath)
+        if (!file.exists()) throw AppException("Ảnh của nháp không còn trên máy, hãy chọn lại ảnh")
+        val quotaRef = db.collection(QUOTA).document(uid)
+        val quota = quotaRef.get(Source.SERVER).await()
+        val now = Timestamp.now()
+        if (quota.liveWindow(now) && (quota.getLong(COUNT) ?: 0) >= DAILY_LIMIT) {
+            throw AppException("Hôm nay bạn đã gửi đủ $DAILY_LIMIT tư liệu, mai gửi tiếp nhé")
+        }
+        val author = db.collection(USERS).document(uid).get(Source.SERVER).await().toUser()?.toAuthorMap()
+            ?: throw AppException("Chưa tải được hồ sơ của bạn")
+        // id tư liệu = id nháp: gửi lại sau lỗi mạng dùng lại đúng ảnh đã tải (Cloudinary không ghi đè)
+        val id = draft.id
+        val uploaded = cloud.uploadHistoryImage(file, uid, id)
+        val expected = "lokap/history/$uid/$id"
+        if (uploaded.publicId != expected || !uploaded.url.endsWith("/$expected.jpg")) {
+            throw AppException("Ảnh tải lên không đúng thư mục, thử lại sau")
+        }
+        val ref = historyRef(draft.landmarkId, id)
+        db.runTransaction { tx ->
+            check(auth.currentUser?.uid == uid) { "Phiên đăng nhập đã thay đổi" }
+            // Lần trước đã ghi xong nhưng mất phản hồi: không ghi lại, không tính hạn mức lần nữa
+            val exists = tx.get(ref).exists()
+            val q = tx.get(quotaRef)
+            if (!exists) {
+                val live = q.liveWindow(Timestamp.now())
+                tx.set(ref, newHistory(draft, uid, author, uploaded.url, expected))
+                tx.set(quotaRef, mapOf(
+                    "windowStart" to if (live) q.getTimestamp("windowStart") else FieldValue.serverTimestamp(),
+                    COUNT to if (live) (q.getLong(COUNT) ?: 0) + 1 else 1L,
+                    "lastLandmarkId" to draft.landmarkId,
+                    "lastHistoryId" to id,
+                    UPDATED_AT to FieldValue.serverTimestamp()
+                ))
+            }
+            null
+        }.await()
+        drafts.delete(draft.id, uid)
+        images.delete(draft.imagePath)
+        id
+    }
+
+    override suspend fun resubmit(item: HistoryItem, content: HistoryContent): Result<Unit> =
+        attempt("Chưa gửi lại được, thử lại sau") {
+            content.problem(Year.now().value)?.let { throw AppException(it) }
+            historyRef(item.landmarkId, item.id).update(
+                contentFields(content) + mapOf(
+                    STATUS to HistoryStatus.PENDING.wire,
+                    VERSION to item.version + 1L,
+                    SUBMITTED_AT to FieldValue.serverTimestamp(),
+                    UPDATED_AT to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+
+    override suspend fun review(item: HistoryItem, approve: Boolean, note: String?): Result<Unit> =
+        attempt("Tư liệu vừa được tác giả cập nhật hoặc đã có người duyệt, mở lại để xem bản mới") {
+            val uid = uid()
+            val text = note?.trim()?.takeIf { it.isNotEmpty() }
+            if (!approve && text == null) throw AppException("Ghi rõ cần bổ sung gì")
+            historyRef(item.landmarkId, item.id).update(mapOf(
+                STATUS to if (approve) HistoryStatus.APPROVED.wire else HistoryStatus.NEEDS_INFO.wire,
+                "reviewedVersion" to item.version.toLong(),
+                "reviewNote" to text,
+                "reviewedBy" to uid,
+                "reviewedAt" to FieldValue.serverTimestamp(),
+                UPDATED_AT to FieldValue.serverTimestamp()
+            )).await()
+        }
+
+    override suspend fun withdraw(item: HistoryItem, reason: String?): Result<Unit> = attempt("Chưa rút được, thử lại sau") {
+        val uid = uid()
+        val text = reason?.trim()?.takeIf { it.isNotEmpty() }
+        if (item.author.id != uid && text == null) throw AppException("Ghi lý do ẩn tư liệu")
+        historyRef(item.landmarkId, item.id).update(mapOf(
+            STATUS to HistoryStatus.WITHDRAWN.wire,
+            "withdrawnBy" to uid,
+            "withdrawReason" to text,
+            UPDATED_AT to FieldValue.serverTimestamp()
+        )).await()
+    }
+
+    override suspend fun report(item: HistoryItem, reason: String): Result<Unit> = attempt("Bạn đã báo tư liệu này rồi") {
+        val uid = uid()
+        val text = reason.trim()
+        if (text.isEmpty()) throw AppException("Ghi lý do báo sai")
+        historyRef(item.landmarkId, item.id).collection(REPORTS).document(uid).set(mapOf(
+            "landmarkId" to item.landmarkId,
+            "historyId" to item.id,
+            "reason" to text.take(HistoryContent.NOTE_MAX),
+            "createdAt" to FieldValue.serverTimestamp()
+        )).await()
+    }
+
+    override suspend fun dismissReport(report: HistoryReport): Result<Unit> = attempt("Chưa xoá được phiếu") {
+        historyRef(report.landmarkId, report.historyId).collection(REPORTS).document(report.reporterId).delete().await()
+    }
+
+    private suspend fun <T> attempt(denied: String, block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: FirebaseFirestoreException) {
+        Result.failure(
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) AppException(denied, cause = e)
+            else e.toAppException()
+        )
+    } catch (e: Exception) {
+        Result.failure(e.toAppException())
+    }
+
+    private fun DocumentSnapshot.liveWindow(now: Timestamp): Boolean {
+        val start = getTimestamp("windowStart") ?: return false
+        return start.seconds > now.seconds - DAY_SECONDS
+    }
+
+    companion object {
+        const val DAILY_LIMIT = 10
+        private const val DAY_SECONDS = 24 * 60 * 60L
+        private const val MINE_LIMIT = 200L
+        private const val QUEUE_LIMIT = 100L
+        private const val LANDMARKS = "landmarks"
+        private const val HISTORY = "history"
+        private const val REPORTS = "historyReports"
+        private const val REVIEWERS = "reviewers"
+        private const val QUOTA = "cityQuota"
+        private const val USERS = "users"
+        private const val STATUS = "status"
+        private const val AUTHOR_ID = "authorId"
+        private const val VERSION = "version"
+        private const val COUNT = "count"
+        private const val SUBMITTED_AT = "submittedAt"
+        private const val UPDATED_AT = "updatedAt"
+
+        /** UUID bỏ gạch, chữ thường: khớp `^[0-9a-f]{32}$` trong rules và relay. */
+        fun newId(): String = UUID.randomUUID().toString().replace("-", "")
+
+        internal fun contentFields(c: HistoryContent): Map<String, Any?> {
+            val years = c.years.normalized()
+            return mapOf(
+                "yearKind" to years.kind.wire,
+                "yearFrom" to years.from?.toLong(),
+                "yearTo" to years.to?.toLong(),
+                "angle" to c.angle.trim(),
+                "story" to c.story.trim(),
+                "originalAuthor" to c.originalAuthor.trim().takeIf { it.isNotEmpty() },
+                "source" to c.source.trim(),
+                "edition" to c.edition.wire,
+                "allowReshoot" to c.allowReshoot
+            )
+        }
+
+        /** Đủ mọi khoá rules yêu cầu (hasAll), kể cả các trường null; không có trường vị trí nào. */
+        internal fun newHistory(
+            draft: HistoryDraft, uid: String, author: Map<String, Any?>, imageUrl: String, publicId: String
+        ): Map<String, Any?> = contentFields(draft.content) + mapOf(
+            "landmarkId" to draft.landmarkId,
+            AUTHOR_ID to uid,
+            "author" to author,
+            "imageUrl" to imageUrl,
+            "imagePublicId" to publicId,
+            STATUS to HistoryStatus.PENDING.wire,
+            VERSION to 1L,
+            "reviewedVersion" to null,
+            "reviewNote" to null,
+            "reviewedBy" to null,
+            "reviewedAt" to null,
+            "withdrawnBy" to null,
+            "withdrawReason" to null,
+            SUBMITTED_AT to FieldValue.serverTimestamp(),
+            UPDATED_AT to FieldValue.serverTimestamp()
+        )
+
+        internal fun DocumentSnapshot.toHistory(): HistoryItem? {
+            if (!exists()) return null
+            val landmarkId = getString("landmarkId") ?: reference.parent.parent?.id ?: return null
+            @Suppress("UNCHECKED_CAST")
+            val author = get("author") as? Map<String, Any?> ?: emptyMap()
+            val authorId = getString(AUTHOR_ID) ?: return null
+            return HistoryItem(
+                id = id,
+                landmarkId = landmarkId,
+                author = HistoryAuthor(authorId, author["username"] as? String ?: "",
+                    author["displayName"] as? String ?: "", author["avatarUrl"] as? String),
+                imageUrl = getString("imageUrl") ?: return null,
+                content = HistoryContent(
+                    years = YearSpan(YearKind.of(getString("yearKind")), getLong("yearFrom")?.toInt(), getLong("yearTo")?.toInt()),
+                    angle = getString("angle").orEmpty(),
+                    story = getString("story").orEmpty(),
+                    originalAuthor = getString("originalAuthor").orEmpty(),
+                    source = getString("source").orEmpty(),
+                    edition = Edition.of(getString("edition")),
+                    allowReshoot = getBoolean("allowReshoot") ?: false
+                ),
+                status = HistoryStatus.of(getString(STATUS)),
+                version = getLong(VERSION)?.toInt() ?: 1,
+                reviewNote = getString("reviewNote"),
+                withdrawReason = getString("withdrawReason"),
+                submittedAt = getTimestamp(SUBMITTED_AT)?.toInstant()
+            )
+        }
+
+        private fun DocumentSnapshot.toReport(): HistoryReport? {
+            val landmarkId = getString("landmarkId") ?: return null
+            val historyId = getString("historyId") ?: return null
+            return HistoryReport(landmarkId, historyId, id, getString("reason").orEmpty(),
+                getTimestamp("createdAt")?.toInstant())
+        }
+    }
+}

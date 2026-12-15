@@ -26,6 +26,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import vn.nhom2.lokap.data.fake.*
 import vn.nhom2.lokap.data.local.PersistentAccountContactRepository
+import vn.nhom2.lokap.domain.model.PhotoWatermarkStamp
 import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.LocationLevel
 import vn.nhom2.lokap.domain.model.Post
@@ -208,32 +209,21 @@ class KiemThu1412Test {
         }
     }
 
-    private fun composer() = ComposerViewModel(composerPosts, FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository())
+    private fun composer() = ComposerViewModel(composerPosts, FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository(), vn.nhom2.lokap.data.fake.FakeSocialRepository())
         .apply { initImagePath("/cache/goc.jpg") }
 
-    @Test fun `muc 7 - chon khung thi anh gui di la anh da ve khung, gio chup doc tu anh goc`() = runTest(dispatcher) {
+    // Sau khi gộp wip (15/12): khung/dấu vẽ lúc tải lên (StampRenderer), nên bài giữ ảnh gốc (còn EXIF giờ chụp)
+    // và mang theo PhotoDecoration thay vì gửi một ảnh đã vẽ sẵn.
+    @Test fun `muc 7 - chon khung thi bai giu anh goc kem khung de ve luc tai len`() = runTest(dispatcher) {
         val vm = composer()
         vm.uiState.first { it.canSend }
-        val rendered = tmp.newFile("lokap_stamp_1.jpg")
-        vm.onAction(ComposerAction.OnSendStamped(rendered.path))
+        vm.onAction(ComposerAction.OnSelectStamp(PhotoWatermarkStamp.KODAK_FILM_35MM))
+        vm.onAction(ComposerAction.OnSendClick)
         advanceUntilIdle()
         val draft = drafts.single()
-        assertEquals(rendered.path, draft.imagePath)
-        assertEquals("/cache/goc.jpg", draft.captureSourcePath)
-        assertFalse("bản vẽ tạm được dọn sau khi vào hàng đợi", rendered.exists())
-    }
-
-    @Test fun `muc 7 - ve khung loi thi bao loi, khong lang le gui anh goc`() = runTest(dispatcher) {
-        val vm = composer()
-        vm.uiState.first { it.canSend }
-        val effects = mutableListOf<ComposerEffect>()
-        val job = launch { vm.effects.collect { effects += it } }
-        vm.onAction(ComposerAction.OnSendStamped(null))
-        advanceUntilIdle()
-        job.cancel()
-        assertTrue(drafts.isEmpty())
-        assertTrue(effects.any { it is ComposerEffect.ShowMessage })
-        assertFalse(vm.uiState.value.isSubmitting)
+        assertEquals("/cache/goc.jpg", draft.imagePath)
+        assertEquals(PhotoWatermarkStamp.KODAK_FILM_35MM, draft.decoration.stamp)
+        assertTrue(draft.decoration.enabled)
     }
 
     @Test fun `muc 7 - khong chon khung thi gui anh goc nhu cu`() = runTest(dispatcher) {
@@ -242,7 +232,7 @@ class KiemThu1412Test {
         vm.onAction(ComposerAction.OnSendClick)
         advanceUntilIdle()
         assertEquals("/cache/goc.jpg", drafts.single().imagePath)
-        assertNull(drafts.single().captureSourcePath)
+        assertFalse(drafts.single().decoration.enabled)
     }
 
     @Test fun `muc 9 - hen gio cong khai 3 ngay di vao bai gui`() = runTest(dispatcher) {

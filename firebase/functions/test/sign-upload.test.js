@@ -107,3 +107,18 @@ test('past 30 signatures a minute the caller gets 429', async () => {
   clock.now = 60_000;
   assert.equal((await call()).status, 200);
 });
+
+test('signs city history and reshoot uploads into the caller\'s own folders', async () => {
+  const { call } = harness();
+  const id = '0123456789abcdef0123456789abcdef';
+  for (const [kind, folder] of [['history', 'lokap/history/alice'], ['reshoot', 'lokap/reshoot/alice']]) {
+    const result = await call({ kind, publicId: id });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.folder, folder);
+    assert.equal(result.body.publicId, id);
+  }
+  for (const publicId of ['post-1', id.toUpperCase(), id + '0', '../bob/' + id, 'avatar_1765700000123']) {
+    assert.equal((await call({ kind: 'history', publicId })).status, 400, publicId);
+    assert.equal((await call({ kind: 'reshoot', publicId })).status, 400, publicId);
+  }
+});

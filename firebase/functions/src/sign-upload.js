@@ -6,9 +6,13 @@ import { createRateLimiter } from './rate-limit.js';
 export const POST_PUBLIC_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Avatars use public_id = "avatar_" + epoch millis, as CloudinaryUploader.uploadAvatar does. */
 export const AVATAR_PUBLIC_ID = /^avatar_[0-9]{1,20}$/;
+/** City history copies and reshoot replies use public_id = document id: a UUID without dashes (Security Rules). */
+export const CITY_PUBLIC_ID = /^[0-9a-f]{32}$/;
 /** Same folders the app uploads to today; the server picks them from the verified uid, never from the body. */
-export const UPLOAD_FOLDERS = Object.freeze({ post: 'lokap/posts', avatar: 'lokap/avatars' });
-const PUBLIC_ID_RULES = { post: POST_PUBLIC_ID, avatar: AVATAR_PUBLIC_ID };
+export const UPLOAD_FOLDERS = Object.freeze({
+  post: 'lokap/posts', avatar: 'lokap/avatars', history: 'lokap/history', reshoot: 'lokap/reshoot'
+});
+const PUBLIC_ID_RULES = { post: POST_PUBLIC_ID, avatar: AVATAR_PUBLIC_ID, history: CITY_PUBLIC_ID, reshoot: CITY_PUBLIC_ID };
 // Firebase uids are 28 alphanumeric characters; anything else could break the unescaped "k=v&k=v" string.
 const SAFE_UID = /^[A-Za-z0-9_-]{1,128}$/;
 

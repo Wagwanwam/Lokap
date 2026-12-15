@@ -32,7 +32,9 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.rounded.Approval
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Luggage
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -50,14 +52,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.tooling.preview.Preview
@@ -77,6 +79,8 @@ import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.ThemeManager
 import vn.nhom2.lokap.core.designsystem.theme.regionGradient
 import vn.nhom2.lokap.core.navigation.Route
+import vn.nhom2.lokap.core.navigation.StudioHomeRoute
+import vn.nhom2.lokap.core.navigation.TripsRoute
 import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.navigateToTab
 import vn.nhom2.lokap.core.navigation.popBackStackSafely
@@ -93,16 +97,19 @@ fun NavGraphBuilder.profileScreen(navController: NavController) {
             onNavigateToFootprints = { navController.navigateSingleTop(Route.Footprints) },
             onNavigateToStamps = { navController.navigateSingleTop(Route.Stamps) },
             onNavigateToAddFriend = { navController.navigateSingleTop(Route.AddFriend()) },
+            onNavigateToStudio = { navController.navigateSingleTop(StudioHomeRoute) },
+            onNavigateToTrips = { navController.navigateSingleTop(TripsRoute) },
             onNavigateToPostDetail = { postId ->
                 navController.navigateSingleTop(Route.PostDetail(postId))
             },
             onNavigateToChat = { conversationId ->
                 navController.navigateSingleTop(Route.Chat(conversationId))
             },
-            onNavigateToRegionAlbum = { provinceCode ->
+            onNavigateToRegionAlbum = { provinceCode, userId ->
                 navController.navigateSingleTop(Route.RegionAlbum(
                         level = RegionLevel.PROVINCE.name,
-                        code = provinceCode
+                        code = provinceCode,
+                        userId = userId
                     ))
             },
             onNavigateToTab = { tab ->
@@ -124,12 +131,14 @@ fun ProfileRoute(
     onNavigateToSettings: () -> Unit,
     onNavigateToPostDetail: (String) -> Unit,
     onNavigateToChat: (String) -> Unit,
-    onNavigateToRegionAlbum: (String) -> Unit,
+    onNavigateToRegionAlbum: (String, String?) -> Unit,
     onNavigateToTab: (MainTab) -> Unit = {},
     onNavigateToFriends: () -> Unit = {},
     onNavigateToFootprints: () -> Unit = {},
     onNavigateToStamps: () -> Unit = {},
     onNavigateToAddFriend: () -> Unit = {},
+    onNavigateToStudio: () -> Unit = {},
+    onNavigateToTrips: () -> Unit = {},
     viewModel: ProfileViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -146,7 +155,7 @@ fun ProfileRoute(
                 ProfileEffect.NavigateToAddFriend -> onNavigateToAddFriend()
                 is ProfileEffect.NavigateToPostDetail -> onNavigateToPostDetail(effect.postId)
                 is ProfileEffect.NavigateToChat -> onNavigateToChat(effect.conversationId)
-                is ProfileEffect.NavigateToRegionAlbum -> onNavigateToRegionAlbum(effect.provinceCode)
+                is ProfileEffect.NavigateToRegionAlbum -> onNavigateToRegionAlbum(effect.provinceCode, effect.userId)
                 is ProfileEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
             }
         }
@@ -156,7 +165,9 @@ fun ProfileRoute(
         uiState = uiState,
         onAction = viewModel::onAction,
         onNavigateToTab = onNavigateToTab,
-        snackbarHostState = snackbarHostState
+        snackbarHostState = snackbarHostState,
+        onNavigateToStudio = onNavigateToStudio,
+        onNavigateToTrips = onNavigateToTrips
     )
 }
 
@@ -167,7 +178,9 @@ fun ProfileScreen(
     onAction: (ProfileAction) -> Unit,
     modifier: Modifier = Modifier,
     onNavigateToTab: (MainTab) -> Unit = {},
-    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() }
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    onNavigateToStudio: () -> Unit = {},
+    onNavigateToTrips: () -> Unit = {}
 ) {
     Scaffold(
         modifier = modifier
@@ -256,6 +269,8 @@ fun ProfileScreen(
                                 ProfileHeaderSection(
                                     uiState = uiState,
                                     onAction = onAction,
+                                    onOpenStudio = onNavigateToStudio,
+                                    onOpenTrips = onNavigateToTrips,
                                     modifier = Modifier
                                         .widthIn(max = CardMaxWidth)
                                         .fillMaxWidth()
@@ -274,6 +289,7 @@ fun ProfileScreen(
                             ) {
                                 ProfileTabSelector(
                                     selectedTab = uiState.selectedTab,
+                                    showFootprints = uiState.showFootprints,
                                     onSelectTab = { onAction(ProfileAction.SelectTab(it)) },
                                     modifier = Modifier
                                         .widthIn(max = CardMaxWidth)
@@ -309,7 +325,7 @@ fun ProfileScreen(
                                 }
                             }
 
-                            ProfileTab.FOOTPRINTS -> {
+                            ProfileTab.FOOTPRINTS -> if (uiState.showFootprints) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     ProfileFootprintsSection(
                                         uiState = uiState,
@@ -527,7 +543,9 @@ private fun SettingsCircleButton(contentDescription: String, onClick: () -> Unit
 private fun ProfileHeaderSection(
     uiState: ProfileUiState,
     onAction: (ProfileAction) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenStudio: () -> Unit = {},
+    onOpenTrips: () -> Unit = {}
 ) {
     val user = uiState.user ?: return
     val colors = LokapTheme.colors
@@ -598,33 +616,35 @@ private fun ProfileHeaderSection(
                     )
                 }
 
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.28f)),
-                    modifier = Modifier.clip(CircleShape)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                if (uiState.showFootprints) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.28f)),
+                        modifier = Modifier.clip(CircleShape)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.LocationOn,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Đã check-in ${uiState.visitedProvincesCount}/${uiState.totalProvincesCount} tỉnh thành",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Đã check-in ${uiState.visitedProvincesCount}/${uiState.totalProvincesCount} tỉnh thành",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -662,22 +682,24 @@ private fun ProfileHeaderSection(
                                 null
                             }
                         )
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(22.dp)
-                                .background(colors.outline.copy(alpha = 0.25f))
-                        )
-                        ProfileStatItem(
-                            value = uiState.visitedProvincesCount.toString(),
-                            label = "Dấu chân",
-                            modifier = Modifier.weight(1f),
-                            onClick = if (uiState.isMe) {
-                                { onAction(ProfileAction.OpenFootprints) }
-                            } else {
-                                null
-                            }
-                        )
+                        if (uiState.showFootprints) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(22.dp)
+                                    .background(colors.outline.copy(alpha = 0.25f))
+                            )
+                            ProfileStatItem(
+                                value = uiState.visitedProvincesCount.toString(),
+                                label = "Dấu chân",
+                                modifier = Modifier.weight(1f),
+                                onClick = if (uiState.isMe) {
+                                    { onAction(ProfileAction.OpenFootprints) }
+                                } else {
+                                    null
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -741,7 +763,16 @@ private fun ProfileHeaderSection(
                         }
                     }
 
-                    ProfileShortcutRow(onAction = onAction)
+                    ProfileShortcutRow(onAction = onAction, onOpenTrips = onOpenTrips)
+
+                    // Studio (của nhóm, đang làm) giữ nút riêng dưới hàng ô
+                    ProfileShortcutButton(
+                        icon = Icons.Rounded.AutoStories,
+                        label = "Studio",
+                        contentDescription = "Mở Studio",
+                        onClick = onOpenStudio,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 } else {
                     OtherUserRelationshipBar(
                         friendStatus = uiState.friendStatus,
@@ -755,9 +786,9 @@ private fun ProfileHeaderSection(
     }
 }
 
-/** Lối vào Bạn bè / Dấu chân / Dấu mộc trên hồ sơ của mình: 3 ô bằng nhau, icon trên chữ dưới. */
+/** Lối vào Bạn bè / Dấu chân / Dấu mộc / Album chung trên hồ sơ của mình: 4 ô bằng nhau, icon trên chữ dưới. */
 @Composable
-private fun ProfileShortcutRow(onAction: (ProfileAction) -> Unit) {
+private fun ProfileShortcutRow(onAction: (ProfileAction) -> Unit, onOpenTrips: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -778,6 +809,13 @@ private fun ProfileShortcutRow(onAction: (ProfileAction) -> Unit) {
             icon = Icons.Rounded.Approval,
             label = "Dấu mộc",
             onClick = { onAction(ProfileAction.OpenStamps) },
+            modifier = Modifier.weight(1f)
+        )
+        // Album chung = Chuyến đi (feature/trip): danh sách album chung với nhóm bạn
+        ProfileShortcutTile(
+            icon = Icons.Rounded.Luggage,
+            label = "Album chung",
+            onClick = onOpenTrips,
             modifier = Modifier.weight(1f)
         )
     }
@@ -815,6 +853,47 @@ private fun ProfileShortcutTile(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/** Nút lối vào Studio / Chuyến đi trên hồ sơ của mình, cùng màu nút Thêm bạn. */
+@Composable
+private fun ProfileShortcutButton(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    Surface(
+        shape = CircleShape,
+        color = colors.primarySoft,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .clickable(onClickLabel = contentDescription, role = Role.Button, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.onPrimarySoft,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 14.sp),
+                color = colors.onPrimarySoft,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1011,6 +1090,7 @@ private fun OtherUserRelationshipBar(
 @Composable
 private fun ProfileTabSelector(
     selectedTab: ProfileTab,
+    showFootprints: Boolean,
     onSelectTab: (ProfileTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1021,6 +1101,7 @@ private fun ProfileTabSelector(
         verticalAlignment = Alignment.CenterVertically
     ) {
         ProfileTab.entries.forEach { tab ->
+            if (tab == ProfileTab.FOOTPRINTS && !showFootprints) return@forEach
             val isSelected = selectedTab == tab
             val icon = when (tab) {
                 ProfileTab.PHOTOS -> Icons.Default.GridView

@@ -29,6 +29,7 @@ data class ProfileUiState(
     val isMe: Boolean = true,
     val user: User? = null,
     val friendStatus: FriendStatus = FriendStatus.NONE,
+    val showFootprints: Boolean = false,
     val isUpdatingFriendship: Boolean = false,
     val visitedProvincesCount: Int = 0,
     val totalProvincesCount: Int = 34,
@@ -100,6 +101,6 @@ sealed interface ProfileEffect {
     data object NavigateToAddFriend : ProfileEffect
     data class NavigateToPostDetail(val postId: String) : ProfileEffect
     data class NavigateToChat(val conversationId: String) : ProfileEffect
-    data class NavigateToRegionAlbum(val provinceCode: String) : ProfileEffect
+    data class NavigateToRegionAlbum(val provinceCode: String, val userId: String?) : ProfileEffect
     data class ShowMessage(val message: String) : ProfileEffect
 }

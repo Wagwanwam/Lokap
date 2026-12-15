@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,6 +72,7 @@ import vn.nhom2.lokap.core.designsystem.component.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.navigation.PaneHandoffEffect
 import vn.nhom2.lokap.core.navigation.Route
+import vn.nhom2.lokap.core.navigation.TwinShotRoute
 import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.navigateToTab
 import vn.nhom2.lokap.core.navigation.openInPane
@@ -139,7 +141,8 @@ fun NavGraphBuilder.inboxScreen(navController: NavController) {
                             MainTab.PROFILE -> navController.navigateToTab(Route.Profile())
                         }
                     },
-                    selectedConversationId = selectedId
+                    selectedConversationId = selectedId,
+                    onNavigateToTwinShot = { navController.navigateSingleTop(TwinShotRoute) }
                 )
             }
 
@@ -231,6 +234,7 @@ fun InboxRoute(
     onNavigateBack: () -> Unit,
     onNavigateToTab: (MainTab) -> Unit = {},
     selectedConversationId: String? = null,
+    onNavigateToTwinShot: () -> Unit = {},
     viewModel: InboxViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -251,7 +255,8 @@ fun InboxRoute(
         uiState = uiState,
         onAction = viewModel::onAction,
         onNavigateToTab = onNavigateToTab,
-        selectedConversationId = selectedConversationId
+        selectedConversationId = selectedConversationId,
+        onNavigateToTwinShot = onNavigateToTwinShot
     )
 }
 
@@ -262,7 +267,8 @@ fun InboxScreen(
     onAction: (InboxAction) -> Unit,
     modifier: Modifier = Modifier,
     onNavigateToTab: (MainTab) -> Unit = {},
-    selectedConversationId: String? = null
+    selectedConversationId: String? = null,
+    onNavigateToTwinShot: () -> Unit = {}
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
@@ -296,7 +302,8 @@ fun InboxScreen(
         InboxTopBar(
             totalUnreadCount = totalUnread,
             onBackClick = { onAction(InboxAction.NavigateBack) },
-            onNewMessageClick = { onAction(InboxAction.OpenNewMessageSheet) }
+            onNewMessageClick = { onAction(InboxAction.OpenNewMessageSheet) },
+            onTwinShotClick = onNavigateToTwinShot
         )
 
         if (uiState.isOffline) {
@@ -468,7 +475,8 @@ fun InboxScreen(
 private fun InboxTopBar(
     totalUnreadCount: Int,
     onBackClick: () -> Unit,
-    onNewMessageClick: () -> Unit
+    onNewMessageClick: () -> Unit,
+    onTwinShotClick: () -> Unit = {}
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
@@ -513,6 +521,27 @@ private fun InboxTopBar(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(spacing.sm))
+
+        // TwinShot (chụp cùng một bạn): nút phụ, màu nhạt hơn nút Soạn tin
+        Surface(
+            shape = CircleShape,
+            color = colors.primarySoft,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(onClickLabel = "Mở TwinShot", role = Role.Button, onClick = onTwinShotClick)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Group,
+                    contentDescription = "Mở TwinShot",
+                    tint = colors.onPrimarySoft,
+                    modifier = Modifier.size(26.dp)
+                )
             }
         }
 

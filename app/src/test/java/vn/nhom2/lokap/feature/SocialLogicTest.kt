@@ -81,7 +81,8 @@ class SocialLogicTest {
     private fun settings() = SettingsViewModel(
         FakeAuthRepository(), FakeSettingsRepository(), FakeSocialRepository(),
         TestDeviceSettingsRepository(), TestAppCacheRepository(),
-        vn.nhom2.lokap.data.local.PersistentAccountContactRepository(TestContactPreferences())
+        vn.nhom2.lokap.data.local.PersistentAccountContactRepository(TestContactPreferences()),
+        vn.nhom2.lokap.data.fake.FakePostRepository()
     )
 
     private fun search() = SearchViewModel(FakeSocialRepository(), FakeLocationRepository())

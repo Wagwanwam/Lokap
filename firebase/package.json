@@ -5,7 +5,7 @@
   "description": "Security Rules + index của Firestore cho Lokap, kèm test chạy trên Firebase Emulator",
   "scripts": {
     "emulators": "firebase emulators:start --project demo-lokap",
-    "test": "firebase emulators:exec --only firestore --project demo-lokap \"node --test tests/rules.test.js\"",
+    "test": "firebase emulators:exec --only firestore --project demo-lokap \"node --test --test-concurrency=1 tests/*.test.js\"",
     "test:push": "npm --prefix functions test",
     "deploy:push": "firebase deploy --only firestore:rules,firestore:indexes,functions:lokap-push",
     "deploy": "firebase deploy --only firestore:rules,firestore:indexes",

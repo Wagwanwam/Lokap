@@ -51,6 +51,10 @@ data class FeedUiState(
     val unreadNotificationsCount: Int = 0,
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
+    /** Đang tải trang Khám phá cũ hơn (mục 13). */
+    val isLoadingMoreExplore: Boolean = false,
+    /** Server có thể còn bài cũ hơn; false thì cuộn tới cuối không tải nữa (tới lần làm mới sau). */
+    val canLoadMoreExplore: Boolean = true,
     val isOffline: Boolean = false,
     val errorMessage: String? = null,
     val currentProvinceName: String = NATIONWIDE_VIETNAM,
@@ -60,6 +64,8 @@ data class FeedUiState(
     val now: Instant = Instant.now(),
     val currentUserId: String = "",
     val pendingBlock: BlockTarget? = null,
+    /** Bài đang mở hộp chọn lý do báo cáo (null = đóng). */
+    val reportingPostId: String? = null,
     /** Số lượt đăng lại + mình đã đăng lại chưa, cho mọi ảnh công khai đang hiện (Khám phá + tab Bạn bè). */
     val repostStates: Map<String, RepostState> = emptyMap(),
     val commentsCountMap: Map<String, Int> = emptyMap(),
@@ -95,6 +101,8 @@ sealed interface FeedAction {
     /** userId = null: xem ảnh của tất cả. */
     data class OnSelectFriendFilter(val userId: String?) : FeedAction
     data object OnRefresh : FeedAction
+    /** Danh sách Khám phá cuộn gần tới cuối: tải thêm bài cũ hơn. */
+    data object OnExploreEndReached : FeedAction
     data object OnRetry : FeedAction
     data object OnSwipeDownToCamera : FeedAction
     data object OnNotificationsClick : FeedAction
@@ -106,7 +114,11 @@ sealed interface FeedAction {
     data class OnSendPhotoMessage(val post: Post) : FeedAction
     data class OnReact(val postId: String, val emoji: String) : FeedAction
     data class OnRetrySendPost(val postId: String) : FeedAction
-    data class OnReportPost(val postId: String) : FeedAction
+    /** Mở hộp chọn lý do báo cáo cho bài [postId]. */
+    data class OnOpenReport(val postId: String) : FeedAction
+    data object OnDismissReport : FeedAction
+    /** Gửi báo cáo với lý do đã chọn trong [vn.nhom2.lokap.domain.model.ReportReasons]. */
+    data class OnReport(val postId: String, val reason: String) : FeedAction
     data class OnBlockUser(val userId: String, val displayName: String) : FeedAction
     data object OnConfirmBlock : FeedAction
     data object OnDismissBlockDialog : FeedAction

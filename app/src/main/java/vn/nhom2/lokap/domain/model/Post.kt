@@ -56,7 +56,9 @@ data class Post(
     val audioUrl: String? = null,
     val audioDurationMs: Long? = null,
     /** Bài gửi lỗi vì file ghi âm chờ gửi đã mất; Thử lại sẽ gửi ảnh không kèm voice. */
-    val voiceLost: Boolean = false
+    val voiceLost: Boolean = false,
+    /** Lúc đăng (ghi lên máy); null = nguồn không có, coi như takenAt. Chi tiết bài tách ngày chụp / ngày đăng. */
+    val createdAt: Instant? = null
 )
 
 /** Bản ghi mới trên Android dài 1–30 giây. Không lọc bản ghi cũ khi phát. */

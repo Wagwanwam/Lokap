@@ -21,6 +21,7 @@ import java.util.Date
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+import vn.nhom2.lokap.data.worker.canUploadAs
 import vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH
 import vn.nhom2.lokap.domain.model.POST_VOICE_MAX_MS
 import vn.nhom2.lokap.domain.model.POST_VOICE_MIN_MS
@@ -70,6 +71,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import vn.nhom2.lokap.data.remote.RelayClient
 import vn.nhom2.lokap.core.image.ImageProcessor
+import vn.nhom2.lokap.core.image.StampRenderer
 import vn.nhom2.lokap.core.notifications.PushTrigger
 import vn.nhom2.lokap.data.local.LocalCache
 import vn.nhom2.lokap.data.local.PostDao
@@ -508,6 +510,20 @@ class FirestorePostRepository @Inject constructor(
         hasMore
     }
 
+    override suspend fun unsentCount(): Int =
+        auth.currentUser.value?.id?.let { dao.countUnsent(it) } ?: 0
+
+    override suspend fun loadOlderPublicPosts(limit: Long): Result<Boolean> = appCall {
+        val me = requireMe()
+        val oldest = dao.oldestPublicFeedVisibleAt() ?: return@appCall false
+        val blocked = graph.blockedIds(me.id)
+        // Rules không cho truy vấn bài public bỏ điều kiện tác giả (14/12): đi đúng đường của trang đầu
+        // (relay public-authors, hoặc từng nhóm tác giả), chỉ lùi mốc về trước bài cũ nhất đang có.
+        val page = publicPage(me.id, blocked, limit, before = oldest - 1)
+        storeServerPosts(page.docs, me.id, inPublicFeed = true)
+        page.full
+    }
+
     override suspend fun setPostLandmark(postId: String, landmark: Landmark?): Result<Unit> = appCall {
         val me = requireMe()
         val local = dao.getById(postId)
@@ -589,8 +605,15 @@ class FirestorePostRepository @Inject constructor(
         // Ảnh đã vẽ khung/dấu không còn EXIF: giờ chụp đọc từ ảnh gốc
         val (prepared, capturedAt) = withContext(Dispatchers.Default) {
             val source = File(draft.imagePath)
-            val shotAt = imageProcessor.capturedAt(draft.captureSourcePath?.let(::File) ?: source)
-            imageProcessor.prepareForUpload(source, File(localCache.pendingImagesDir, "$postId.jpg")) to shotAt
+            val style = draft.decoration
+            val shotAt = imageProcessor.capturedAt(source) ?: style.fallbackTime.toEpochMilli().takeIf { style.enabled }
+            val output = File(localCache.pendingImagesDir, "$postId.jpg")
+            imageProcessor.prepareForUpload(source, output) { square ->
+                if (!style.enabled) square else StampRenderer().render(
+                    square, style.template, style.stamp, Instant.ofEpochMilli(checkNotNull(shotAt)), style.placeLabel,
+                    style.visaStamp
+                )
+            } to shotAt
         }
         // Voice: chép vào cùng thư mục chờ gửi (bản ghi gốc ở cache, máy có thể dọn bất cứ lúc nào)
         val voiceDuration = draft.audioDurationMs?.coerceAtMost(POST_VOICE_MAX_MS)?.takeIf { it >= POST_VOICE_MIN_MS }
@@ -883,7 +906,8 @@ class FirestorePostRepository @Inject constructor(
         val local = dao.getById(postId) ?: return UploadOutcome.DONE
         // WorkManager có thể khởi động trước khi Firebase khôi phục xong hồ sơ.
         val me = auth.currentUser.value ?: return UploadOutcome.RETRY
-        if (local.authorId != me.id) return UploadOutcome.DONE
+        // Đăng xuất rồi người khác đăng nhập: bài cũ không được gửi dưới tên người mới (docx D04)
+        if (!canUploadAs(me.id, local.authorId)) return UploadOutcome.DONE
         return try {
             if (local.sendState == DELETING) {
                 mutations.run(postId) {
@@ -1164,20 +1188,22 @@ class FirestorePostRepository @Inject constructor(
 
     private suspend fun publicPage(
         me: String, excluded: Set<String>, limit: Long, field: String? = null, value: String? = null,
-        author: String? = null
+        author: String? = null,
+        /** Khác null: trang cũ hơn, chỉ bài có publicVisibleAt <= mốc này (ms). */
+        before: Long? = null
     ): PublicPage {
         // Mốc đối soát bài đã mất trên máy: giữ lề rộng, không xoá nhầm bài vừa tới giờ hiện
         val staleCutoff = System.currentTimeMillis() - STALE_PUBLIC_MARGIN.inWholeMilliseconds
         // Relay so với giờ của chính nó (kẹp mốc gửi lên), nên gửi mốc vượt trước: bài vừa đăng có ngay
         val candidates = if (author != null) null else
-            publicCandidates(field, value, System.currentTimeMillis() + RELAY_CUTOFF_AHEAD.inWholeMilliseconds, limit)
+            publicCandidates(field, value, before ?: (System.currentTimeMillis() + RELAY_CUTOFF_AHEAD.inWholeMilliseconds), limit)
         candidates?.postIds?.let { ids ->
             // Bài bị lọc khi đọc lại (vừa ẩn, vừa chặn…) không làm trang trông như đã hết
             return PublicPage(fetchPublicPosts(ids, excluded, field, value).take(limit.toInt()), staleCutoff, ids.size >= limit)
         }
 
         suspend fun query(margin: Duration, blocked: Set<String>): PublicPage {
-            val cutoff = System.currentTimeMillis() - margin.inWholeMilliseconds
+            val cutoff = (System.currentTimeMillis() - margin.inWholeMilliseconds).let { now -> before?.coerceAtMost(now) ?: now }
             val base = (if (field == null) posts else posts.whereEqualTo(field, value))
                 .whereEqualTo(Fs.AUDIENCE, AUDIENCE_PUBLIC)
                 .whereEqualTo(Fs.STATUS, Fs.ACTIVE)
@@ -1379,7 +1405,8 @@ class FirestorePostRepository @Inject constructor(
         sendState = enumOr(sendState, PostSendState.SENT),
         audioUrl = localAudioPath ?: remoteAudioUrl,
         audioDurationMs = audioDurationMs.takeIf { localAudioPath != null || remoteAudioUrl != null },
-        voiceLost = isVoiceLost()
+        voiceLost = isVoiceLost(),
+        createdAt = Instant.ofEpochMilli(createdAt)
     )
 
     private inline fun <reified T : Enum<T>> enumOr(value: String, default: T): T =

@@ -43,7 +43,7 @@ class ComposerVoiceTest {
     @Before fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
     @After fun tearDown() = Dispatchers.resetMain()
 
-    private fun composer() = ComposerViewModel(posts, FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository())
+    private fun composer() = ComposerViewModel(posts, FakeLocationRepository(), FakeLandmarkRepository(), FakeSettingsRepository(), vn.nhom2.lokap.data.fake.FakeSocialRepository())
         .apply {
             initVoiceCache(cache.root)
             initImagePath("test.jpg")

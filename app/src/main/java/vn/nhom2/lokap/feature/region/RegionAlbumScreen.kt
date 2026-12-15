@@ -121,7 +121,8 @@ class RegionAlbumViewModel @Inject constructor(
             level = savedStateHandle["level"] ?: "PROVINCE",
             code = savedStateHandle["code"] ?: "",
             filter = savedStateHandle["filter"],
-            friendId = savedStateHandle["friendId"]
+            friendId = savedStateHandle["friendId"],
+            userId = savedStateHandle["userId"]
         )
     }
     private val initialFilter = RegionAudienceFilter.fromRoute(routeArgs.filter)
@@ -162,19 +163,28 @@ class RegionAlbumViewModel @Inject constructor(
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            launch {
-                posts.refreshFeeds(force).onFailure { error ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = error.message) }
+            val profileId = routeArgs.userId
+            val source = if (profileId != null) {
+                // Hồ sơ đã làm mới đúng tác giả. Chỉ tải lại khi Thử lại, không đọc trang public của tỉnh.
+                if (force) launch {
+                    posts.refreshUserPosts(profileId).onFailure { error ->
+                        _uiState.update { it.copy(isLoading = false, errorMessage = error.message) }
+                    }
+                }
+                posts.observeUserPosts(profileId)
+            } else {
+                launch {
+                    posts.refreshFeeds(force).onFailure { error ->
+                        _uiState.update { it.copy(isLoading = false, errorMessage = error.message) }
+                    }
+                }
+                launch { fetchRegionPage() }
+                combine(posts.observeMapPosts(), posts.observeRegionPosts(routeArgs.level, routeArgs.code)) { visible, region ->
+                    (visible + region).distinctBy { it.id }
                 }
             }
-            // Feed Khám phá chỉ có 50 bài mới nhất cả nước → tải riêng bài public của vùng này
-            launch { fetchRegionPage() }
-            combine(
-                posts.observeMapPosts(),
-                posts.observeRegionPosts(routeArgs.level, routeArgs.code),
-                social.graph
-            ) { visible, region, graph ->
-                Triple((visible + region).distinctBy { it.id }, graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys, graph.users)
+            combine(source, social.graph) { visible, graph ->
+                Triple(visible, graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys, graph.users)
             }.collectLatest { (base, friends, users) ->
                 friendIds = friends
                 _uiState.value.friendId?.let { id ->
@@ -184,6 +194,7 @@ class RegionAlbumViewModel @Inject constructor(
                 }
 
                 allRegionPosts = base
+                    .filter { profileId == null || (it.author.id == profileId && it.sendState == PostSendState.SENT) }
                     .filter { it.location.level != LocationLevel.COUNTRY }
                     .filter { post ->
                         if (routeArgs.level.equals("WARD", ignoreCase = true)) {

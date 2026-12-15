@@ -40,7 +40,7 @@ class SettingsRegressionTest {
         device: TestDeviceSettingsRepository = TestDeviceSettingsRepository(),
         cache: TestAppCacheRepository = TestAppCacheRepository(),
         contacts: AccountContactRepository = PersistentAccountContactRepository(TestContactPreferences())
-    ) = SettingsViewModel(auth, FakeSettingsRepository(), FakeSocialRepository(), device, cache, contacts)
+    ) = SettingsViewModel(auth, FakeSettingsRepository(), FakeSocialRepository(), device, cache, contacts, vn.nhom2.lokap.data.fake.FakePostRepository())
 
     @Test fun `invalid phone and email actions cannot bypass UI validation`() = runTest(dispatcher) {
         val vm = settings()

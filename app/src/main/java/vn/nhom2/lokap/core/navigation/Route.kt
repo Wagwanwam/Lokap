@@ -34,7 +34,9 @@ sealed interface Route {
         /** Bộ lọc đang chọn ở Bản đồ (ALL / FRIENDS / PUBLIC); null = Tất cả. */
         val filter: String? = null,
         /** Đang lọc ảnh của riêng một người bạn ở Bản đồ. */
-        val friendId: String? = null
+        val friendId: String? = null,
+        /** Mở từ hồ sơ: chỉ ảnh của người này trong vùng. */
+        val userId: String? = null
     ) : Route
 
     @Serializable
