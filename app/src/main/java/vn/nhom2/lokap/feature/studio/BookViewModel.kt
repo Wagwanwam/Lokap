@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import vn.nhom2.lokap.domain.collab.TripAlbum
 import vn.nhom2.lokap.domain.collab.TripRepository
 import vn.nhom2.lokap.domain.model.UsagePurpose
@@ -88,7 +89,8 @@ class BookViewModel @Inject constructor(
     private var fetched = Fetched()
     private var asks: List<Ask> = emptyList()
     private val sizes = mutableMapOf<String, Pixels?>()
-    private var job: ExportJob? = null
+    /** Lần xuất gần nhất và đúng nội dung đã vẽ. Màn có thể nạp lại trong lúc chọn chỗ lưu. */
+    private var exported: Pair<ExportJob, Book>? = null
     /** Buổi TwinShot của cặp đang mở, chỉ để hiện ảnh trong sách riêng. Quyền in/xuất luôn hỏi lại qua [standing]. */
     private var twinEntries: List<TwinEntry> = emptyList()
     private var twinAsked: Set<String> = emptySet()
@@ -173,7 +175,7 @@ class BookViewModel @Inject constructor(
                     fetching?.cancel()
                     hold()
                     forget()
-                    state.update { BookUi(personal = false, purpose = it.purpose) }
+                    state.update { BookUi(personal = false, purpose = it.purpose, busy = it.busy, notice = it.notice) }
                 }
                 album = next ?: return@collect
                 if (next.more && pages.value < MAX_PAGES) pages.value++
@@ -219,7 +221,10 @@ class BookViewModel @Inject constructor(
     private suspend fun catchUp() {
         val info = state.value.info ?: return
         val source = shelf ?: return
-        val number = if (album?.me?.canEdit != false) info.version else info.final
+        val editor = album?.me?.canEdit != false
+        val number = if (editor) info.version else info.final
+        // Danh sách có thể tới chậm hơn lệnh lưu của mình: không lùi về bản cũ.
+        if (editor && number < state.value.base) return
         // Đang sửa dở một trang thì giữ nguyên bản gốc, lúc lưu sẽ gộp hoặc hỏi.
         if (state.value.dirty || state.value.busy || state.value.page != null || number == state.value.base) return
         val next = source.read(id, number)
@@ -340,8 +345,10 @@ class BookViewModel @Inject constructor(
         return book.check(verdicts, { sizes[material.photos[it]] }) { page, line -> press.overflows(book, page, line, material) }
     }
 
+    private fun free() = !state.value.busy && uid != null && auth.currentUser.value?.id == uid
+
     private fun run(block: suspend () -> Unit) {
-        if (state.value.busy || uid == null || auth.currentUser.value?.id != uid) return
+        if (!free()) return
         state.update { it.copy(busy = true, notice = null) }
         viewModelScope.launch {
             try {
@@ -534,18 +541,29 @@ class BookViewModel @Inject constructor(
         // Lời nhắn TwinShot thuộc bản sách này. BookExport vẫn hỏi quyền trước và sau khi vẽ.
         val words = if (ui.personal) book.twinWords(book.twinPrinted()) else gate(book, ui.base, purpose).second.words
         val target = ExportJob(id, ui.base, purpose, words.toSortedMap().toString())
-        job = target
+        exported = target to book
         report(exporter(book, target).run(target))
     }
 
-    fun deliver(uri: String) = run {
-        val target = job ?: return@run
+    /** [uri] là tệp trống hệ thống vừa tạo: hoặc chép PDF vào, hoặc xoá đi. */
+    fun deliver(uri: String) {
+        val last = exported
+        if (last != null && free()) return run { give(last.first, last.second, uri) }
+        // App bị tắt khi hộp Lưu đang mở nên không còn lần xuất nào.
+        state.update { it.copy(notice = "Xuất lại tệp rồi lưu") }
+        viewModelScope.launch { press.discard(uri) }
+    }
+
+    private suspend fun give(target: ExportJob, book: Book, uri: String) {
         val result = try {
+            // Máy có thể cắt mạng của app ở nền: đợi sách nạp lại rồi mới hỏi quyền.
+            withTimeoutOrNull(RELOAD_WAIT) { state.first { it.book != null || it.missing } }
+            // Sách nhóm: gate() so với bản đã chốt. Màn vừa nạp lại nên không dựa vào ui.file.
             val ui = state.value
-            check(ui.file && ui.base == target.version && !ui.dirty && ui.purpose == target.purpose) {
+            check(!ui.personal || (ui.file && ui.base == target.version && !ui.dirty && ui.purpose == target.purpose)) {
                 "Sách vừa thay đổi. Xuất lại trước khi lưu."
             }
-            exporter(ui.book!!, target).deliver(target) { press.copy(it, uri) }
+            exporter(book, target).deliver(target) { press.copy(it, uri) }
         } catch (e: Exception) {
             withContext(NonCancellable) { press.discard(uri) }
             throw e
@@ -589,6 +607,7 @@ class BookViewModel @Inject constructor(
 
     private companion object {
         const val MAX_UNDO = 50
+        const val RELOAD_WAIT = 10_000L
         const val MAX_TRIES = 3
         const val MAX_PAGES = 5
     }

@@ -152,6 +152,24 @@ class BookViewModelTest {
         assertFalse(vm.now.dirty)
     }
 
+    /** Danh sách sách tới chậm hơn lệnh lưu: còn ghi số bản cũ sau khi mình đã lưu bản mới. */
+    @Test fun D05_lateListDoesNotBringBackTheOlderVersion() = runTest {
+        val vm = open()
+        val theirs = shared.write("a", 0, Line("của bạn"))
+        vm.change { it.write("a", 0, Line("của tôi")) }
+        group.shelf.put("b", 2, theirs)
+        val late = group.shelf.infos.value
+        vm.save()
+        vm.settle(Side.MINE)
+        group.shelf.infos.value = late
+        assertEquals("của tôi", vm.now.book?.text("a"))
+        vm.edit("bia")
+        vm.keepPage(close = true)
+        assertEquals("của tôi", vm.now.book?.text("a"))
+        assertEquals(3, vm.now.base)
+        assertFalse(vm.now.dirty)
+    }
+
     @Test fun D05_someoneSavesThePageIAmTypingOn_itAsks() = runTest {
         val vm = open()
         vm.edit("a")
@@ -366,6 +384,44 @@ class BookViewModelTest {
         assertEquals(listOf("content://noi-luu"), press.discarded)
     }
 
+    /** Máy tắt app khi hộp Lưu đang mở: màn sách dựng lại, không còn lần xuất nào. */
+    @Test fun B06_appRestartedWhileChoosingWhereToSave_leavesNoEmptyFile() = runTest {
+        ready().export()
+        trips.albums.value = null
+        val again = open()
+        again.deliver("content://noi-luu")
+        trips.albums.value = album
+        assertTrue(press.given.isEmpty())
+        assertEquals(listOf("content://noi-luu"), press.discarded)
+        assertEquals("Xuất lại tệp rồi lưu", again.now.notice)
+        assertNotNull(again.now.book)
+    }
+
+    /** Máy cắt mạng của app ở nền: quay lại từ hộp Lưu thì màn sách còn đang nạp. */
+    @Test fun B06_bookReloadsWhileChoosingWhereToSave_stillDelivers() = runTest {
+        val vm = ready()
+        vm.export()
+        trips.albums.value = null
+        assertNull(vm.now.book)
+        vm.deliver("content://noi-luu")
+        assertTrue("chưa kiểm được quyền thì chưa giao", press.given.isEmpty())
+        trips.albums.value = album
+        assertEquals(listOf("content://noi-luu"), press.given)
+        assertTrue(press.discarded.isEmpty())
+        assertEquals("Đã lưu PDF", vm.now.notice)
+    }
+
+    @Test fun B06_revokedWhileTheBookReloads_givesNothing() = runTest {
+        val vm = ready()
+        vm.export()
+        trips.albums.value = null
+        vm.deliver("content://noi-luu")
+        reply(ConsentState.REVOKED)
+        trips.albums.value = album
+        assertTrue(press.given.isEmpty())
+        assertEquals(listOf("content://noi-luu"), press.discarded)
+    }
+
     @Test fun B06_photoWithdrawnOrServerUnreachable_givesNothing() = runTest {
         val vm = ready()
         group.offline = true
@@ -423,7 +479,7 @@ class BookViewModelTest {
         assertEquals(Every.YEAR, mine.shelf.infos.value.single { it.id == "r" }.plan?.every)
         vm.retake("lan-1")
         val first = vm.now.book!!.pages.single { it.layout == Layout.COMPARE }
-        assertEquals(LocalDate.now().toString(), first.lines[1]?.text)
+        assertEquals(readable(LocalDate.now().toString()), first.lines[1]?.text)
         vm.anchor(PhotoRef("own-lan-1"), Every.YEAR)
         vm.retake("lan-2")
         val pages = vm.now.book!!.pages.filter { it.layout == Layout.COMPARE }

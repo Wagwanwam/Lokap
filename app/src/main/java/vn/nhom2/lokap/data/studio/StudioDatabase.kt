@@ -51,7 +51,7 @@ abstract class StudioDao {
     @Query("UPDATE books SET anchor=:anchor, anchorDay=:anchorDay, every=:every, start=:start WHERE uid=:uid AND id=:id")
     abstract suspend fun plan(uid: String, id: String, anchor: String, anchorDay: String, every: String?, start: String)
 
-    @Query("SELECT * FROM photos WHERE uid=:uid AND book=:book ORDER BY at IS NULL, at, id")
+    @Query("SELECT * FROM photos WHERE uid=:uid AND book=:book ORDER BY at IS NULL, at, rowid")
     abstract fun photos(uid: String, book: String): Flow<List<PhotoRow>>
     @Query("SELECT DISTINCT book FROM photos WHERE uid=:uid AND book NOT IN (SELECT id FROM books WHERE uid=:uid)")
     abstract suspend fun strays(uid: String): List<String>

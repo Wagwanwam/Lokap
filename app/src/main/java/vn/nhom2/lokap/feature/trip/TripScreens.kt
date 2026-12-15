@@ -148,7 +148,6 @@ fun TripDestination(
     }
     Box(Modifier.fillMaxSize().background(colors.background)
         .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
-        .padding(bottom = LocalTabBarSpace.current)
         .centeredMaxWidth(if (inBook || shelf) 1080.dp else ListMaxWidth)) {
       Column(Modifier.fillMaxSize()) {
         if (!inBook) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -304,8 +303,9 @@ private fun TripList(
 @Composable
 internal fun Form(title: String, dismiss: () -> Unit, confirm: () -> Unit, valid: Boolean,
     confirmText: String = "Xác nhận", danger: Boolean = false, fields: @Composable ColumnScope.() -> Unit) {
-    AlertDialog(onDismissRequest=dismiss, title={ Text(title) },
-        text={ Column(Modifier.widthIn(max=FormMaxWidth).imePadding().verticalScroll(rememberScrollState()),
+    // Đệm bàn phím cho cả hộp thoại, không chỉ phần chữ, để hai nút không nằm sau bàn phím.
+    AlertDialog(onDismissRequest=dismiss, modifier=Modifier.imePadding(), containerColor=LokapTheme.colors.surface, title={ Text(title) },
+        text={ Column(Modifier.widthIn(max=FormMaxWidth).verticalScroll(rememberScrollState()),
             verticalArrangement=Arrangement.spacedBy(8.dp),content=fields) },
         confirmButton={ TextButton(onClick=confirm,enabled=valid, colors = ButtonDefaults.textButtonColors(
             contentColor = if (danger) LokapTheme.colors.error else LokapTheme.colors.primaryText)) { Text(confirmText) } },

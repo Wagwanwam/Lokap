@@ -162,11 +162,13 @@ internal fun AlbumContent(
 }
 
 @Composable
-internal fun PrivateImage(path: String, modifier: Modifier, contentScale: ContentScale = ContentScale.Crop) {
+internal fun PrivateImage(
+    path: String, modifier: Modifier, label: String = "Ảnh chuyến đi", contentScale: ContentScale = ContentScale.Crop
+) {
     val model = if (path.startsWith("/")) java.io.File(path) else path
     AsyncImage(model=ImageRequest.Builder(LocalContext.current).data(model)
         .diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.ENABLED).build(),
-        contentDescription="Ảnh chuyến đi",contentScale=contentScale,modifier=modifier)
+        contentDescription=label,contentScale=contentScale,modifier=modifier)
 }
 
 private fun TripAlbum.author(photo: TripPhoto) = members.find { it.uid==photo.author }?.name ?: "Đã rời nhóm"
@@ -474,7 +476,7 @@ private fun PhotoDialog(group: TripAlbum, photo: TripPhoto, busy: Boolean, close
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false
     )) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            PrivateImage(photo.url, Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), ContentScale.Fit)
+            PrivateImage(photo.url, Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), contentScale = ContentScale.Fit)
             Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(
                 WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(8.dp)) {
                 IconButton(close, Modifier.background(Color.Black.copy(alpha = .58f), CircleShape)) {

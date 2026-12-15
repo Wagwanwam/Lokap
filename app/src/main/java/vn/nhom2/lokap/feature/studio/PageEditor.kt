@@ -6,7 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -178,9 +178,9 @@ private fun PhotoPicker(ui: BookUi, page: Page, close: () -> Unit, pick: (PhotoR
                 if (shown.isEmpty()) Text("Không có ảnh")
             }
         }
-        items(shown, key = { it.ref.id }) { shot ->
+        itemsIndexed(shown, key = { _, shot -> shot.ref.id }) { i, shot ->
             Card(onClick = { pick(shot.ref) }) {
-                PrivateImage(ui.material.photos[shot.ref].orEmpty(), Modifier.fillMaxWidth().aspectRatio(1f))
+                PrivateImage(ui.material.photos[shot.ref].orEmpty(), Modifier.fillMaxWidth().aspectRatio(1f), "Ảnh ${i + 1}")
                 val notes = listOfNotNull("Đã dùng".takeIf { shot.ref in used }, "Gần giống".takeIf { shot.ref in alike })
                 Text(notes.joinToString(" · ").ifEmpty { shot.day?.let { tripDates(it) } ?: "Không rõ ngày" }, Modifier.padding(6.dp),
                     style = MaterialTheme.typography.labelSmall, maxLines = 1)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -305,10 +307,11 @@ private fun AnchorForm(ui: BookUi, close: () -> Unit, choose: (PhotoRef, Every?)
     Form("Ảnh mốc", close, { close(); anchor?.let { choose(it, every) } }, anchor != null, "Chọn") {
         if (photos.isEmpty()) Text("Thêm ảnh vào sách trước")
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(photos, key = { it.id }) { ref ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    PrivateImage(ui.material.photos[ref].orEmpty(), Modifier.size(84.dp).clip(RoundedCornerShape(8.dp)))
-                    RadioButton(ref == anchor, { anchor = ref })
+            itemsIndexed(photos, key = { _, ref -> ref.id }) { i, ref ->
+                Column(Modifier.selectable(ref == anchor, role = Role.RadioButton) { anchor = ref },
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrivateImage(ui.material.photos[ref].orEmpty(), Modifier.size(84.dp).clip(RoundedCornerShape(8.dp)), "Ảnh ${i + 1}")
+                    RadioButton(ref == anchor, null)
                 }
             }
         }

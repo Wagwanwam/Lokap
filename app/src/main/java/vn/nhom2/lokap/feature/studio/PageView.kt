@@ -100,7 +100,7 @@ internal fun StudioFrame(
         if (fresh && notice != null) snack.showSnackbar(notice)
     }
     Box(Modifier.fillMaxSize().background(LokapTheme.colors.background).windowInsetsPadding(WindowInsets.safeDrawing)
-        .imePadding().padding(bottom = LocalTabBarSpace.current).centeredMaxWidth(ListMaxWidth)) {
+        .imePadding().centeredMaxWidth(ListMaxWidth)) {
       Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Quay lại", Modifier.size(28.dp)) }

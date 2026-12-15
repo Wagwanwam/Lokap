@@ -47,6 +47,11 @@ class StudioDeviceTest {
         assertEquals("x", dao.draft("c", "b")?.content)
     }
 
+    @Test fun photosComeInCaptureOrderAndUndatedOnesKeepTheirPickOrder() = runBlocking {
+        for ((id, at) in listOf("z" to null, "m" to 20L, "a" to null, "t" to 10L)) dao.insert(PhotoRow("u", id, "b", null, at, 10, 10))
+        assertEquals(listOf("t", "m", "z", "a"), dao.photos("u", "b").first().map { it.id })
+    }
+
     @Test fun longTextOverflowsAndShortTextFitsOnBothPapers() {
         for (paper in Paper.entries) {
             val page = Page("a", Layout.SOLO, lines = mapOf(1 to Line("Ngắn")))

@@ -2,6 +2,7 @@ package vn.nhom2.lokap.domain.studio
 
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.format.DateTimeFormatter
 
 /** [day] là ngày chụp theo giờ địa phương, yyyy-MM-dd. null = không rõ, không được tự gán ngày. [at] là giây. */
 data class Shot(val ref: PhotoRef, val author: String, val day: String?, val leg: String = "", val at: Long? = null)
@@ -38,7 +39,7 @@ fun draftBook(template: Template, title: String, paper: Paper, source: Source): 
         Template.DISTANCE -> source.pairs.map(::twin).ifEmpty { listOf(Page(newId(), Layout.TWIN)) }
         Template.PARALLEL -> parallel(source.shots)
     }
-    val dates = listOf(source.start, source.end).filter { it.isNotEmpty() }.distinct().joinToString(" – ")
+    val dates = listOf(source.start, source.end).filter { it.isNotEmpty() }.distinct().map(::readable).joinToString(" – ")
     val cover = source.cover ?: source.shots.firstOrNull()?.ref
     val pages = listOf(Page(newId(), Layout.COVER, listOfNotNull(cover).slots(), lines(title, dates))) +
         middle + Page(newId(), Layout.END)
@@ -53,6 +54,10 @@ fun Book.retemplate(to: Template, source: Source): Book {
     return draftBook(to, title, paper, source.copy(shots = known, cover = source.cover?.takeIf { it in chosen }))
         .copy(qr = qr).collect(lost.toList())
 }
+
+private val dayFormat = DateTimeFormatter.ofPattern("dd/MM/yyyy")
+/** Ngày để người đọc xem. Chuỗi không phải ngày thì giữ nguyên. */
+fun readable(day: String): String = runCatching { LocalDate.parse(day).format(dayFormat) }.getOrDefault(day)
 
 private fun List<PhotoRef>.slots() = withIndex().associate { (i, ref) -> i to Placed(ref) }
 private fun lines(vararg text: String) =
@@ -76,7 +81,7 @@ private fun chapters(shots: List<Shot>) =
     }
 
 private fun stage(leg: Leg, shots: List<Shot>) = Page(newId(), Layout.STAGE,
-    shots.filter { it.leg == leg.id }.take(4).map { it.ref }.slots(), lines(leg.name, leg.place, leg.day))
+    shots.filter { it.leg == leg.id }.take(4).map { it.ref }.slots(), lines(leg.name, leg.place, readable(leg.day)))
 
 private fun words(joins: List<String>, always: Boolean): List<Page> {
     val groups = joins.chunked(WORDS_PER_PAGE).ifEmpty { if (always) listOf(emptyList()) else emptyList() }
@@ -97,7 +102,7 @@ private fun months(source: Source): List<Page> {
 }
 
 private fun highlight(shots: List<Shot>) =
-    listOfNotNull(shots.firstOrNull { it.day != null }?.let { Page(newId(), Layout.SOLO, listOf(it.ref).slots(), lines(it.day.orEmpty())) })
+    listOfNotNull(shots.firstOrNull { it.day != null }?.let { Page(newId(), Layout.SOLO, listOf(it.ref).slots(), lines(readable(it.day.orEmpty()))) })
 
 private fun twin(pair: TwinPair): Page {
     // Giữ nguồn của lời nhắn để Studio vẫn hỏi quyền nếu cả hai ảnh được đưa về khay.
@@ -109,12 +114,12 @@ private fun twin(pair: TwinPair): Page {
 
 private fun parallel(shots: List<Shot>): List<Page> {
     val anchor = shots.firstOrNull() ?: return emptyList()
-    return listOf(Page(newId(), Layout.SOLO, listOf(anchor.ref).slots(), lines("Ảnh mốc", anchor.day.orEmpty()))) +
+    return listOf(Page(newId(), Layout.SOLO, listOf(anchor.ref).slots(), lines("Ảnh mốc", readable(anchor.day.orEmpty())))) +
         shots.drop(1).map { compare(anchor.ref, anchor.day.orEmpty(), it.ref, it.day.orEmpty()) }
 }
 
 private fun compare(anchor: PhotoRef, anchorDay: String, photo: PhotoRef, day: String) =
-    Page(newId(), Layout.COMPARE, listOf(anchor, photo).slots(), lines(anchorDay, day))
+    Page(newId(), Layout.COMPARE, listOf(anchor, photo).slots(), lines(readable(anchorDay), readable(day)))
 
 /** Thêm lần chụp lại của mẫu 06 với ngày chụp thật. Trang cũ giữ ảnh mốc cũ. */
 fun Book.retake(anchor: PhotoRef, anchorDay: String, photo: PhotoRef, day: LocalDate): Book {
