@@ -1,11 +1,18 @@
 package vn.nhom2.lokap
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.request.allowRgb565
+import coil3.request.crossfade
+import okio.Path.Companion.toOkioPath
+import java.io.File
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
@@ -37,9 +44,26 @@ class LokapApp : Application(), Configuration.Provider, SingletonImageLoader.Fac
 
     @Inject lateinit var tripQueue: javax.inject.Provider<vn.nhom2.lokap.data.collab.RoomTripQueue>
 
-    override fun newImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
-        .components { add(DataSaverImageInterceptor(deviceSettingsRepository)) }
-        .build()
+    override fun newImageLoader(context: Context): ImageLoader {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val isLowRam = am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 192
+        return ImageLoader.Builder(context)
+            .components { add(DataSaverImageInterceptor(deviceSettingsRepository)) }
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, if (isLowRam) 0.12 else 0.20)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(context.cacheDir, "image_cache").toOkioPath())
+                    .maxSizeBytes(if (isLowRam) 50L * 1024 * 1024 else 100L * 1024 * 1024)
+                    .build()
+            }
+            .allowRgb565(true)
+            .crossfade(!isLowRam)
+            .build()
+    }
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()

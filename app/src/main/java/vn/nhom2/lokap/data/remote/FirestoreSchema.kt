@@ -1,7 +1,9 @@
 package vn.nhom2.lokap.data.remote
 
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import java.text.Normalizer
+import vn.nhom2.lokap.domain.model.ProfileNote
 import vn.nhom2.lokap.domain.model.User
 
 /*
@@ -38,6 +40,12 @@ internal object Fs {
     const val SEARCH_NAME = "searchName"
     const val AVATAR_URL = "avatarUrl"
     const val BIO = "bio"
+    const val NOTE = "note"
+    const val NOTE_TEXT = "text"
+    const val NOTE_TRACK_TITLE = "trackTitle"
+    const val NOTE_TRACK_ARTIST = "trackArtist"
+    const val NOTE_MUSIC_APP = "musicApp"
+    const val NOTE_UPDATED_AT = "updatedAt"
     const val FRIEND_COUNT = "friendCount"
     const val CREATED_AT = "createdAt"
 
@@ -128,12 +136,28 @@ internal object Fs {
 
 internal fun DocumentSnapshot.toUser(): User? {
     if (!exists()) return null
+    val rawNote = get(Fs.NOTE) as? Map<*, *>
+    val parsedNote = rawNote?.let { map ->
+        val text = (map[Fs.NOTE_TEXT] as? String).orEmpty()
+        val trackTitle = (map[Fs.NOTE_TRACK_TITLE] as? String)?.takeIf { it.isNotBlank() }
+        val trackArtist = (map[Fs.NOTE_TRACK_ARTIST] as? String)?.takeIf { it.isNotBlank() }
+        val musicApp = (map[Fs.NOTE_MUSIC_APP] as? String)?.takeIf { it.isNotBlank() }
+        val updatedAt = (map[Fs.NOTE_UPDATED_AT] as? Timestamp)?.toDate()?.time ?: 0L
+        ProfileNote(
+            text = text,
+            trackTitle = trackTitle,
+            trackArtist = trackArtist,
+            musicApp = musicApp,
+            updatedAtMillis = updatedAt
+        ).takeIf { it.isActive() }
+    }
     return User(
         id = id,
         username = getString(Fs.USERNAME).orEmpty(),
         displayName = getString(Fs.DISPLAY_NAME).orEmpty(),
         avatarUrl = getString(Fs.AVATAR_URL),
-        bio = getString(Fs.BIO).orEmpty()
+        bio = getString(Fs.BIO).orEmpty(),
+        note = parsedNote
     )
 }
 

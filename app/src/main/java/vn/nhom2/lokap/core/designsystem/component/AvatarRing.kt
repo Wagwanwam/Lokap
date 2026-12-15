@@ -70,11 +70,14 @@ fun AvatarRing(
                 Text(
                     text = initial,
                     style = MaterialTheme.typography.titleSmall,
-                    color = colors.primary
+                    color = colors.primaryText
                 )
                 if (!isPreview && !avatarUrl.isNullOrBlank() && !imageFailed) {
+                    val imageModel: Any = remember(avatarUrl) {
+                        if (avatarUrl.startsWith("/")) java.io.File(avatarUrl) else avatarUrl
+                    }
                     AsyncImage(
-                        model = avatarUrl,
+                        model = imageModel,
                         contentDescription = displayName,
                         contentScale = ContentScale.Crop,
                         onError = { imageFailed = true },

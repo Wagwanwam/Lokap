@@ -55,6 +55,7 @@ import vn.nhom2.lokap.data.remote.toUser
 import vn.nhom2.lokap.di.ApplicationScope
 import vn.nhom2.lokap.core.notifications.registration.PushRegistrationManager
 import vn.nhom2.lokap.domain.model.LocationLevel
+import vn.nhom2.lokap.domain.model.ProfileNote
 import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.domain.repository.AppException
 import vn.nhom2.lokap.domain.repository.AuthRepository
@@ -247,9 +248,16 @@ class FirebaseAuthRepository @Inject constructor(
             .also(::setSignedIn)
     }
 
-    override suspend fun updateProfile(displayName: String, username: String, bio: String): Result<User> = authCall {
+    override suspend fun updateProfile(
+        displayName: String,
+        username: String,
+        bio: String,
+        avatarUrl: String?,
+        updateAvatar: Boolean
+    ): Result<User> = authCall {
         val uid = requireUid()
         val newUsername = username.trim().removePrefix("@").lowercase()
+        val uploadedAvatarUrl = if (updateAvatar) uploadAvatarIfLocal(avatarUrl, uid) else null
         val userRef = db.collection(Fs.USERS).document(uid)
         val newUsernameRef = db.collection(Fs.USERNAMES).document(newUsername)
         val ok = db.runTransaction { tx ->
@@ -261,20 +269,58 @@ class FirebaseAuthRepository @Inject constructor(
                 oldUsername?.let { tx.delete(db.collection(Fs.USERNAMES).document(it)) }
                 tx.set(newUsernameRef, mapOf(Fs.UID to uid))
             }
-            tx.update(
-                userRef,
-                mapOf(
-                    Fs.USERNAME to newUsername,
-                    Fs.DISPLAY_NAME to displayName.trim(),
-                    Fs.SEARCH_NAME to Fs.searchKey(displayName),
-                    Fs.BIO to bio.trim()
-                )
+            val updates = mutableMapOf<String, Any?>(
+                Fs.USERNAME to newUsername,
+                Fs.DISPLAY_NAME to displayName.trim(),
+                Fs.SEARCH_NAME to Fs.searchKey(displayName),
+                Fs.BIO to bio.trim()
             )
+            if (updateAvatar) {
+                updates[Fs.AVATAR_URL] = uploadedAvatarUrl
+            }
+            tx.update(userRef, updates)
             true
         }.await()
         if (!ok) throw AuthStoreException.UsernameAlreadyTaken()
-        val updated = (_currentUser.value ?: User(uid, newUsername, displayName.trim(), null))
-            .copy(username = newUsername, displayName = displayName.trim(), bio = bio.trim())
+        val base = _currentUser.value ?: User(uid, newUsername, displayName.trim(), null)
+        val updated = base.copy(
+            username = newUsername,
+            displayName = displayName.trim(),
+            bio = bio.trim(),
+            avatarUrl = if (updateAvatar) uploadedAvatarUrl else base.avatarUrl
+        )
+        updated.also(::setSignedIn)
+    }
+
+    override suspend fun updateNote(note: ProfileNote?): Result<User> = authCall {
+        val uid = requireUid()
+        val userRef = db.collection(Fs.USERS).document(uid)
+        val cleanNote = note?.let {
+            val text = it.text.trim().take(ProfileNote.MAX_TEXT_LENGTH)
+            val title = it.trackTitle?.trim()?.take(ProfileNote.MAX_TRACK_LENGTH)?.takeIf { s -> s.isNotEmpty() }
+            val artist = it.trackArtist?.trim()?.take(ProfileNote.MAX_TRACK_LENGTH)?.takeIf { s -> s.isNotEmpty() }
+            val app = it.musicApp?.trim()?.take(40)?.takeIf { s -> s.isNotEmpty() }
+            if (text.isEmpty() && title == null) null
+            else ProfileNote(
+                text = text,
+                trackTitle = title,
+                trackArtist = artist,
+                musicApp = app,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        }
+        val payload: Any? = cleanNote?.let {
+            mapOf(
+                Fs.NOTE_TEXT to it.text,
+                Fs.NOTE_TRACK_TITLE to it.trackTitle,
+                Fs.NOTE_TRACK_ARTIST to it.trackArtist,
+                Fs.NOTE_MUSIC_APP to it.musicApp,
+                Fs.NOTE_UPDATED_AT to FieldValue.serverTimestamp()
+            )
+        }
+        userRef.update(Fs.NOTE, payload).await()
+        val base = _currentUser.value ?: fetchProfile(uid) ?: throw AuthStoreException.Unknown("Chưa có hồ sơ")
+        val updated = base.copy(note = cleanNote)
         updated.also(::setSignedIn)
     }
 

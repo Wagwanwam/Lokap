@@ -29,10 +29,12 @@ import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.model.MapBubble
 import vn.nhom2.lokap.domain.model.MapBubbleType
 import vn.nhom2.lokap.domain.model.Post
+import vn.nhom2.lokap.domain.model.ProfileNote
 import vn.nhom2.lokap.domain.model.pickCover
 import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.AuthStoreException
+import vn.nhom2.lokap.domain.repository.ImageImporter
 import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.domain.repository.SocialGraph
 import vn.nhom2.lokap.domain.repository.SocialRepository
@@ -51,8 +53,29 @@ class ProfileViewModel @Inject constructor(
     private val messages: MessagingRepository,
     private val social: SocialRepository,
     private val posts: PostRepository,
-    private val landmarks: LandmarkRepository
+    private val landmarks: LandmarkRepository,
+    private val imageImporter: ImageImporter
 ) : ViewModel() {
+
+    constructor(
+        savedStateHandle: SavedStateHandle,
+        auth: AuthRepository,
+        messages: MessagingRepository,
+        social: SocialRepository,
+        posts: PostRepository,
+        landmarks: LandmarkRepository
+    ) : this(
+        savedStateHandle = savedStateHandle,
+        auth = auth,
+        messages = messages,
+        social = social,
+        posts = posts,
+        landmarks = landmarks,
+        imageImporter = object : ImageImporter {
+            override suspend fun importImage(uri: String): Result<String> =
+                Result.failure(UnsupportedOperationException("Test stub"))
+        }
+    )
 
     private val routeUserId: String? = runCatching {
         savedStateHandle.toRoute<Route.Profile>().userId
@@ -255,6 +278,9 @@ class ProfileViewModel @Inject constructor(
                         editDisplayNameInput = user?.displayName.orEmpty(),
                         editUsernameInput = user?.username.orEmpty(),
                         editBioInput = user?.bio.orEmpty(),
+                        editAvatarPath = user?.avatarUrl,
+                        editAvatarChanged = false,
+                        isImportingAvatar = false,
                         editDisplayNameError = null,
                         editUsernameError = null
                     )
@@ -265,6 +291,9 @@ class ProfileViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         isEditSheetOpen = false,
+                        editAvatarPath = null,
+                        editAvatarChanged = false,
+                        isImportingAvatar = false,
                         editDisplayNameError = null,
                         editUsernameError = null,
                         isSavingProfile = false
@@ -301,7 +330,96 @@ class ProfileViewModel @Inject constructor(
                 }
             }
 
+            is ProfileAction.PickEditAvatar -> {
+                _uiState.update { it.copy(isImportingAvatar = true) }
+                viewModelScope.launch {
+                    imageImporter.importImage(action.uri).fold(
+                        onSuccess = { localPath ->
+                            _uiState.update {
+                                it.copy(
+                                    editAvatarPath = localPath,
+                                    editAvatarChanged = true,
+                                    isImportingAvatar = false
+                                )
+                            }
+                        },
+                        onFailure = { err ->
+                            _uiState.update { it.copy(isImportingAvatar = false) }
+                            _effects.trySend(ProfileEffect.ShowMessage(err.message ?: "Không đọc được ảnh này"))
+                        }
+                    )
+                }
+            }
+
+            ProfileAction.RemoveEditAvatar -> {
+                _uiState.update {
+                    it.copy(
+                        editAvatarPath = null,
+                        editAvatarChanged = true
+                    )
+                }
+            }
+
             ProfileAction.SaveEditProfile -> saveProfile()
+
+            ProfileAction.OpenNoteSheet -> {
+                val activeNote = _uiState.value.user?.note?.takeIf { it.isActive() }
+                _uiState.update {
+                    it.copy(
+                        isNoteSheetOpen = true,
+                        noteTextInput = activeNote?.text.orEmpty(),
+                        noteTrackTitleInput = activeNote?.trackTitle.orEmpty(),
+                        noteTrackArtistInput = activeNote?.trackArtist.orEmpty(),
+                        noteMusicAppInput = activeNote?.musicApp,
+                        isSavingNote = false
+                    )
+                }
+            }
+
+            ProfileAction.DismissNoteSheet -> {
+                _uiState.update { it.copy(isNoteSheetOpen = false, isSavingNote = false) }
+            }
+
+            is ProfileAction.ChangeNoteText -> {
+                _uiState.update { it.copy(noteTextInput = action.value.take(ProfileNote.MAX_TEXT_LENGTH)) }
+            }
+
+            is ProfileAction.ChangeNoteTrackTitle -> {
+                _uiState.update {
+                    it.copy(
+                        noteTrackTitleInput = action.value.take(ProfileNote.MAX_TRACK_LENGTH),
+                        noteMusicAppInput = it.noteMusicAppInput ?: "Nhập tay"
+                    )
+                }
+            }
+
+            is ProfileAction.ChangeNoteTrackArtist -> {
+                _uiState.update { it.copy(noteTrackArtistInput = action.value.take(ProfileNote.MAX_TRACK_LENGTH)) }
+            }
+
+            is ProfileAction.ApplyDetectedTrack -> {
+                _uiState.update {
+                    it.copy(
+                        noteTrackTitleInput = action.title.take(ProfileNote.MAX_TRACK_LENGTH),
+                        noteTrackArtistInput = action.artist.orEmpty().take(ProfileNote.MAX_TRACK_LENGTH),
+                        noteMusicAppInput = action.appName
+                    )
+                }
+            }
+
+            ProfileAction.ClearNoteMusic -> {
+                _uiState.update {
+                    it.copy(
+                        noteTrackTitleInput = "",
+                        noteTrackArtistInput = "",
+                        noteMusicAppInput = null
+                    )
+                }
+            }
+
+            ProfileAction.SaveNote -> saveNote(clear = false)
+
+            ProfileAction.DeleteNote -> saveNote(clear = true)
 
             ProfileAction.SendFriendRequest -> withTarget(FriendStatus.NONE) { user ->
                 social.sendFriendRequest(user.id).map { status ->
@@ -399,7 +517,13 @@ class ProfileViewModel @Inject constructor(
         }
         _uiState.update { it.copy(isSavingProfile = true) }
         viewModelScope.launch {
-            auth.updateProfile(displayName = trimmedName, username = cleanUsername, bio = state.editBioInput).fold(
+            auth.updateProfile(
+                displayName = trimmedName,
+                username = cleanUsername,
+                bio = state.editBioInput,
+                avatarUrl = state.editAvatarPath,
+                updateAvatar = state.editAvatarChanged
+            ).fold(
                 onSuccess = { updated ->
                     _uiState.update {
                         it.copy(
@@ -407,6 +531,8 @@ class ProfileViewModel @Inject constructor(
                             isSavingProfile = false,
                             user = if (it.isMe) updated else it.user,
                             bio = updated.bio,
+                            editAvatarPath = null,
+                            editAvatarChanged = false,
                             editDisplayNameError = null,
                             editUsernameError = null
                         )
@@ -422,6 +548,49 @@ class ProfileViewModel @Inject constructor(
                     if (error !is AuthStoreException.UsernameAlreadyTaken) {
                         _effects.trySend(ProfileEffect.ShowMessage(error.message ?: "Không lưu được, thử lại sau"))
                     }
+                }
+            )
+        }
+    }
+
+    private fun saveNote(clear: Boolean) {
+        val state = _uiState.value
+        if (state.isSavingNote) return
+        val noteToSave = if (clear) {
+            null
+        } else {
+            val text = state.noteTextInput.trim()
+            val title = state.noteTrackTitleInput.trim().takeIf { it.isNotEmpty() }
+            val artist = state.noteTrackArtistInput.trim().takeIf { it.isNotEmpty() }
+            if (text.isEmpty() && title == null) null
+            else ProfileNote(
+                text = text,
+                trackTitle = title,
+                trackArtist = artist,
+                musicApp = if (title != null) state.noteMusicAppInput else null,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        }
+        _uiState.update { it.copy(isSavingNote = true) }
+        viewModelScope.launch {
+            auth.updateNote(noteToSave).fold(
+                onSuccess = { updated ->
+                    _uiState.update {
+                        it.copy(
+                            isNoteSheetOpen = false,
+                            isSavingNote = false,
+                            user = if (it.isMe) updated else it.user
+                        )
+                    }
+                    _effects.trySend(
+                        ProfileEffect.ShowMessage(
+                            if (noteToSave == null) "Đã xoá ghi chú" else "Đã cập nhật ghi chú (hiển thị 24h)"
+                        )
+                    )
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isSavingNote = false) }
+                    _effects.trySend(ProfileEffect.ShowMessage(err.message ?: "Không lưu được ghi chú"))
                 }
             )
         }

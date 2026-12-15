@@ -96,7 +96,13 @@ class FakeAuthRepository @Inject constructor() : AuthRepository {
             avatarUrl = draft.avatarUrl
         )
 
-    override suspend fun updateProfile(displayName: String, username: String, bio: String): Result<User> {
+    override suspend fun updateProfile(
+        displayName: String,
+        username: String,
+        bio: String,
+        avatarUrl: String?,
+        updateAvatar: Boolean
+    ): Result<User> {
         SampleSocialData.updateMyProfile(displayName = displayName, username = username, bio = bio)
         return Result.success(SampleSocialData.getCurrentUser())
     }

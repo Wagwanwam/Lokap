@@ -41,13 +41,13 @@ fun PinkButton(
             disabledContentColor = colors.textTertiary
         ),
         contentPadding = PaddingValues(horizontal = spacing.lg, vertical = spacing.sm),
-        modifier = modifier.heightIn(min = 54.dp)
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
         if (loading) {
             CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(20.dp),
                 color = colors.buttonText,
-                strokeWidth = 2.2.dp
+                strokeWidth = 2.dp
             )
             Spacer(modifier = Modifier.width(spacing.sm))
         } else if (leadingIcon != null) {
@@ -60,7 +60,7 @@ fun PinkButton(
         }
         Text(
             text = text,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -91,11 +91,11 @@ fun GhostButton(
             disabledContentColor = colors.textTertiary
         ),
         contentPadding = PaddingValues(horizontal = spacing.lg, vertical = spacing.sm),
-        modifier = modifier.heightIn(min = 54.dp)
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
         if (loading) {
             CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(20.dp),
                 color = colors.primary,
                 strokeWidth = 2.dp
             )
@@ -110,7 +110,7 @@ fun GhostButton(
         }
         Text(
             text = text,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

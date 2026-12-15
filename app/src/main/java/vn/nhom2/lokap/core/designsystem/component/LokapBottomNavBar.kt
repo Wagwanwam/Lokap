@@ -59,7 +59,7 @@ enum class MainTab(val title: String) {
 }
 
 /** Chiều cao hàng tab (chưa tính thanh điều hướng hệ thống); màn nằm dưới thanh này dùng để chừa chỗ. */
-val LokapBottomNavBarHeight = 68.dp
+val LokapBottomNavBarHeight = 62.dp
 
 @Composable
 fun LokapBottomNavBar(
@@ -163,7 +163,7 @@ private fun CameraCenterButton(
 
     Box(
         modifier = Modifier
-            .size(54.dp)
+            .size(48.dp)
             .scale(scale)
             .clip(CircleShape)
             .background(
@@ -186,7 +186,7 @@ private fun CameraCenterButton(
     ) {
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(40.dp)
                 .clip(CircleShape)
                 .background(colors.primary),
             contentAlignment = Alignment.Center
@@ -195,7 +195,7 @@ private fun CameraCenterButton(
                 imageVector = Icons.Filled.PhotoCamera,
                 contentDescription = "Chụp ảnh",
                 tint = colors.onPrimary,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(22.dp)
             )
         }
     }
@@ -248,7 +248,7 @@ private fun BottomNavItem(
             contentDescription = null,
             tint = itemColor,
             modifier = Modifier
-                .size(24.dp)
+                .size(22.dp)
                 .scale(scale)
         )
         if (showLabel) {

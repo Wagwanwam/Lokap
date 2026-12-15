@@ -67,14 +67,26 @@ service cloud.firestore {
         && url.matches('^https://res[.]cloudinary[.]com/[A-Za-z0-9_-]+/image/upload/.+'));
     }
 
+    function validProfileNote(n) {
+      return n == null
+        || (n is map
+          && n.keys().hasOnly(['text', 'trackTitle', 'trackArtist', 'musicApp', 'updatedAt'])
+          && n.get('text', '') is string && n.get('text', '').size() <= 60
+          && (n.get('trackTitle', null) == null || (n.trackTitle is string && n.trackTitle.size() <= 80))
+          && (n.get('trackArtist', null) == null || (n.trackArtist is string && n.trackArtist.size() <= 80))
+          && (n.get('musicApp', null) == null || (n.musicApp is string && n.musicApp.size() <= 40))
+          && n.get('updatedAt', null) is timestamp);
+    }
+
     function validPublicProfile(d) {
-      return d.keys().hasOnly(['username', 'displayName', 'searchName', 'avatarUrl', 'bio', 'friendCount', 'createdAt'])
+      return d.keys().hasOnly(['username', 'displayName', 'searchName', 'avatarUrl', 'bio', 'friendCount', 'createdAt', 'note'])
         && d.username is string && d.username.matches('^[a-z0-9._]{3,20}$')
         && d.displayName is string && d.displayName.size() >= 2 && d.displayName.size() <= 30
         && d.searchName is string && d.searchName.size() <= 60
         && (d.avatarUrl == null || (d.avatarUrl is string && d.avatarUrl.size() <= 500))
         && d.bio is string && d.bio.size() <= 60
-        && d.friendCount is int && d.friendCount >= 0;
+        && d.friendCount is int && d.friendCount >= 0
+        && (!('note' in d) || validProfileNote(d.note));
     }
 
     function validPrivateProfile(d) {
