@@ -84,6 +84,34 @@ class ImageProcessor @Inject constructor() {
     }
 
     /**
+     * Ảnh riêng cho sách in: giữ nguyên khung hình, cạnh dài ≤ [maxSide]. Cũng ghi FILE MỚI không có EXIF.
+     * Trả về cỡ ảnh đã ghi.
+     */
+    fun prepareForPrint(input: File, output: File, maxSide: Int = 3000, quality: Int = 92): Pair<Int, Int> {
+        val orientation = readOrientation(input)
+        val bounds = readBounds(input)
+        var sampleSize = 1
+        while (max(bounds.outWidth, bounds.outHeight) / (sampleSize * 2) >= maxSide) sampleSize *= 2
+        val decoded = BitmapFactory.decodeFile(
+            input.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        ) ?: error("Không đọc được ảnh")
+        val scale = min(1f, maxSide.toFloat() / max(decoded.width, decoded.height))
+        val matrix = orientationMatrix(orientation).apply { postScale(scale, scale) }
+        val image = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        if (image !== decoded) decoded.recycle()
+        try {
+            output.parentFile?.mkdirs()
+            output.outputStream().use { stream ->
+                check(image.compress(Bitmap.CompressFormat.JPEG, quality, stream)) { "Không nén được ảnh" }
+            }
+            return image.width to image.height
+        } finally {
+            image.recycle()
+        }
+    }
+
+    /**
      * Áp bộ lọc màu vào ảnh vừa chụp (chọn ở màn camera) và ghi FILE MỚI đã xoay đúng chiều.
      * Ảnh giữ cạnh dài ≤ [maxSide]; bước prepareForUpload phía sau vẫn cắt vuông và nén như cũ.
      */

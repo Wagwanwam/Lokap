@@ -20,6 +20,8 @@ class CollabRoutesTest {
     fun everyCollabRouteSerializes() {
         roundTrip(StudioHomeRoute)
         roundTrip(StudioBookRoute(bookId = "book-1"))
+        roundTrip(StudioBookRoute(bookId = "book-1", tripId = "trip-1"))
+        roundTrip(StudioTripRoute(tripId = "trip-1"))
         roundTrip(TripsRoute)
         roundTrip(TripRoute(tripId = "trip-1"))
         roundTrip(TripJoinRoute(token = "abc123"))

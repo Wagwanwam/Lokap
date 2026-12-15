@@ -989,6 +989,80 @@ service cloud.firestore {
         allow delete: if active() && seat(uid()).joinId == b;
       }
 
+      // ----- Studio: sách của nhóm -----
+      // Nội dung sách chỉ có mã ảnh và chữ của chủ biên. Ảnh và câu kể vẫn đọc theo quyền riêng của chúng.
+      match /books/{b} {
+        function versionPath(n) { return /databases/$(database)/documents/trips/$(t)/books/$(b)/versions/$(n); }
+        function fields(d) {
+          return tripText(d.title,80) && d.template in [1,2,3,4] && d.templateVersion is int && d.updatedAt == request.time;
+        }
+        function advance(d) {
+          return d.diff(resource.data).affectedKeys().hasOnly(['title','template','templateVersion','version','updatedAt'])
+            && d.version == resource.data.version+1 && getAfter(versionPath(string(d.version))).data.at == request.time;
+        }
+        function finish(d) {
+          return d.diff(resource.data).affectedKeys().hasOnly(['final','recipients','updatedAt'])
+            && d.final == resource.data.version && d.recipients is list && d.recipients.size() <= 200;
+        }
+        allow read: if active() && (seat(uid()).role in ['owner','editor'] || seat(uid()).joinId in resource.data.recipients);
+        allow create: if editor() && !closed() && tripUuid(b) && fields(request.resource.data)
+          && request.resource.data.keys().hasOnly(['title','template','templateVersion','version','final','recipients',
+            'createdAt','updatedAt'])
+          && request.resource.data.createdAt == request.time && request.resource.data.version == 1
+          && request.resource.data.final == 0 && request.resource.data.recipients == []
+          && getAfter(versionPath('1')).data.at == request.time;
+        allow update: if editor() && !closed() && fields(request.resource.data)
+          && (advance(request.resource.data) || finish(request.resource.data));
+        match /versions/{n} {
+          function current() { return get(/databases/$(database)/documents/trips/$(t)/books/$(b)).data; }
+          // Bản n chưa có mà sách đã ghi n nghĩa là sách tăng bản trong cùng giao dịch, luật của sách kiểm vai trò.
+          allow get: if active() && (seat(uid()).role in ['owner','editor']
+            || (string(current().final) == n && seat(uid()).joinId in current().recipients));
+          allow create: if tripUser() && request.resource.data.keys().hasOnly(['content','by','at'])
+            && request.resource.data.by == uid() && request.resource.data.at == request.time
+            && tripText(request.resource.data.content,300000)
+            && string(getAfter(/databases/$(database)/documents/trips/$(t)/books/$(b)).data.version) == n
+            && getAfter(/databases/$(database)/documents/trips/$(t)/books/$(b)).data.updatedAt == request.time;
+        }
+      }
+      // Tác giả duyệt một ảnh hoặc câu kể của mình trên đúng một trang. Trang nằm nguyên trong yêu cầu.
+      match /printRequests/{r} {
+        function owned(d) {
+          return d.kind == 'PHOTO'
+            ? d.ownerId == get(/databases/$(database)/documents/trips/$(t)/tenures/$(d.join)/photos/$(d.item)).data.authorId
+              && get(/databases/$(database)/documents/trips/$(t)/tenures/$(d.join)/photos/$(d.item)).data.state == 'active'
+            : d.kind == 'WORD' && d.item == d.join
+              && d.ownerId == get(/databases/$(database)/documents/trips/$(t)/words/$(d.item)).data.authorId;
+        }
+        allow read: if tripUser() && (resource.data.ownerId == uid() || editor());
+        allow create: if editor() && !closed() && r.matches('[0-9a-f]{64}')
+          && request.resource.data.keys().hasOnly(['bookId','title','number','kind','item','join','ownerId','purpose',
+            'page','paper','recipients','state','updatedAt'])
+          && tripUuid(request.resource.data.bookId) && tripText(request.resource.data.title,80)
+          && request.resource.data.number is int && request.resource.data.purpose in ['PRINT','EXPORT_FILE']
+          && tripText(request.resource.data.page,60000) && tripText(request.resource.data.paper,16)
+          && request.resource.data.recipients is list && request.resource.data.recipients.size() <= 200
+          && request.resource.data.updatedAt == request.time
+          && (request.resource.data.state == 'PENDING'
+            || (request.resource.data.state == 'GRANTED' && request.resource.data.ownerId == uid()))
+          && owned(request.resource.data);
+        allow update: if tripUser() && resource.data.ownerId == uid()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state','updatedAt'])
+          && request.resource.data.updatedAt == request.time
+          && (request.resource.data.state in ['DECLINED','REVOKED']
+            || (request.resource.data.state == 'GRANTED' && !closed()));
+      }
+      // Một câu kể cho mỗi lần vào. Cả người vào sau cũng đọc được, màn viết có nói rõ.
+      match /words/{w} {
+        allow get: if active() && !blockedEitherWay(uid(),resource.data.authorId)
+          && seat(resource.data.authorId).active && seat(resource.data.authorId).joinId == w;
+        allow create, update: if active() && !closed() && seat(uid()).joinId == w && seat(uid()).role != 'viewer'
+          && request.resource.data.keys().hasOnly(['authorId','text','updatedAt'])
+          && request.resource.data.authorId == uid() && request.resource.data.updatedAt == request.time
+          && tripText(request.resource.data.text,280);
+        allow delete: if active() && seat(uid()).joinId == w;
+      }
+
       match /revisions/{round} {
         allow read: if owner();
         allow create: if owner() && openTrip() && get(tripPath(t)).data.intakeId == round

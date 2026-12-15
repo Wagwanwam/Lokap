@@ -38,6 +38,7 @@ import java.time.format.DateTimeFormatter
 import vn.nhom2.lokap.core.designsystem.adaptive.*
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.domain.collab.*
+import vn.nhom2.lokap.domain.studio.BookQr
 import vn.nhom2.lokap.feature.addfriend.QrCameraPreview
 
 internal val roles = mapOf("owner" to "Chủ album", "editor" to "Chủ biên",
@@ -48,6 +49,10 @@ internal fun Instant.label() = atZone(ZoneId.systemDefault()).format(DateTimeFor
 fun TripDestination(
     back: () -> Unit, open: (String) -> Unit, join: (String) -> Unit,
     id: String? = null, token: String? = null, image: String? = null,
+    /** Mở sách của album đang xem. */
+    studio: (String) -> Unit = {},
+    /** Quét được QR sách: mã chuyến và mã sách. Màn sách tự kiểm quyền. */
+    scanBook: (String, String) -> Unit = { _, _ -> },
     vm: TripViewModel = hiltViewModel()
 ) {
     val state by vm.ui.collectAsStateWithLifecycle()
@@ -115,7 +120,7 @@ fun TripDestination(
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack,"Quay lại",Modifier.size(28.dp))
             }
             Text(when {
-                scanner -> "Quét mã mời"
+                scanner -> "Quét mã"
                 camera -> "Chụp ảnh"
                 drafts -> "Ảnh chờ và nháp"
                 page.title != null -> page.title.orEmpty()
@@ -135,11 +140,13 @@ fun TripDestination(
         if (permissionError) Text("Cần quyền máy ảnh",Modifier.padding(16.dp))
         when {
             scanner -> {
-                if (invalid) Text("Mã mời không hợp lệ")
+                if (invalid) Text("Mã không hợp lệ")
                 QrCameraPreview(false,true,{}, { raw ->
                     if (scanner) {
                         val hash = TripQr.digest(raw)
-                        invalid = hash == null
+                        val page = BookQr.read(raw)
+                        invalid = hash == null && page == null
+                        if (page != null) { scanner=false; scanBook(page.first,page.second) }
                         if (hash != null) { scanner=false; join(hash) }
                     }
                 },Modifier.fillMaxSize())
@@ -164,7 +171,7 @@ fun TripDestination(
             selected != null -> state.album?.let {
                 albumState.SaveableStateProvider(it.me.joinId) { AlbumContent(it,state,image != null,{ activate(false) },{
                     picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },vm::onAction,page,{ value -> page=value }) }
+                },vm::onAction,page,{ value -> page=value },{ studio(it.info.id) }) }
             } ?: if (state.notice == null) {
                 var slow by remember(selected) { mutableStateOf(false) }
                 LaunchedEffect(selected) { kotlinx.coroutines.delay(6000); slow=true }

@@ -144,7 +144,7 @@ Order (`src/account-deletion.js`):
    the same transaction as the delete; pending → delete. `blocks` (both directions), `feedExclusions`,
    `friendChanges/<uid>`. Trip data: `tripInvites` from or to the user, `kept` and `receipts`, then for each
    `tripUsers/<uid>/trips` entry the user's tenures (photos, grants, requests), the grants and requests tied to
-   them in other tenures, covers showing the user's photos (with print consents), `ballots`, `uploads`, `transfers`, `joinRequests`, `members`, and that index entry last.
+   them in other tenures, covers showing the user's photos (with print consents), `ballots`, `words`, `printRequests` addressed to the user, `uploads`, `transfers`, `joinRequests`, `members`, and that index entry last.
 5. Every subcollection of `users/<uid>` (private, devices, notifications, chatPreferences, quota…), then
    one transaction: delete `usernames/*` pointing to the uid and `users/<uid>`, write
    `deletedAccounts/<uid>` `{deletedAt: serverTimestamp}`.

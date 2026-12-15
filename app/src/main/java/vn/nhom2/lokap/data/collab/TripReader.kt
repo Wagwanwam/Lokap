@@ -27,7 +27,7 @@ private fun Query.live() = callbackFlow<List<DocumentSnapshot>?> {
     awaitClose { listener.remove() }
 }.conflate()
 
-private fun Query.verified() = live().filterNotNull()
+internal fun Query.verified() = live().filterNotNull()
 
 /** null = tài liệu không tồn tại. */
 private fun DocumentReference.verified() = callbackFlow<DocumentSnapshot?> {

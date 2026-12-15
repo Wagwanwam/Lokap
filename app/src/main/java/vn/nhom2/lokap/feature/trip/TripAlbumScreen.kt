@@ -34,7 +34,7 @@ internal enum class TripPage(val title: String?) { ALBUM(null), PEOPLE("Thành v
 @Composable
 internal fun AlbumContent(
     group: TripAlbum, ui: TripUi, choosing: Boolean, camera: () -> Unit, pick: () -> Unit, action: (TripAction) -> Unit,
-    page: TripPage, show: (TripPage) -> Unit
+    page: TripPage, show: (TripPage) -> Unit, studio: () -> Unit = {}
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
     var stage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -62,8 +62,9 @@ internal fun AlbumContent(
                         Text("Mở từng ảnh để cấp quyền xem.",style=MaterialTheme.typography.bodySmall)
                         TextButton(onClick={ action(TripAction.History(request,"",true)) }) { Text("Đóng yêu cầu") }
                     }
-                    Row(verticalAlignment=Alignment.CenterVertically) {
+                    FlowRow(verticalArrangement=Arrangement.Center) {
                         TextButton(onClick={ show(TripPage.PEOPLE) }) { Icon(Icons.Rounded.Group,null); Text("Thành viên") }
+                        TextButton(onClick=studio) { Icon(Icons.Rounded.AutoStories,null); Text("Sách") }
                         if (!group.info.locked && group.me.canApprove) IconButton(onClick={ editing=true }) { Icon(Icons.Rounded.Edit,"Sửa album") }
                         if (!group.info.locked && group.me.canEdit) IconButton(onClick={ stage="" }) { Icon(Icons.Rounded.Add,"Thêm chặng") }
                     }

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
 import { assertFails as deny, assertSucceeds as ok, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { doc, collection, getDoc, getDocs, query, where, setDoc, updateDoc, deleteDoc,
-  serverTimestamp as now, Timestamp, writeBatch, orderBy, limit } from 'firebase/firestore';
+  serverTimestamp as now, Timestamp, writeBatch, runTransaction, orderBy, limit } from 'firebase/firestore';
 
 let env;
 const as = uid => env.authenticatedContext(uid, { email_verified: true }).firestore();
@@ -757,4 +757,155 @@ test('D08 đã đóng thì không chọn bìa, bầu hay xin in, chủ ảnh v�
   const reply=state=>updateDoc(R(as('binh'),print(1)),{state,updatedAt:now()});
   await ok(reply('REVOKED'));
   await deny(reply('GRANTED'));
+});
+
+// ---------- Đợt 3: sách của nhóm ----------
+const B = '66666666-6666-4666-8666-666666666666';
+const book = 'books/'+B, ver = n => book+'/versions/'+n;
+const head = {title:'Huế',template:3,templateVersion:1,version:1,final:0,recipients:[],createdAt:old,updatedAt:old};
+const bookPage = uid => ({content:'{"title":"Huế"}',by:uid,at:old});
+const wish = {bookId:B,title:'Huế',number:2,kind:'PHOTO',item:id,join:j,ownerId:'binh',purpose:'PRINT',
+  page:'{"id":"p"}',paper:'SQUARE',recipients:[t,j,stage],state:'PENDING',updatedAt:now()};
+const R1='printRequests/'+'a'.repeat(64), R2='printRequests/'+'b'.repeat(64);
+function bind(uid,change={},first={}){
+  const db=as(uid), b=writeBatch(db);
+  b.set(R(db,book),{...head,createdAt:now(),updatedAt:now(),...change});
+  b.set(R(db,ver(1)),{...bookPage(uid),at:now(),...first});
+  return b.commit();
+}
+function edit(uid,n,change={},next={}){
+  const db=as(uid), b=writeBatch(db);
+  b.update(R(db,book),{version:n,updatedAt:now(),...change});
+  b.set(R(db,ver(n)),{...bookPage(uid),at:now(),...next});
+  return b.commit();
+}
+async function studio(version=1,change={}){
+  await choosing();
+  await atTrip({[book]:{...head,version,...change},[ver(1)]:bookPage('chi'),[ver(version)]:bookPage('chi')});
+}
+test('D05 sách: chỉ chủ và chủ biên tạo, hai người cùng sửa bản 4 thì người sau bị từ chối',async()=>{
+  await choosing();
+  await deny(bind('binh'));
+  await deny(bind('dung'));
+  await deny(bind('chi',{recipients:[j]}));
+  await deny(bind('chi',{final:1}));
+  await deny(bind('chi',{version:2}));
+  await deny(bind('chi',{},{content:'x'.repeat(300001)}));
+  await deny(setDoc(R(as('chi'),book),{...head,createdAt:now(),updatedAt:now()}));
+  await ok(bind('chi'));
+  await studio(4);
+  await ok(edit('an',5,{title:'Huế 2'}));
+  await deny(edit('chi',5));
+  await deny(edit('chi',7));
+  await deny(edit('binh',6));
+  await ok(edit('chi',6));
+  const c=as('chi');
+  await deny(setDoc(R(c,ver(9)),{...bookPage('chi'),at:now()}));
+  await deny(updateDoc(R(c,book),{version:7,updatedAt:now()}));
+  await deny(updateDoc(R(c,ver(6)),{content:'khác'}));
+  await deny(deleteDoc(R(c,ver(6))));
+  await deny(edit('chi',7,{},{by:'an'}));
+  await ok(getDocs(collection(c,root+'/books')));
+});
+test('B08 bản nháp chỉ người biên tập thấy, bản chốt chỉ người nhận thấy, người ngoài không thấy gì',async()=>{
+  await studio(2);
+  const b=as('binh'), c=as('chi'), d=as('dung'), x=as('nguoi-la');
+  await seed({'users/nguoi-la':{displayName:'x'}});
+  for(const db of [b,d,x]) for(const path of [book,ver(1),ver(2)]) await deny(getDoc(R(db,path)));
+  await deny(updateDoc(R(c,book),{final:1,recipients:[t,j],updatedAt:now()}));
+  await deny(updateDoc(R(b,book),{final:2,recipients:[j],updatedAt:now()}));
+  await ok(updateDoc(R(c,book),{final:2,recipients:[t,j,stage],updatedAt:now()}));
+  await ok(getDoc(R(b,book)));
+  await ok(getDoc(R(b,ver(2))));
+  await deny(getDoc(R(b,ver(1))));
+  await ok(getDocs(query(collection(b,root+'/books'),where('recipients','array-contains',j))));
+  await deny(getDocs(collection(b,root+'/books')));
+  await deny(getDocs(query(collection(d,root+'/books'),where('recipients','array-contains',j))));
+  for(const db of [d,x]) for(const path of [book,ver(2)]) await deny(getDoc(R(db,path)));
+  await deny(getDocs(collection(x,root+'/printRequests')));
+  // Rời nhóm là mất sách ngay, vào lại bằng lần vào khác cũng không tự có lại.
+  await atTrip({[member]:{...seat(j,'contributor'),active:false,endedAt:recent}});
+  await deny(getDoc(R(b,book)));
+  await atTrip({[member]:seat(k,'contributor')});
+  await deny(getDoc(R(b,ver(2))));
+});
+test('B05 chỉ tác giả trả lời, đúng ảnh của mình, chủ biên không trả lời thay',async()=>{
+  await studio(2);
+  const a=as('an'), b=as('binh'), c=as('chi'), d=as('dung');
+  for(const bad of [{state:'GRANTED'},{ownerId:'chi'},{purpose:'PUBLISH'},{purpose:'EXTERNAL_SERVICE'},{item:k},
+    {kind:'VOICE'},{updatedAt:old},{page:'x'.repeat(60001)},{extra:1}]) await deny(setDoc(R(c,R1),{...wish,...bad}));
+  await deny(setDoc(R(b,R1),wish));
+  await deny(setDoc(R(d,R1),wish));
+  await ok(setDoc(R(c,R1),wish));
+  await deny(setDoc(R(c,R1),wish));
+  const reply=(db,state,more={})=>updateDoc(R(db,R1),{state,updatedAt:now(),...more});
+  for(const db of [a,c,d]) await deny(reply(db,'GRANTED'));
+  await deny(reply(b,'GRANTED',{page:'{"id":"khac"}'}));
+  await deny(reply(b,'PENDING'));
+  await ok(reply(b,'DECLINED'));
+  await ok(reply(b,'GRANTED'));
+  await ok(getDocs(query(collection(b,root+'/printRequests'),where('ownerId','==','binh'))));
+  await deny(getDocs(query(collection(d,root+'/printRequests'),where('ownerId','==','binh'))));
+  await deny(getDocs(query(collection(b,root+'/printRequests'),where('bookId','==',B))));
+  await ok(getDocs(query(collection(a,root+'/printRequests'),where('bookId','==',B))));
+  await deny(getDoc(R(d,R1)));
+  await deny(deleteDoc(R(b,R1)));
+});
+test('B05 ảnh của chính người gửi được tính là đồng ý, ảnh đã rút thì không xin được',async()=>{
+  await studio(2);
+  const mine={...fresh,authorId:'chi',mediaId:k};
+  await atTrip({['tenures/'+stage]:{uid:'chi',approvedAt:old},['tenures/'+stage+'/photos/'+k]:mine});
+  const c=as('chi');
+  await ok(setDoc(R(c,R1),{...wish,item:k,join:stage,ownerId:'chi',state:'GRANTED'}));
+  await atTrip({[photo]:{...fresh,state:'withdrawn',previewUrl:''}});
+  await deny(setDoc(R(c,R2),wish));
+});
+test('D06 câu kể: mỗi người một câu của mình, rời hoặc chặn nhau thì không đọc được',async()=>{
+  await studio(2);
+  const b=as('binh'), c=as('chi'), d=as('dung');
+  const say={authorId:'binh',text:'Mưa cả ngày mà vui',updatedAt:now()};
+  await deny(setDoc(R(b,'words/'+j),{...say,text:'x'.repeat(281)}));
+  await deny(setDoc(R(b,'words/'+j),{...say,text:''}));
+  await deny(setDoc(R(c,'words/'+j),say));
+  await deny(setDoc(R(d,'words/'+k),{...say,authorId:'dung'}));
+  await ok(setDoc(R(b,'words/'+j),say));
+  await ok(setDoc(R(b,'words/'+j),{...say,text:'Mưa'}));
+  await ok(getDoc(R(c,'words/'+j)));
+  await ok(getDoc(R(d,'words/'+j)));
+  await ok(setDoc(R(c,R1),{...wish,kind:'WORD',item:j}));
+  await deny(setDoc(R(c,R2),{...wish,kind:'WORD',item:j,ownerId:'an'}));
+  await seed({'blocks/binh_dung':{blockerId:'binh',blockedId:'dung'}});
+  await deny(getDoc(R(d,'words/'+j)));
+  await deny(deleteDoc(R(c,'words/'+j)));
+  await ok(deleteDoc(R(b,'words/'+j)));
+  await atTrip({['words/'+j]:{...say,updatedAt:old},[member]:{...seat(j,'contributor'),active:false,endedAt:recent}});
+  await deny(getDoc(R(c,'words/'+j)));
+});
+test('D08 đã đóng: vẫn xem sách, không sửa, không xin; tác giả vẫn từ chối và rút, kể cả khi đã rời',async()=>{
+  await studio(2,{final:2,recipients:[t,j,stage]});
+  await atTrip({[R1]:{...wish,state:'GRANTED',updatedAt:old}});
+  await seed({[root]:{...album,state:'CLOSED'}});
+  const b=as('binh'), c=as('chi');
+  await ok(getDoc(R(b,ver(2))));
+  await deny(edit('chi',3));
+  await deny(bind('an'));
+  await deny(updateDoc(R(c,book),{final:2,recipients:[j],updatedAt:now()}));
+  await deny(setDoc(R(c,R2),wish));
+  await deny(setDoc(R(b,'words/'+j),{authorId:'binh',text:'x',updatedAt:now()}));
+  await atTrip({[member]:{...seat(j,'contributor'),active:false,endedAt:recent}});
+  await ok(updateDoc(R(b,R1),{state:'REVOKED',updatedAt:now()}));
+  await deny(updateDoc(R(b,R1),{state:'GRANTED',updatedAt:now()}));
+});
+test('B05 đúng giao dịch app gửi: đọc yêu cầu chưa có rồi mới tạo, đọc số bản rồi mới lưu',async()=>{
+  await studio(2);
+  const c=as('chi');
+  const send=()=>runTransaction(c,async tx=>{ if(!(await tx.get(R(c,R1))).exists()) tx.set(R(c,R1),wish); });
+  await ok(send());
+  await ok(send());
+  await ok(runTransaction(c,async tx=>{
+    const n=(await tx.get(R(c,book))).data().version+1;
+    tx.update(R(c,book),{title:'Huế',template:3,templateVersion:1,version:n,updatedAt:now()});
+    tx.set(R(c,ver(n)),{...bookPage('chi'),at:now()});
+  }));
+  await ok(getDocs(query(collection(c,root+'/printRequests'),where('bookId','==',B))));
 });

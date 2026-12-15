@@ -11,11 +11,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import vn.nhom2.lokap.domain.collab.TripAccount
+import vn.nhom2.lokap.domain.studio.MyStudio
 
 /** Tách khỏi FirestoreTripRepository để FirebaseAuthRepository dùng được mà không tạo vòng phụ thuộc. */
 class FirestoreTripAccount @Inject constructor(
     private val db: FirebaseFirestore, private val dao: TripDao,
-    private val manager: Provider<WorkManager>, @param:ApplicationContext private val context: Context
+    private val manager: Provider<WorkManager>, @param:ApplicationContext private val context: Context,
+    private val studio: MyStudio
 ) : TripAccount {
     // Rules từ chối nghĩa là phiên này không dùng được Chuyến đi. Relay vẫn kiểm lại bằng quyền quản trị.
     override suspend fun owned(uid: String) = ifAllowed {
@@ -31,6 +33,6 @@ class FirestoreTripAccount @Inject constructor(
         manager.get().cancelAllWorkByTag("trip:$uid")
         dao.wipe(uid)
         draftDir(context,uid).deleteRecursively()
-        Unit
+        studio.forget(uid)
     }
 }

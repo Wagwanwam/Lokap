@@ -330,6 +330,31 @@ Chỉ chủ đổi trạng thái. Từ `OPEN` sang `LOCKED`, cập nhật `T.loc
 - `T/uploads/{mediaId}` giữ chỗ cho chữ ký. Sau khi đã thử gửi, luôn đọc biên nhận từ máy chủ trước khi thử lại. Nếu chưa nhận, giữ mediaId khi cùng chặng và đợt, chỉ đổi mã khi đổi chặng, xác nhận đợt mới hoặc gửi lại theo lần vào mới. Kết quả không xác định thì dừng hoặc thử lại. Khi ghi, giao dịch đọc lại thành viên và album.
 - `tripUsers/{uid}/kept/{mediaId}` giữ riêng tripId, joinId của ảnh do tác giả chọn giữ. Đọc ảnh trực tiếp khi còn active, keepOnLeave và đúng tác giả. Sau khi rời, tác giả có thể rút ảnh này, xoá URL hiển thị và chỉ mục cùng giao dịch. Không mở danh sách ảnh, lịch trình hoặc album cho người đã rời.
 
+### Studio ký ức (Đợt 3)
+
+Sách riêng chỉ nằm trên máy. Sách nhóm nằm dưới chuyến đi `T`. Nội dung sách chỉ có mã ảnh, mã người viết câu kể và chữ của chủ biên, không có URL, uid hay câu kể. Ảnh và câu kể luôn đọc theo quyền hiện tại, nên rút là mất ngay trong sách.
+
+| Đường dẫn | Dữ liệu và luật |
+|---|---|
+| `T/books/{b}` | `title, template (1–4), templateVersion, version, final, recipients, createdAt, updatedAt`. Chủ và chủ biên đọc hết, người khác chỉ đọc khi lần vào của mình nằm trong `recipients` (tối đa 200 joinId). `version` tăng đúng một, cùng giao dịch với `versions/{n}`. `final` chỉ nhận bản mới nhất. Album đóng thì không sửa. |
+| `T/books/{b}/versions/{n}` | `content` (JSON ≤ 300.000 ký tự), `by, at`. Chỉ tạo. Người nhận chỉ đọc được bản đã chốt. |
+| `T/printRequests/{id}` | `bookId, title, number, kind (PHOTO, WORD), item, join, ownerId, purpose (PRINT, EXPORT_FILE), page, paper, recipients, state, updatedAt`. Mã là SHA-256 của phạm vi, nên bị từ chối thì không xin lại đúng phạm vi đó. Rules kiểm `ownerId` đúng tác giả. Chỉ tác giả đổi `state`. Album đóng vẫn từ chối và rút được. |
+| `T/words/{joinId}` | `authorId, text (≤ 280), updatedAt`. Mỗi lần vào một câu kể, người xem không viết. Tác giả rời nhóm hoặc hai bên chặn nhau thì không đọc được. Người vào sau cũng đọc được. |
+
+- Quyền gắn với đúng nội dung trang, khổ giấy, mục đích và người nhận. Trang không đổi thì bản sau vẫn dùng lại quyền.
+- Rules không biết ảnh nào nằm trong `content`. App kiểm quyền từ máy chủ trước khi vẽ, sau khi vẽ và lúc giao tệp. Tệp PDF đã giao thì không thu lại được.
+- Xoá tài khoản: relay xoá `words` và `printRequests` gửi cho người đó. Sách giữ lại.
+- QR của sách là `lokap:book:{tripId}:{bookId}`, không có tên hay ảnh. Mở vẫn qua rules.
+
+`StudioDatabase` dùng `studio.db` phiên bản 1, mọi truy vấn lấy UID hiện hành. Ảnh sách riêng và PDF tạm nằm trong `noBackupFilesDir/studio/{uid-base64url}`.
+
+| Bảng | Nội dung |
+|---|---|
+| `books` | Khoá (uid, id). `title, template, version, updatedAt` và lịch chụp lại của mẫu 06: `anchor, anchorDay, every, start`. |
+| `versions` | Khoá (uid, book, number). Không sửa dòng đã có. |
+| `photos` | Khoá (uid, id). Sách chứa ảnh, ngày giờ chụp và kích thước. Tệp đã bỏ EXIF. |
+| `drafts` | Khoá (uid, book). Bản đang sửa của cả sách riêng và sách nhóm, kèm số bản gốc. |
+
 ### Room và WorkManager cho Chuyến đi
 
 `CollabDatabase` dùng `collab.db` phiên bản 3 (bản 2 thêm `boundJoin`, `asked`; bản 3 thêm `trip_covers`), độc lập với LokapDatabase. Mọi truy vấn lấy UID hiện hành. Tệp JPEG đã qua ImageProcessor nằm trong `noBackupFilesDir/trip_pending/{uid-base64url}/{key}.jpg`. File trung gian của bộ chọn dùng newImageDraft và được dọn khi thoát thao tác hoặc đăng xuất.

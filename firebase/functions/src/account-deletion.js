@@ -204,7 +204,12 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     }
     const covers = await trip.collection('covers').where('authorId', '==', uid).select().get();
     for (const cover of covers.docs) await deleteTree(cover.ref); // with the print consent
-    for (const { id } of mine) await trip.collection('ballots').doc(id).delete();
+    for (const { id } of mine) {
+      await trip.collection('ballots').doc(id).delete();
+      await trip.collection('words').doc(id).delete();
+    }
+    // Books stay: they hold photo ids and the editors' own text, never the author's words or image URLs.
+    await deleteMatching(trip.collection('printRequests').where('ownerId', '==', uid));
     for (const { ref } of mine) await deleteTree(ref); // last: ballots and grants are found by these ids
     await deleteMatching(trip.collection('uploads').where('uid', '==', uid));
     await deleteMatching(trip.collection('transfers').where('toUid', '==', uid));
