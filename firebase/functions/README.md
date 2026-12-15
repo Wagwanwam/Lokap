@@ -296,8 +296,10 @@ project's Firebase BoM 34.x / legacy `onMessageReceived` integration.
 
 Message previews use generic Vietnamese copy; private message/comment contents
 are never copied into FCM. `COMMENT` follows `notifyReactions`, `FRIEND_ACCEPTED`
-follows `notifyFriendRequests`, and `POST_HIDDEN` stays enabled. Other types use
-their corresponding existing preference. Deleted, read, expired and blocked-user
+follows `notifyFriendRequests`, and `POST_HIDDEN` stays enabled. `TWINSHOT_INVITE`,
+`TWINSHOT_SCHEDULE` and `TWINSHOT_READY` follow `notifyMessages` and, like `POST_HIDDEN`,
+carry a fixed body with no sender name (no activity, mode, message or image), title `TwinShot`.
+Other types use their corresponding existing preference. Deleted, read, expired and blocked-user
 notifications are skipped. Only enabled Android registrations refreshed within the
 last 60 days receive pushes.
 
