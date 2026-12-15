@@ -3,8 +3,10 @@
   "regions": ["sin1"],
   "cleanUrls": true,
   "functions": {
+    "api/public-authors.js": { "maxDuration": 30 },
     "api/push.js": { "maxDuration": 30 },
     "api/sign-upload.js": { "maxDuration": 10 },
+    "api/delete-post-image.js": { "maxDuration": 30 },
     "api/delete-account.js": { "maxDuration": 60 },
     "api/web-config.js": { "maxDuration": 10 }
   },

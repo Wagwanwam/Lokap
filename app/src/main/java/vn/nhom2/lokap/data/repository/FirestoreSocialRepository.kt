@@ -5,6 +5,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Transaction
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -165,7 +166,7 @@ class FirestoreSocialRepository @Inject constructor(
         val acceptNotice = inbox.document()
         // Chỉ nhánh có ghi thông báo mới cần push. Đặt lại mỗi lần transaction chạy lại callback.
         var notice: DocumentReference? = null
-        suspend fun attempt(withRequestNotice: Boolean) = db.runTransaction { tx ->
+        val status = changeFriendship { tx ->
             notice = null
             val current = tx.get(ref).friendStatus(me)
             when (current) {
@@ -181,10 +182,9 @@ class FirestoreSocialRepository @Inject constructor(
                             Fs.CREATED_AT to FieldValue.serverTimestamp()
                         )
                     )
-                    if (withRequestNotice) {
-                        tx.set(requestNotice, notificationData("FRIEND_REQUEST", me, sourceId = ref.id))
-                        notice = requestNotice
-                    }
+                    // Khi gửi lại, làm mới thời điểm và trạng thái chưa đọc ngay trong giao dịch.
+                    tx.set(requestNotice, notificationData("FRIEND_REQUEST", me, sourceId = ref.id))
+                    notice = requestNotice
                     FriendStatus.REQUEST_SENT
                 }
                 // Người kia đã mời mình trước: mời lại = chấp nhận luôn.
@@ -197,14 +197,6 @@ class FirestoreSocialRepository @Inject constructor(
                 }
                 else -> current // Retry / màn khác đã gửi: không ghi thêm lời mời hoặc thông báo.
             }
-        }.await()
-        val status = try {
-            attempt(withRequestNotice = true)
-        } catch (e: Exception) {
-            // Thông báo lời mời lần trước vẫn còn trong hộp thư người kia (mời → thu hồi → mời lại):
-            // rules không cho tạo lại, nên gửi lời mời không kèm thông báo mới.
-            if (!e.isPermissionDenied) throw e
-            attempt(withRequestNotice = false)
         }
         notice?.let { push.notify(me, userId, it.id) }
         setStatus(userId, status)
@@ -214,12 +206,24 @@ class FirestoreSocialRepository @Inject constructor(
     override suspend fun cancelFriendRequest(userId: String): Result<Unit> =
         deleteFriendship(userId, expected = FriendStatus.REQUEST_SENT)
 
+    // Khi hai người cùng nhận lời ở mốc 19 bạn, rules có thể từ chối lệnh đến sau
+    // trước lúc Firestore tự chạy lại transaction. Đọc lại trạng thái một lần để
+    // trả đúng giới hạn của từng bên. Không bỏ qua việc ghi thông báo khi thử lại.
+    private suspend fun changeFriendship(
+        change: (Transaction) -> FriendStatus
+    ): FriendStatus = try {
+        db.runTransaction { change(it) }.await()
+    } catch (e: Exception) {
+        if (!e.isPermissionDenied) throw e
+        db.runTransaction { change(it) }.await()
+    }
+
     override suspend fun acceptFriendRequest(userId: String): Result<Unit> = mutate(userId) { me ->
         val ref = db.collection(Fs.FRIENDSHIPS).document(Fs.pairId(me, userId))
         val notice = db.collection(Fs.USERS).document(userId).collection("notifications").document()
         // Đọc lại lời mời: thông báo cũ có thể đã thu hồi hoặc đã chấp nhận trên máy khác.
         var wroteNotice = false
-        val status = db.runTransaction { tx ->
+        val status = changeFriendship { tx ->
             wroteNotice = false
             val current = tx.get(ref).friendStatus(me)
             if (current == FriendStatus.REQUEST_RECEIVED) {
@@ -231,7 +235,7 @@ class FirestoreSocialRepository @Inject constructor(
             } else {
                 current
             }
-        }.await()
+        }
         if (wroteNotice) push.notify(me, userId, notice.id)
         setStatus(userId, status)
         when (status) {

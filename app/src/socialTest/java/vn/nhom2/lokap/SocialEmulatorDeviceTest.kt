@@ -83,21 +83,27 @@ class SocialEmulatorDeviceTest {
             assertEquals(1, withTimeout(15_000) { receiver.content.observeUnreadCount().first { it == 1 } })
             passed("repeated_friend_request", "8 parallel calls through 2 repository instances plus 3 retries produced 1 friendship and 1 incoming notification")
 
+            receiver.content.markNotificationRead(firstNotice.id, true).getOrThrow()
+            assertTrue(server(noticesB.document(firstNotice.id)).getBoolean("isRead") == true)
             a.social.cancelFriendRequest(uidB).getOrThrow()
             assertFalse(server(friendship).exists())
             assertTrue("A withdrawn invitation cannot be accepted", receiver.social.acceptFriendRequest(uidA).isFailure)
             assertEquals(0, server(noticesA).count { it.getString("type") == "FRIEND_ACCEPTED" })
             assertEquals(FriendStatus.REQUEST_SENT, a.social.sendFriendRequest(uidB).getOrThrow())
-            val requestHistory = receiver.content.observeNotifications().awaitValue { list ->
-                list.count { it.type == NotificationType.FRIEND_REQUEST && it.actor?.id == uidA } == 2
-            }.filter { it.type == NotificationType.FRIEND_REQUEST }
-            assertEquals(2, server(noticesB).count { it.getString("type") == "FRIEND_REQUEST" })
-            val newNotice = requestHistory.single { it.id != firstNotice.id }
-            val pendingUi = NotificationsUiState(unreadNotifications = requestHistory,
-                friendStatuses = mapOf(uidA to FriendStatus.REQUEST_RECEIVED), isGraphChecked = true)
-            assertEquals(false, pendingUi.friendRequestDecision(requestHistory.single { it.id == firstNotice.id }))
+            val newNotice = receiver.content.observeNotifications().awaitValue { list ->
+                list.any { it.id == firstNotice.id && !it.isRead && it.createdAt > firstNotice.createdAt }
+            }.single { it.type == NotificationType.FRIEND_REQUEST }
+            assertEquals(1, server(noticesB).count { it.getString("type") == "FRIEND_REQUEST" })
+            assertEquals(server(friendship).getTimestamp("createdAt")!!.toDate().toInstant(), newNotice.createdAt)
+            receiver.social.refresh().getOrThrow()
+            val graph = receiver.social.graph.value
+            val pendingUi = NotificationsUiState(unreadNotifications = listOf(newNotice),
+                friendStatuses = graph.statuses, pendingRequestCreatedAt = graph.pendingRequestCreatedAt,
+                isGraphChecked = true)
+            assertEquals(FriendStatus.REQUEST_RECEIVED, graph.statusOf(uidA))
+            assertEquals(false, pendingUi.friendRequestDecision(firstNotice))
             assertNull(pendingUi.friendRequestDecision(newNotice))
-            passed("cancel_and_resend", "Withdrawal closes the old request; a deliberate new invitation creates one new event and only its latest notification is actionable")
+            passed("cancel_and_resend", "A renewed invitation updates one existing notification, unread and actionable, with the same timestamp as the new pending friendship")
 
             val bSecondCaller = receiver.anotherSocialRepository()
             val accepts = coroutineScope { List(6) { index -> async {
@@ -111,7 +117,7 @@ class SocialEmulatorDeviceTest {
             assertTrue(receiver.social.declineFriendRequest(uidA).isFailure)
             assertEquals("accepted", server(friendship).getString("status"))
             assertEquals(FriendStatus.FRIENDS, a.social.sendFriendRequest(uidB).getOrThrow())
-            assertEquals(2, server(noticesB).count { it.getString("type") == "FRIEND_REQUEST" })
+            assertEquals(1, server(noticesB).count { it.getString("type") == "FRIEND_REQUEST" })
             passed("accept_and_stale_actions", "Repeated accept creates 1 acceptance notice; stale cancel/decline cannot delete accepted friendship; sending again while friends creates no invitation")
 
             val conversationId = a.content.openConversation(uidB).getOrThrow()
@@ -153,10 +159,9 @@ class SocialEmulatorDeviceTest {
             a.content.delete(conversationId, message.id).getOrThrow()
             assertFalse(server(messageRef).exists())
             receiver.content.observeChat(conversationId).awaitValue { chat -> chat.messages.none { it.id == message.id } }
-            receiver.content.deleteNotification(messageNoticeId).getOrThrow()
             assertFalse(server(messageNotice).exists())
             receiver.content.observeNotifications().awaitValue { list -> list.none { it.id == messageNoticeId } }
-            passed("message_edit_delete", "Edited body reaches receiver; sender delete removes message; receiver notification delete removes only that event")
+            passed("message_edit_delete", "Edited body reaches receiver; sender delete removes message and recipient notification")
 
             assertEquals(defaultUidBefore, defaultAuth.currentUser?.uid)
             instrumentation.sendStatus(0, Bundle().apply { putString("stream", "\nSOCIAL_QA_RESULT=" + JSONObject()

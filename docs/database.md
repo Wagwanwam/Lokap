@@ -21,7 +21,7 @@ Bản Supabase cũ đã chuyển ra `Mobile/LuuTru/supabase/`, app không còn d
 users/{uid}                        hồ sơ công khai — mọi người đã đăng nhập đọc được
   username, displayName, searchName (bỏ dấu, để tìm), avatarUrl, bio, friendCount, createdAt
 users/{uid}/private/profile        chỉ chủ tài khoản
-  email, birthYear, homeProvinceCode, defaultLocationLevel, showOnline, notify* (4 công tắc)
+  email, birthYear, turnedThirteen (xác nhận ở năm biên), homeProvinceCode, defaultLocationLevel, showOnline, notify* (4 công tắc)
 usernames/{username}               { uid } — giữ username là duy nhất (tạo cùng transaction với users)
 friendships/{uidNhỏ_uidLớn}        users [2 uid đã sắp xếp], requesterId, addresseeId, status pending|accepted, createdAt, acceptedAt
 friendChanges/{uid}                pairId, changedAt — dấu giao dịch nội bộ, ứng dụng không đọc được
@@ -52,11 +52,12 @@ users/{uid}/quota/landmarks       windowStart, count (≤ 5), lastLandmarkId, up
 landmarks/{landmarkId}/reports/{uid}  reason, createdAt — mỗi người 1 phiếu, đủ 3 phiếu thì ẩn địa danh
 conversations/{uidNhỏ_uidLớn}      members [2 uid], createdAt, readAt {uid: createdAt của tin đến cuối đã đọc}
 conversations/{id}/messages/{id}   senderId, body (1–1000), createdAt, updatedAt
-  replyTo (tuỳ chọn, 15/11) {postId, authorId, imageUrl, caption, takenAt}: tin gửi từ thanh "Gửi tin nhắn…" dưới ảnh;
-  rules ép bài đọc được, authorId + imageUrl khớp bài gốc, tác giả là 1 trong 2 thành viên; không sửa được sau khi gửi
+  replyTo (tuỳ chọn) {postId, authorId}. Tin mới không chứa URL, chú thích hoặc thời điểm chụp.
+  Ảnh trả lời chỉ được dựng từ bài gốc khi máy chủ xác nhận quyền. Xóa bài chỉ gỡ tham chiếu, giữ tin chữ.
 users/{uid}/notifications/{id}    type, actorId, postId, conversationId, sourceId, createdAt, isRead
   id cố định theo nguồn (14/12): message_<msgId>, comment_<commentId>, post_<postId>, reaction_<postId>_<uid người thả>,
-  friendreq_<pairId>; còn thông báo cũ thì không tạo lại (chống spam bằng thả/bỏ cảm xúc, mời/thu hồi liên tục)
+  friendreq_<pairId>. Mời lại chỉ cập nhật createdAt và isRead trên cùng dòng trong giao dịch tạo lời mời.
+  Biên nhận push vẫn dùng createTime gốc. Thả lại cảm xúc không tạo thêm thông báo nếu dòng cũ còn.
   bị ẩn do báo cáo (14/12): hidden_<postId>_<số phiếu> (POST_HIDDEN), lmhidden_<landmarkId>_<số phiếu> (LANDMARK_HIDDEN),
   actorId = null (không lộ người báo cáo), chỉ tạo được cùng lệnh ghi phiếu đẩy nội dung từ active sang hidden
 deletedAccounts/{uid}             deletedAt — bia mộ khi xoá tài khoản; không ai đọc; có bia thì không tạo lại hồ sơ
@@ -74,18 +75,18 @@ Khi mở trực tiếp một bài, tác giả đọc được bài của mình. 
 - Đang là bạn từ trước khi bài được tạo (`acceptedAt` ≤ `createdAt` của bài) và nằm trong `viewerIds`. Hủy bạn rồi kết bạn lại thì bài riêng cũ không mở lại, kể cả khi `viewerIds` chưa được dọn. Quan hệ cũ thiếu `acceptedAt` thì chỉ cần đang là bạn.
 - Bài công khai đã đến thời điểm `publicVisibleAt`.
 
-Truy vấn danh sách dùng điều kiện bài đang hoạt động và có tên trong `viewerIds` hoặc đã đến giờ công khai. Vì một truy vấn có nhiều tác giả, ứng dụng đối chiếu thêm quan hệ và cặp bị ẩn khi hiển thị. Điều này giới hạn nội dung trên bảng tin của ứng dụng. Truy vấn nhiều bài vẫn có thể trả về bản ghi của người bị chặn, đặc biệt với bài công khai.
+Cùng điều kiện áp dụng cho đọc từng bài và truy vấn danh sách. Firestore từ chối toàn bộ truy vấn nếu không chứng minh được quyền với từng tác giả, kể cả khi tên người xem vẫn còn trong `viewerIds`. Ứng dụng còn lọc dữ liệu đã lưu trên máy theo quan hệ đang có.
 
-Rules **không lọc** dữ liệu: một truy vấn chỉ được chạy khi Firestore chứng minh được mọi kết quả đều đọc được.
-Vì vậy app luôn truy vấn đúng dạng sau (đã có test):
+Bảng tin công khai, album và ảnh địa danh lấy danh sách tác giả từ `POST /api/public-authors`. Relay dùng thời gian máy chủ và loại trừ các cặp chặn hai chiều. Android truy vấn bài bằng SDK theo nhóm tối đa bốn tác giả để số lượt tra quy tắc không vượt giới hạn. Nếu chưa có relay hoặc dùng emulator, ứng dụng duyệt từng trang 30 hồ sơ công khai để tìm tác giả. Cách dự phòng này tốn thêm lượt đọc khi số người dùng lớn.
 
 | Màn | Truy vấn | Index |
 | --- | --- | --- |
-| Feed Bạn bè | `viewerIds array-contains me` · `status == active` · `orderBy createdAt desc` | viewerIds + status + createdAt |
-| Khám phá | `audience == public` · `status == active` · `publicVisibleAt <= giờ máy − 2 phút` · `orderBy publicVisibleAt desc` | audience + status + publicVisibleAt |
+| Feed Bạn bè | `authorId == tác giả` · `viewerIds array-contains me` · `status == active` · từ mốc kết bạn nếu có · `orderBy createdAt desc` | authorId + viewerIds + status + createdAt |
+| Khám phá | `authorId in nhóm` · `audience == public` · `status == active` · `publicVisibleAt <= giờ máy − 2 phút` · `orderBy publicVisibleAt desc` | authorId + audience + status + publicVisibleAt |
+| Album vùng | Như Khám phá, thêm `provinceCode` hoặc `wardCode` | xem `firestore.indexes.json` |
 | Hồ sơ của mình | `authorId == me` · `orderBy createdAt desc` | authorId + createdAt |
 | Hồ sơ người khác | 2 truy vấn: thêm `viewerIds array-contains me` / thêm `audience == public` + mốc giờ | xem `firestore.indexes.json` |
-| Ảnh địa danh | `landmarkId == X` · `audience == public` · `status == active` · `publicVisibleAt <= giờ máy − 2 phút` · `orderBy publicVisibleAt desc` · tối đa 100 | landmarkId + audience + status + publicVisibleAt |
+| Ảnh địa danh | `authorId in nhóm` · `landmarkId == X` · `audience == public` · `status == active` · `publicVisibleAt <= giờ máy − 2 phút` · `orderBy publicVisibleAt desc` · tối đa 100 | authorId + landmarkId + audience + status + publicVisibleAt |
 | Danh mục địa danh | `landmarks` · `status == active` · tối đa 500 | (một trường, không cần index) |
 
 Mốc giờ Khám phá lùi 2 phút vì Rules so với giờ **server**: đồng hồ máy chạy nhanh hơn thì truy vấn bị từ chối
@@ -101,8 +102,6 @@ Ghi (tóm tắt `firestore.rules`):
   `reportCount` đúng 1 kèm phiếu `reports/{uid}` mới, người báo cáo đọc được bài (`readablePost`: không bị chặn, còn là bạn
   với bài bạn bè), tài khoản tạo từ **7 ngày** và có **≥ 1 bạn** (`trustedReporter`), phiếu thứ 3 bắt buộc `status = hidden`
   kèm thông báo `hidden_<postId>_3` cho tác giả). Khôi phục bài bị ẩn: nhóm sửa `status` trong Firebase Console.
-- Giới hạn đã biết: truy vấn danh sách (`list`) không gọi `get()` theo từng bài được, nên người có tên trong `viewerIds`
-  dù đã hết là bạn, hay người bị chặn, vẫn liệt kê được bài; app lọc lại bằng `FeedVisibility` + `feedExclusions`.
 - Tác giả sửa được `caption` (≤ 45, 14/12), `author`, thu hẹp `viewerIds` (luôn còn chính mình) và xoá bài.
 - Gắn địa danh (lúc tạo bài hoặc tác giả gắn bài đã đăng): chỉ bài **public** ở mức `place`, địa danh phải tồn tại
   và đang `active`, `displayLat/Lng` **bằng đúng** toạ độ địa danh, `provinceCode` trùng tỉnh của địa danh.
@@ -117,14 +116,16 @@ Ghi (tóm tắt `firestore.rules`):
   ảnh `res.cloudinary.com`. Đổi username phải xoá `usernames/<tên cũ>` trong cùng lệnh ghi. Xoá hồ sơ phải kèm
   `deletedAccounts/{uid}`; có bia mộ thì không tạo lại hồ sơ (chặn mẹo xoá-tạo lại để `friendCount` về 0).
 - `users`: username dạng `[a-z0-9._]{3,20}` và phải khớp `usernames/{username}` trong cùng transaction;
-  `birthYear` phải đủ 13 tuổi.
+  hồ sơ mới phải có `private/profile` chứa `birthYear` hợp lệ trong cùng giao dịch. Người tròn 13 trong năm
+  (giờ Việt Nam) tự xác nhận đã qua sinh nhật bằng `turnedThirteen = true`. Không thu ngày hoặc tháng sinh.
+  Chỉ xóa hồ sơ riêng khi xóa hồ sơ công khai. Tài khoản cũ thiếu hồ sơ riêng vẫn có thể thêm các cài đặt.
 
 ## 4. `viewerIds` được cập nhật thế nào
 
 Firestore không join được nên danh sách người xem nằm sẵn trong bài:
 
 - Khi gửi, `UploadPostWorker` lấy danh sách bạn đã xác nhận từ máy chủ. Bài gửi riêng chỉ có tác giả và người nhận từ chat. Chế độ Toàn quốc không ghi GPS, tên tỉnh hay tọa độ hiển thị; rules từ chối `private/location` của bài mức này.
-- Khi hủy kết bạn hoặc chặn, `FirestoreGraph.detachViewers` yêu cầu bỏ tên ở cả hai phía. Nếu thao tác bị gián đoạn thì việc thu hồi có thể chậm.
+- Khi hủy kết bạn hoặc chặn, quy tắc thu hồi quyền ngay. Mỗi bên chỉ dọn danh sách trên bài do mình đăng, khi thao tác hoặc trong lần làm mới kế tiếp.
 - Khi tác giả làm mới bảng tin, `reconcileMyPosts` cập nhật thông tin tác giả và chỉ thu hẹp danh sách cũ. Ứng dụng loại người đã hết bạn hoặc có `acceptedAt` sau ngày đăng, kể cả trường hợp kết bạn lại. Dữ liệu cũ thiếu mốc thời gian cần được rà soát riêng. Bài công khai đến giờ vẫn tuân theo quy tắc công khai.
 - Người đọc tài liệu bài công khai vẫn nhận được cả trường `viewerIds`. Đây là danh sách được cấp quyền, không phải lịch sử xem ảnh.
 
@@ -157,7 +158,7 @@ Kiểm tra kết quả chạy lại có `mismatches = 0` và `invalid = 0`. Mặ
 
 Phiên bản mới ghi quan hệ, dấu `friendChanges` và số bạn của cả hai người trong cùng giao dịch. Rules kiểm tra đồng thời hai hồ sơ khi chấp nhận hoặc xóa quan hệ đã kết bạn. Mời chéo dùng cùng quy trình. Các hồ sơ cũ vượt 20 vẫn được giữ đủ số bạn và có thể đăng bài, nhưng chưa thể nhận thêm bạn.
 
-1. Chuẩn bị bản Android mới và kiểm tra trên môi trường thử. Khi phát hành, cần phối hợp cập nhật ứng dụng và `firebase/firestore.rules`. Phiên bản Android cũ không ghi đủ dữ liệu khi chấp nhận hoặc hủy kết bạn. Phiên bản mới cũng không thể dùng các thao tác này với rules cũ.
+1. Chuẩn bị bản Android mới và kiểm tra trên môi trường thử. Khi phát hành, cần phối hợp cập nhật ứng dụng và `firebase/firestore.rules`. Cần tạo các index mới, đợi sẵn sàng và cập nhật relay trước khi đổi rules. Truy vấn bảng tin của ứng dụng cũ không giới hạn tác giả sẽ bị từ chối. Phiên bản Android cũ không ghi đủ dữ liệu khi chấp nhận hoặc hủy kết bạn. Phiên bản mới cũng không thể dùng các thao tác này với rules cũ.
 2. Trong đợt chuyển đổi, tạm dừng thao tác kết bạn, áp dụng rules mới rồi đối soát các hồ sơ cũ trước khi mở lại. Công cụ [reconcile-friend-counts.js](../firebase/functions/scripts/reconcile-friend-counts.js) so sánh từng hồ sơ với các quan hệ `accepted` và chỉ sửa `friendCount` khi có cờ `--apply`. Lệnh dưới đây chỉ chạy trên emulator, từ thư mục `firebase/functions`.
 
 ```sh
@@ -172,7 +173,11 @@ FIRESTORE_EMULATOR_HOST=127.0.0.1:18080 node scripts/reconcile-friend-counts.js 
 
 Khi người dùng yêu cầu xóa bài, Room lưu `DELETING` trước khi dọn dữ liệu. Nếu mất mạng, ứng dụng báo đang chờ, WorkManager hoặc lần làm mới sau sẽ thử lại. Đăng xuất xóa bộ nhớ đệm và hủy công việc nền của phiên, nên cần đợi xác nhận xóa trước khi đăng xuất.
 
-Ứng dụng chuyển bài sang `deleting` trên Firestore để ngăn tương tác mới, xóa từng nhóm bình luận và lượt đăng lại, sau đó xóa biên nhận thông báo, vị trí riêng và bài cha trong cùng lô. Xóa tài khoản (14/12) gọi relay `POST /api/delete-account` trước: relay dùng quyền quản trị xoá cả ảnh Cloudinary, cảm xúc và thông báo mình đã gửi, rồi xoá tài khoản đăng nhập; cần đăng nhập trong 10 phút (hộp thoại xoá hỏi lại mật khẩu hoặc chọn lại tài khoản Google ngay trước khi xoá, `reauthenticate`). Relay chưa cấu hình hoặc lỗi thì app tự xoá: từng bài, quan hệ, chặn, bình luận (truy vấn nhóm `comments` theo `authorId`), lượt đăng lại (nhóm `reposts` theo `uid`), tin mình gửi kèm thông báo của tin, hộp thư thông báo, rồi hồ sơ + bộ đếm hạn mức trong cùng giao dịch. Nếu bị ngắt, chạy lại sẽ tiếp tục từ các tài liệu còn lại. Báo cáo vi phạm và địa danh giữ lại để kiểm duyệt. Không còn app thì xoá trên web: `lokap-push.vercel.app/xoa-tai-khoan`.
+Ứng dụng chuyển bài sang `deleting` để ngăn tương tác mới, dọn tham chiếu trong tin trả lời, bình luận, lượt đăng lại và thông báo liên quan. Relay `POST /api/delete-post-image` chỉ chấp nhận tác giả đã xác thực và bài đang xóa. Sau đó ứng dụng xóa biên nhận, vị trí riêng và bài cha trong cùng lô. Khi chưa xác nhận được việc xóa tệp, ứng dụng cảnh báo người dùng. Mã HTTP 200 của yêu cầu xóa tài khoản vẫn cần đối chiếu với `cloudinary` và `imagesSkipped`.
+
+Khi tự xóa tài khoản, ứng dụng gỡ tham chiếu ảnh trong hội thoại. Chỉ sau khi xóa hồ sơ và có bản ghi `deletedAccounts`, tài khoản mới có quyền dọn thông báo do mình tạo trong hộp thư khác.
+
+Xóa tài khoản (14/12) gọi relay `POST /api/delete-account` trước: relay dùng quyền quản trị xoá cả ảnh Cloudinary, cảm xúc và thông báo mình đã gửi, rồi xoá tài khoản đăng nhập; cần đăng nhập trong 10 phút (hộp thoại xoá hỏi lại mật khẩu hoặc chọn lại tài khoản Google ngay trước khi xoá, `reauthenticate`). Relay chưa cấu hình hoặc lỗi thì app tự xoá: từng bài, quan hệ, chặn, bình luận (truy vấn nhóm `comments` theo `authorId`), lượt đăng lại (nhóm `reposts` theo `uid`), tin mình gửi kèm thông báo của tin, hộp thư thông báo, rồi hồ sơ + bộ đếm hạn mức trong cùng giao dịch. Nếu bị ngắt, chạy lại sẽ tiếp tục từ các tài liệu còn lại. Báo cáo vi phạm và địa danh giữ lại để kiểm duyệt. Không còn app thì xoá trên web: `lokap-push.vercel.app/xoa-tai-khoan`.
 
 ## 5. Đánh đổi so với bản Supabase (gói Spark không có server)
 
@@ -197,8 +202,7 @@ Nâng lên gói Blaze sau này thì thêm Cloud Functions cho: ký upload/URL Cl
   bộ nhớ; ảnh vẫn được cắt vuông, bỏ EXIF khi gửi) · *Đã đăng* (gắn bài public cũ của mình). Ảnh địa danh luôn
   là bài public, vị trí hiển thị = điểm của địa danh. Nhấn giữ ảnh của mình để gỡ khỏi địa danh.
 - **Ảnh bìa = bài public đã tới giờ có nhiều cảm xúc nhất** (bằng nhau thì ảnh mới hơn). Không có Cloud Functions
-  nên app tự tính trên ≤ 100 bài public mới nhất của địa danh; vì ai cũng đọc được đúng tập bài này nên mọi người
-  thấy cùng một ảnh bìa. Bài đang hẹn giờ (bạn bè thấy sớm) không được chọn làm bìa.
+  nên app tự tính trên ≤ 100 bài public mới nhất của địa danh; ảnh bìa có thể khác nhau khi có chặn. Bài đang hẹn giờ (bạn bè thấy sớm) không được chọn làm bìa.
 - **Lưới ảnh:** Nổi bật (cảm xúc giảm dần) · Mới nhất · Bạn bè · Của tôi. Bài bị ẩn (3 báo cáo) không còn trong lưới.
 - **Đánh đổi:** địa danh > 100 ảnh thì bìa chỉ xét 100 ảnh mới nhất; bìa trên bong bóng bản đồ tính từ bài đã tải
   về máy nên có thể khác bìa ở màn Địa danh cho tới khi mở màn đó. Ảnh từ thư viện không chứng minh được là chụp
@@ -367,3 +371,68 @@ Sách riêng chỉ nằm trên máy. Sách nhóm nằm dưới chuyến đi `T`.
 | `trip_orphans` | Khoá (uid, media). Giữ tham chiếu trip, joinId của mã đã thử nhưng bị bỏ hoặc đổi trước khi có biên nhận. Cần đối soát với dịch vụ có quyền trước khi dọn tệp. |
 
 `LOCAL → QUEUED → SENDING → CONFIRMING → SENT`. Việc duy nhất dùng UID, key và generation. Tác vụ cần mạng, chỉ nhận mã, kiểm UID xuyên suốt và chỉ cập nhật khi bản Room vẫn khớp. Nếu lỗi mạng, WorkManager giãn cách, tối đa 5 lần trước FAILED. Với LOCKED hoặc REMOVED, giữ nháp cá nhân và dừng gửi tự động. Mở lại không tự chuyển đợt. Đăng xuất huỷ việc theo UID và giữ nháp. Khi mở lại app hoặc đăng nhập đúng tài khoản, đối soát các tác vụ dở. Gửi xong dọn bản JPEG riêng, không xoá ảnh gốc.
+
+## Thành phố đổi thay · phần 4a (15/12/2026)
+
+Tư liệu ảnh cũ của địa danh. Rules ở khu THÀNH PHỐ, test ở `firebase/tests/city.rules.test.js`.
+
+| Đường dẫn | Trường và luật |
+| --- | --- |
+| `reviewers/{uid}` | Tạo tay trên Firebase Console. Mỗi người chỉ `get` được document của chính mình; app dùng để hiện nút "Duyệt tư liệu". |
+| `landmarks/{landmarkId}/history/{historyId}` | `landmarkId, authorId, author{username, displayName, avatarUrl}, imageUrl, imagePublicId (lokap/history/<uid>/<historyId>), yearKind (exact, approx, range, unknown), yearFrom, yearTo, angle, story, originalAuthor, source, edition (original, restored, colorized), allowReshoot, status (pending, needs_info, approved, withdrawn), version, reviewedVersion, reviewNote, reviewedBy, reviewedAt, submittedAt, updatedAt, withdrawnBy, withdrawReason`. Không có trường vị trí nào. `historyId` là UUID bỏ gạch (32 ký tự hex) và cũng là public_id của ảnh. |
+| `landmarks/{landmarkId}/history/{historyId}/historyReports/{uid}` | `landmarkId, historyId, reason, createdAt`. Báo sai tư liệu đã duyệt: mỗi người một phiếu, không báo tư liệu của mình, không tự ẩn. Người duyệt đọc theo nhóm và xoá phiếu sau khi xử lý. |
+| `cityQuota/{uid}` | `windowStart, count, lastLandmarkId, lastHistoryId, updatedAt`. Tối đa 10 tư liệu mỗi 24 giờ, tăng trong cùng lệnh ghi tạo tư liệu. |
+
+Vòng đời một tư liệu:
+
+- **Gửi**: app chép ảnh chọn từ máy ra file tạm (`newImageDraft`), vẽ lại thành JPEG mới trong `filesDir/city/<uid>/` (giữ tỉ lệ, cạnh dài ≤ 1600, không còn EXIF/GPS). Nháp nằm trong Room riêng `city.db` (không đổi `LokapDatabase`), lọc theo `ownerUid`. Khi gửi, ảnh lên Cloudinary ở `lokap/history/<uid>/<historyId>`, rồi một giao dịch ghi tư liệu `pending, version 1` cùng hạn mức. Bài đăng gốc (nếu có) không đổi.
+- **Duyệt**: chỉ người có `reviewers/{uid}`, không duyệt tư liệu của mình. Lệnh duyệt ghi `reviewedVersion` = phiên bản đang xem; rules ép bằng `version` hiện tại nên tác giả vừa gửi bản mới thì lệnh duyệt bản cũ bị từ chối. `needs_info` phải có `reviewNote`.
+- **Bổ sung**: chỉ từ `needs_info`, tác giả sửa năm, nguồn, câu chuyện…, `version + 1`, về lại `pending`. Không đổi được ảnh (đổi ảnh thì góp tư liệu mới).
+- **Đã duyệt**: tác giả không sửa được nữa, chỉ rút được.
+- **Rút**: tác giả rút bất cứ lúc nào; người duyệt ẩn phải ghi lý do. Trạng thái cuối, không quay lại.
+
+Ai đọc được (`match /{path=**}/history/{historyId}`, áp cả cho truy vấn nhóm):
+
+- Đã duyệt: ai đăng nhập cũng đọc, trừ người bị chặn hai phía khi mở một tư liệu (`get`). Truy vấn danh sách không kiểm được chặn theo từng tác giả nên app lọc lại theo `SocialGraph.excludedUserIds`.
+- Chờ duyệt, cần bổ sung, đã rút: chỉ tác giả và người duyệt. Đã rút thì người ngoài bị từ chối ngay, kể cả khi mở từ liên kết cũ.
+- Thanh năm, bìa theo năm, so sánh và số đếm chỉ tính tư liệu đã duyệt (`TimeMap` trong `domain/city`). Năm trống hiện "Chưa có ảnh năm …" và gợi ý năm gần nhất, không lấy ảnh năm khác bù vào. Ảnh "Chưa rõ năm" ở nhóm riêng. Tải tối đa 200 tư liệu, nhiều hơn thì hiện "200+".
+
+Index: `history (status, submittedAt)` phạm vi COLLECTION_GROUP cho hàng chờ, `fieldOverrides` cho `history.authorId` phạm vi COLLECTION_GROUP cho "Tư liệu của tôi" (giống `comments.authorId`).
+
+Relay `sign-upload` nhận thêm `kind: history` và `kind: reshoot` (public_id là UUID bỏ gạch). Chưa deploy relay thì bản có relay sẽ báo "yêu cầu không hợp lệ" khi gửi tư liệu; chế độ Firebase Emulator dùng preset Unsigned như ảnh bài.
+
+Để sau: xoá tư liệu, phiếu báo sai và `cityQuota` khi xoá tài khoản (chờ Chuyến đi 2c gộp `account-deletion.js`); thông báo kết quả duyệt; làm mờ khuôn mặt hoặc biển số trong ảnh trước khi công khai.
+
+## Thành phố đổi thay · phần 4b (15/12/2026)
+
+Nơi cũ, tên cũ và gợi ý địa danh sau khi chụp.
+
+| Đường dẫn | Trường |
+| --- | --- |
+| `placeProfiles/{landmarkId}` | `names[{name, searchName, fromYear, toYear}] (≤ 10), status (open, closed, demolished, relocated, unverified), closedFrom, closedTo, successorId, predecessorId, source, radiusM (30–2000, mặc định 150), lastChangeId, updatedBy, updatedAt`. Ai đăng nhập cũng đọc; chỉ người duyệt ghi. Không có hồ sơ = đang mở, bán kính 150 m. |
+| `placeProfiles/{landmarkId}/changes/{changeId}` | `by, at, status, note`. Mỗi lần ghi hồ sơ phải kèm đúng một dòng lịch sử cùng lệnh ghi (rules ép `lastChangeId` mới và `existsAfter` / `getAfter`). Chỉ người duyệt đọc. |
+| `landmarks/{id}/history/{historyId}.placeNote` | Tuỳ chọn, ≤ 200 ký tự: người góp báo "nơi này đã đổi tên hoặc đóng cửa". Hiện trong hàng chờ duyệt; người duyệt tự sửa hồ sơ nơi, không có gì tự đổi. |
+
+- **Đóng cửa và nơi kế tiếp**: người duyệt đánh dấu nơi cũ đã đóng cửa (kèm năm), rồi "Tạo hồ sơ nơi kế tiếp" tạo một địa danh mới cùng địa chỉ (mã VietMap gốc + `#2`, nên không trùng id), và nối hai hồ sơ bằng `successorId` / `predecessorId` trong một lệnh ghi. Tư liệu cũ vẫn ở nơi cũ. Màn địa danh hiện nhãn "Đã đóng cửa từ 2019", tên theo thời kỳ, liên kết "Nay là" / "Trước đây"; nơi đã đóng không có nút mời ghé.
+- **Nơi cũ** (nút trên bản đồ): danh sách nơi đã đóng cửa, phá dỡ, chuyển đi hoặc có tên cũ; tìm không dấu theo tên hiện tại và tên cũ. Đọc tối đa 500 hồ sơ.
+- **Gợi ý địa danh sau khi chụp**: thẻ dưới nhãn vị trí ở màn soạn. Không gọi GPS thêm: dùng lại vị trí màn soạn vừa lấy (`LocationRepository.lastFix`, có `fixElapsedMs`). Chỉ hiện khi vị trí ≤ 2 phút, sai số ≤ 100 m, mức vị trí khác "Việt Nam", ảnh chưa gắn địa danh và không gửi riêng. Ứng viên: `khoảng cách − sai số ≤ radiusM`, bỏ nơi đã đóng cửa/phá dỡ/chuyển đi, tối đa 3, gần nhất trước. Không tự gắn, kể cả khi chỉ có một ứng viên. Bỏ qua thì các ứng viên đó ẩn tới khi tắt hẳn app. Tắt hẳn bằng công tắc "Gợi ý địa danh" trong Cài đặt (lưu trên máy). Chọn một ứng viên thì màn soạn chuyển sang chế độ địa danh như khi mở từ màn Địa danh (ảnh công khai).
+
+Để sau: người duyệt chưa có màn xem lịch sử `changes`; chưa gộp hai địa danh trùng; thông báo cho người góp khi hồ sơ nơi đổi theo ghi chú của họ.
+
+## Thành phố đổi thay · phần 4c (15/12/2026)
+
+"Chụp tiếp góc này" trên tư liệu đã duyệt: Tự chụp hoặc Nhờ bạn.
+
+| Đường dẫn | Trường |
+| --- | --- |
+| `reshootRequests/{requestId}` | `fromId, toId, pairId (= id friendships), fromName, landmarkId, landmarkName, historyId, message (≤ 120), status (pending, accepted, later, declined), createdAt, respondedAt`. Không có trường vị trí nào (rules `hasOnly`). `requestId` là UUID bỏ gạch. |
+| `reshootRequests/{requestId}/replies/{uid}` | `authorId, imageUrl, imagePublicId (lokap/reshoot/<uid>/<requestId>), angle (same, other), note (≤ 120), createdAt`. Mỗi người một ảnh. |
+
+- **Gửi**: chỉ cho bạn đang còn (`friendships` accepted) và không chặn nhau; tư liệu phải `approved` và `allowReshoot`. Tư liệu không cho chụp tiếp thì màn "Chụp tiếp góc này" chỉ hiện nguồn.
+- **Đọc**: chỉ hai người, và chỉ khi còn là bạn. Mở một lời nhờ (`get`) và ảnh trả lời kiểm cả quan hệ bạn lẫn chặn. Hộp thư liệt kê bằng `pairId in [...]` (tối đa 10 cặp mỗi truy vấn vì rules đọc `friendships` của từng cặp); luật chặn bắt buộc xoá quan hệ bạn trong cùng lệnh ghi, nên "đang là bạn" đã kéo theo "không chặn nhau". Huỷ bạn thì người kia không đọc tiếp được lời nhờ và ảnh.
+- **Trả lời**: người được nhờ nhận, để sau hoặc từ chối trong 7 ngày (rules so với `createdAt` bằng giờ server). Gửi ảnh thì nhận luôn trong cùng lệnh ghi. Người nhờ nối được ảnh thứ ba sau khi đã có ảnh trả lời. Hết hạn thì không đổi gì được, vẫn đọc được.
+- **Không tạo tư liệu công khai**: ảnh trả lời chỉ nằm trong `replies`. "Tự chụp" có nút "Góp làm tư liệu": tạo nháp ở `city.db` rồi đi qua 3 bước góp và hàng duyệt như 4a.
+- **Camera**: CameraX riêng trong `feature/city` (không đụng màn Camera chính): ảnh cũ chồng lên với thanh độ mờ, "Góc khác" tắt ảnh chồng. Ảnh chụp ghi vào file tạm (`newImageDraft`), vẽ lại bỏ EXIF/GPS trước khi tải lên.
+- **Hộp thư**: dòng "Nhờ chụp tiếp" (số lời nhờ cần trả lời) phía trên danh sách hội thoại, không đổi `InboxViewModel`. Không có push cho lời nhờ ở bản đầu.
+
+Để sau: rút lời nhờ chỉ xoá document lời nhờ, ảnh trả lời trên Cloudinary và document `replies` của người kia còn lại (không ai đọc được nữa); xoá khi xoá tài khoản chờ Chuyến đi 2c; đăng bản ghép nhiều ảnh (cần xin phép các chủ ảnh) chưa làm.

@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "check": "node --check src/index.js && node --check src/push.js && node --check src/delivery-store.js && node --check src/dispatch.js && node --check src/relay.js && node --check src/rate-limit.js && node --check src/http.js && node --check src/cloudinary.js && node --check src/sign-upload.js && node --check src/account-deletion.js && node --check src/delete-account.js && node --check src/web-config.js && node --check api/push.js && node --check api/sign-upload.js && node --check api/delete-account.js && node --check api/web-config.js && node --check public/xoa-tai-khoan.js"
+    "check": "node --check src/public-authors.js && node --check api/public-authors.js && node --check src/index.js && node --check src/push.js && node --check src/delivery-store.js && node --check src/dispatch.js && node --check src/relay.js && node --check src/rate-limit.js && node --check src/http.js && node --check src/cloudinary.js && node --check src/sign-upload.js && node --check src/account-deletion.js && node --check src/delete-post-image.js && node --check api/delete-post-image.js && node --check src/delete-account.js && node --check src/web-config.js && node --check api/push.js && node --check api/sign-upload.js && node --check api/delete-account.js && node --check api/web-config.js && node --check public/xoa-tai-khoan.js"
   },
   "dependencies": {
     "firebase-admin": "^13.6.0",

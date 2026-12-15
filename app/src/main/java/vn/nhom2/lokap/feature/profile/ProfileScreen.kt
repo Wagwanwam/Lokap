@@ -29,7 +29,9 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.rounded.Approval
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Luggage
@@ -92,6 +94,8 @@ fun NavGraphBuilder.profileScreen(navController: NavController) {
                 navController.navigateSingleTop(Route.Settings)
             },
             onNavigateToFriends = { navController.navigateSingleTop(Route.Friends) },
+            onNavigateToFootprints = { navController.navigateSingleTop(Route.Footprints) },
+            onNavigateToStamps = { navController.navigateSingleTop(Route.Stamps) },
             onNavigateToAddFriend = { navController.navigateSingleTop(Route.AddFriend()) },
             onNavigateToStudio = { navController.navigateSingleTop(StudioHomeRoute) },
             onNavigateToTrips = { navController.navigateSingleTop(TripsRoute) },
@@ -130,6 +134,8 @@ fun ProfileRoute(
     onNavigateToRegionAlbum: (String, String?) -> Unit,
     onNavigateToTab: (MainTab) -> Unit = {},
     onNavigateToFriends: () -> Unit = {},
+    onNavigateToFootprints: () -> Unit = {},
+    onNavigateToStamps: () -> Unit = {},
     onNavigateToAddFriend: () -> Unit = {},
     onNavigateToStudio: () -> Unit = {},
     onNavigateToTrips: () -> Unit = {},
@@ -144,6 +150,8 @@ fun ProfileRoute(
                 ProfileEffect.NavigateBack -> onNavigateBack()
                 ProfileEffect.NavigateToSettings -> onNavigateToSettings()
                 ProfileEffect.NavigateToFriends -> onNavigateToFriends()
+                ProfileEffect.NavigateToFootprints -> onNavigateToFootprints()
+                ProfileEffect.NavigateToStamps -> onNavigateToStamps()
                 ProfileEffect.NavigateToAddFriend -> onNavigateToAddFriend()
                 is ProfileEffect.NavigateToPostDetail -> onNavigateToPostDetail(effect.postId)
                 is ProfileEffect.NavigateToChat -> onNavigateToChat(effect.conversationId)
@@ -684,7 +692,12 @@ private fun ProfileHeaderSection(
                             ProfileStatItem(
                                 value = uiState.visitedProvincesCount.toString(),
                                 label = "Dấu chân",
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
+                                onClick = if (uiState.isMe) {
+                                    { onAction(ProfileAction.OpenFootprints) }
+                                } else {
+                                    null
+                                }
                             )
                         }
                     }
@@ -750,26 +763,16 @@ private fun ProfileHeaderSection(
                         }
                     }
 
-                    // Hàng riêng cho Studio, Chuyến đi: hàng trên giữ gọn một dòng (ThayDoi 14/11)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ProfileShortcutButton(
-                            icon = Icons.Rounded.AutoStories,
-                            label = "Studio",
-                            contentDescription = "Mở Studio",
-                            onClick = onOpenStudio,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileShortcutButton(
-                            icon = Icons.Rounded.Luggage,
-                            label = "Chuyến đi",
-                            contentDescription = "Mở chuyến đi",
-                            onClick = onOpenTrips,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    ProfileShortcutRow(onAction = onAction, onOpenTrips = onOpenTrips)
+
+                    // Studio (của nhóm, đang làm) giữ nút riêng dưới hàng ô
+                    ProfileShortcutButton(
+                        icon = Icons.Rounded.AutoStories,
+                        label = "Studio",
+                        contentDescription = "Mở Studio",
+                        onClick = onOpenStudio,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 } else {
                     OtherUserRelationshipBar(
                         friendStatus = uiState.friendStatus,
@@ -779,6 +782,83 @@ private fun ProfileHeaderSection(
                     )
                 }
             }
+        }
+    }
+}
+
+/** Lối vào Bạn bè / Dấu chân / Dấu mộc / Album chung trên hồ sơ của mình: 4 ô bằng nhau, icon trên chữ dưới. */
+@Composable
+private fun ProfileShortcutRow(onAction: (ProfileAction) -> Unit, onOpenTrips: () -> Unit) {
+    // Nhãn dài ("Album chung") xuống 2 dòng; 4 ô luôn cao bằng nhau
+    Row(
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ProfileShortcutTile(
+            icon = Icons.Rounded.Group,
+            label = "Bạn bè",
+            onClick = { onAction(ProfileAction.OpenFriends) },
+            modifier = Modifier.weight(1f)
+        )
+        ProfileShortcutTile(
+            icon = Icons.Rounded.LocationOn,
+            label = "Dấu chân",
+            onClick = { onAction(ProfileAction.OpenFootprints) },
+            modifier = Modifier.weight(1f)
+        )
+        ProfileShortcutTile(
+            icon = Icons.Rounded.Approval,
+            label = "Dấu mộc",
+            onClick = { onAction(ProfileAction.OpenStamps) },
+            modifier = Modifier.weight(1f)
+        )
+        // Album chung = Chuyến đi (feature/trip): danh sách album chung với nhóm bạn
+        ProfileShortcutTile(
+            icon = Icons.Rounded.Luggage,
+            label = "Album chung",
+            onClick = onOpenTrips,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun ProfileShortcutTile(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surface.copy(alpha = 0.7f),
+        border = BorderStroke(0.7.dp, colors.outline.copy(alpha = 0.2f)),
+        modifier = modifier
+            .fillMaxHeight()
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClickLabel = "Mở $label", onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(26.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -834,11 +914,19 @@ private fun ProfileStatItem(
     val colors = LokapTheme.colors
     Column(
         modifier = modifier
+            // Bấm được (Bạn bè, Dấu chân của mình): vùng chạm ≥ 48dp
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(role = Role.Button, onClickLabel = "Mở $label", onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 10.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(1.dp)
+        verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
     ) {
         Text(
             text = value,

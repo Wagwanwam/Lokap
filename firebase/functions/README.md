@@ -68,6 +68,8 @@ notification stays).
 | Route | File | Logic | Tests |
 | --- | --- | --- | --- |
 | `POST /api/sign-upload` | `api/sign-upload.js` | `src/sign-upload.js`, `src/cloudinary.js` | `test/sign-upload.test.js`, `test/cloudinary.test.js` |
+| `POST /api/public-authors` | `api/public-authors.js` | `src/public-authors.js` | `test/public-authors.test.js` |
+| `POST /api/delete-post-image` | `api/delete-post-image.js` | `src/delete-post-image.js` | `test/delete-post-image.test.js` |
 | `POST /api/delete-account` | `api/delete-account.js` (`maxDuration` 60 s) | `src/delete-account.js`, `src/account-deletion.js` | `test/delete-account.test.js`, `test/account-deletion.test.js` |
 | `GET /api/web-config` | `api/web-config.js` | `src/web-config.js` | `test/web-config.test.js` |
 | `/xoa-tai-khoan` | `public/xoa-tai-khoan.html` + `.js` | static, served from `public/` (`cleanUrls`) | (by hand, see below) |
@@ -80,9 +82,9 @@ Every JSON error has the form `{"error":"<code>"}`; answers are `Cache-Control: 
 | Variable | Used by | Notes |
 | --- | --- | --- |
 | `FIREBASE_SERVICE_ACCOUNT` | all | already set for `/api/push`; `web-config` only reads its `project_id` |
-| `CLOUDINARY_CLOUD_NAME` | sign-upload, delete-account | same value as the app's `.env` |
-| `CLOUDINARY_API_KEY` | sign-upload, delete-account | Cloudinary Console → Settings → API Keys |
-| `CLOUDINARY_API_SECRET` | sign-upload, delete-account | **secret**: only here, never in the app, git or a response |
+| `CLOUDINARY_CLOUD_NAME` | sign-upload, delete-post-image, delete-account | same value as the app's `.env` |
+| `CLOUDINARY_API_KEY` | sign-upload, delete-post-image, delete-account | Cloudinary Console → Settings → API Keys |
+| `CLOUDINARY_API_SECRET` | sign-upload, delete-post-image, delete-account | **secret**: only here, never in the app, git or a response |
 | `CLOUDINARY_UPLOAD_PRESET` | sign-upload | optional; the preset name the app uses, so its settings still apply |
 | `FIREBASE_WEB_API_KEY` | web-config | apiKey of a Firebase **Web** app (the Android key is restricted to the app) |
 | `FIREBASE_AUTH_DOMAIN` | web-config | optional, default `<projectId>.firebaseapp.com` |
@@ -111,6 +113,27 @@ multipart to `https://api.cloudinary.com/v1_1/<cloudName>/image/upload` with `fi
 `timestamp`, `signature`, `folder`, `public_id`, `overwrite=false` and `upload_preset` when not null.
 Any other parameter breaks the signature, and Cloudinary rejects signatures older than one hour.
 `overwrite=false` keeps retries safe: uploading the same `public_id` again returns the existing image.
+
+### `POST /api/public-authors`
+
+Use a verified Firebase ID token in the Authorization bearer header. Send JSON with
+`limit` (1–2000 posts) and `cutoff` (epoch milliseconds). To filter, add both `field`
+(`provinceCode`, `wardCode` or `landmarkId`) and its string `value`. No author input is accepted.
+
+The relay reads only `authorId` from active public posts due by the earlier of the cutoff and server time.
+The newest eligible posts count toward the limit even if the same author appears twice. It excludes
+pairs from `feedExclusions` and both directions of `blocks` before counting. If a page falls short,
+the query window doubles until full or exhausted. HTTP 200 returns `{"authors":["uid",...]}` in order
+of first appearance. The app still reads posts under Firestore Rules. Each uid can request up to
+30 calls and 10,000 posts per minute per instance. An exclusion or query failure returns 503.
+
+### `POST /api/delete-post-image`
+
+Send `{"postId":"..."}` with a verified Firebase ID token in the Authorization bearer header.
+The caller must own a Firestore post already marked `deleting`. The relay checks the stored image
+identifier against the post ID and owner before removing the asset. A missing Cloudinary configuration
+returns 503 `not_configured`. Temporary failures return 503 `cleanup_incomplete` for retry.
+Deploy this endpoint alongside the app and the updated Firestore Rules.
 
 ### `POST /api/delete-account`
 
@@ -152,8 +175,8 @@ Order (`src/account-deletion.js`):
 
 **Kept on purpose:** landmarks the user created (others' photos are tagged to them, `createdBy` keeps
 the uid); closed trips, their stages and other members' photos; report ballots (`posts/*/reports/*`, `landmarks/*/reports/*`, including ballots under the
-user's deleted posts, as in the app's `deletePostTree`). **Not touched:** messages the other person sent
-and the `conversations/<pair>` document (members, readAt), the user's `votes` on other people's comments,
+user's deleted posts, as in the app's `deletePostTree`). Replies sent by the other person retain their text, but lose `replyTo` when it quotes the deleted user's photo,
+including old embedded URLs and captions. **Not touched:** the `conversations/<pair>` document (members, readAt), the user's `votes` on other people's comments,
 the uid inside friends' `viewerIds` and their posts' `notificationReceipts/<uid>`, `pushDeliveries`
 receipts (no contents) and Cloudinary images counted in `imagesSkipped`.
 

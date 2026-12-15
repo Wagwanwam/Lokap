@@ -24,7 +24,6 @@ import vn.nhom2.lokap.domain.model.Post
 import vn.nhom2.lokap.domain.model.PostSendState
 import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.domain.model.arrangeForLandmark
-import vn.nhom2.lokap.domain.model.landmarksFromPosts
 import vn.nhom2.lokap.domain.model.withPhotos
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.ImageImporter
@@ -102,9 +101,9 @@ class LandmarkViewModel @Inject constructor(
 
     private fun rebuild() {
         val now = posts.now()
-        // Chưa có trong danh mục (offline, danh mục chưa tải) thì dựng tạm từ bài đã gắn địa danh
-        val base = catalogLandmark ?: landmarksFromPosts(landmarkPosts, now).firstOrNull()
-        val landmark = base?.withPhotos(landmarkPosts, now)
+        // Bài công khai cũ vẫn giữ landmarkId sau kiểm duyệt. Chỉ mở địa danh còn trong danh mục.
+        val landmark = catalogLandmark?.withPhotos(landmarkPosts, now)
+        val visible = if (landmark == null) emptyList() else landmarkPosts
         _uiState.update { state ->
             state.copy(
                 isLoading = landmark == null && !refreshed,
@@ -114,9 +113,11 @@ class LandmarkViewModel @Inject constructor(
                 },
                 landmark = landmark,
                 provinceName = landmark?.provinceName?.ifBlank { null }
-                    ?: landmarkPosts.firstNotNullOfOrNull { it.location.provinceName }.orEmpty(),
-                posts = landmarkPosts.arrangeForLandmark(state.tab, friendIds, me?.id),
-                totalPostCount = landmarkPosts.size,
+                    ?: visible.firstNotNullOfOrNull { it.location.provinceName }.orEmpty(),
+                posts = visible.arrangeForLandmark(state.tab, friendIds, me?.id),
+                totalPostCount = visible.size,
+                isAttachSheetOpen = landmark != null && state.isAttachSheetOpen,
+                isAddSheetOpen = landmark != null && state.isAddSheetOpen,
                 meId = me?.id
             )
         }
@@ -193,6 +194,7 @@ class LandmarkViewModel @Inject constructor(
 
     /** Bài public đã gửi của mình, chưa gắn vào địa danh này. */
     private fun openAttachSheet() {
+        val province = _uiState.value.landmark?.provinceCode ?: return
         val meId = me?.id ?: return send(LandmarkEffect.ShowMessage("Bạn cần đăng nhập lại"))
         _uiState.update { it.copy(isAddSheetOpen = false, isAttachSheetOpen = true) }
         attachJob?.cancel()
@@ -200,7 +202,8 @@ class LandmarkViewModel @Inject constructor(
             launch { posts.refreshUserPosts(meId) }
             posts.observeUserPosts(meId).collect { mine ->
                 val attachable = mine.filter {
-                    it.audience == Audience.PUBLIC && it.sendState == PostSendState.SENT &&
+                    it.author.id == meId && it.location.provinceCode == province &&
+                        it.audience == Audience.PUBLIC && it.sendState == PostSendState.SENT &&
                         it.location.landmarkId != landmarkId && it.imageUrl.isNotBlank()
                 }
                 _uiState.update { it.copy(attachablePosts = attachable) }

@@ -43,6 +43,8 @@ import vn.nhom2.lokap.feature.chat.chatScreen
 import vn.nhom2.lokap.feature.composer.composerScreen
 import vn.nhom2.lokap.feature.feed.feedScreen
 import vn.nhom2.lokap.feature.friends.friendsScreen
+import vn.nhom2.lokap.feature.passport.footprintsScreen
+import vn.nhom2.lokap.feature.passport.stampsScreen
 import vn.nhom2.lokap.feature.inbox.inboxScreen
 import vn.nhom2.lokap.feature.landmark.landmarkScreen
 import vn.nhom2.lokap.feature.launch.rememberStartDestination
@@ -314,6 +316,10 @@ fun AppNavHost(
 
                     friendsScreen(navController)
 
+                    footprintsScreen(navController)
+
+                    stampsScreen(navController)
+
                     addFriendScreen(navController)
 
                     notificationsScreen(navController)
@@ -326,6 +332,7 @@ fun AppNavHost(
 
                     searchScreen(navController)
                     collabGraph(navController)
+                    cityGraph(navController)
                 }
 
                 // Gọi đủ tên gói: trong Box nằm trong Row, tên ngắn sẽ khớp RowScope.AnimatedVisibility (lỗi DSL scope)

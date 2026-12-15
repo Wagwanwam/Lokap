@@ -116,6 +116,7 @@ Báo cáo: mỗi người 1 phiếu, tài khoản ≥ 7 ngày và ≥ 1 bạn, �
 - (27/11) Lớp cỡ cửa sổ đọc qua `LokapTheme.windowClass`; Compact dùng thanh dưới, Medium/Expanded dùng rail chỉ icon.
 - (27/11) Không dùng `.height` cố định cho nút/ô/thanh; màn có ô nhập phải cuộn + `imePadding`; preview có `@LokapAdaptivePreviews`.
 - (27/11) Chi tiết và lệnh thử ở `docs/adaptive-layout.md`.
+- (15/12) Điện thoại rộng hơn máy chuẩn ~370dp được phóng cả giao diện (tối đa 1,2 lần) qua `densityDpi` trong `MainActivity` (`UiScale.kt`); mọi dp trong màn là dp sau khi phóng.
 
 ## Dữ liệu ứng dụng (12/11/2026)
 

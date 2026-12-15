@@ -64,6 +64,8 @@ sealed interface ProfileAction {
     data object NavigateBack : ProfileAction
     data object OpenSettings : ProfileAction
     data object OpenFriends : ProfileAction
+    data object OpenFootprints : ProfileAction
+    data object OpenStamps : ProfileAction
     data object OpenAddFriend : ProfileAction
     data class SelectTab(val tab: ProfileTab) : ProfileAction
     data class ClickPost(val postId: String) : ProfileAction
@@ -94,6 +96,8 @@ sealed interface ProfileEffect {
     data object NavigateBack : ProfileEffect
     data object NavigateToSettings : ProfileEffect
     data object NavigateToFriends : ProfileEffect
+    data object NavigateToFootprints : ProfileEffect
+    data object NavigateToStamps : ProfileEffect
     data object NavigateToAddFriend : ProfileEffect
     data class NavigateToPostDetail(val postId: String) : ProfileEffect
     data class NavigateToChat(val conversationId: String) : ProfileEffect

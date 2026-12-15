@@ -59,13 +59,37 @@ class FirestoreContentRepository @Inject constructor(
     // Tránh mất độ chính xác giữa hai tin cách nhau dưới một mili giây.
     private fun Timestamp.asInstant() = Instant.ofEpochSecond(seconds, nanoseconds.toLong())
 
-    private fun chatFlow(id: String, uid: String): Flow<ChatData> = combine(
-        // Tin nhắn đọc hasPendingWrites (Đang gửi / Đã gửi) nên cần cả thay đổi chỉ có metadata
-        conversations().document(id).watch(), messages(id).orderBy("createdAt").watch(MetadataChanges.INCLUDE)
-    ) { conv, docs ->
-        if (!conv.exists()) return@combine ChatData(null, emptyList())
+    // Không dùng ảnh hoặc chú thích nhúng trong tin cũ. Chỉ dựng ảnh từ bản gốc
+    // đã được server xác nhận, bỏ ngay khi bài bị ẩn, bị xóa hoặc mất quyền đọc.
+    private fun watchReply(postId: String): Flow<DocumentSnapshot?> =
+        db.collection(Fs.POSTS).document(postId).watch(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                snapshot.takeIf { !it.metadata.isFromCache && it.getString(Fs.STATUS) == Fs.ACTIVE }
+            }
+            .onStart { emit(null) }
+            .catch { emit(null) }
+
+    private fun chatFlow(id: String, uid: String): Flow<ChatData> = channelFlow {
+        val messages = messages(id).orderBy("createdAt").watch(MetadataChanges.INCLUDE)
+            .shareIn(this, SharingStarted.Lazily, replay = 1)
+        val photos = messages.map { docs ->
+            docs.mapNotNull { it.getString("replyTo.postId") }.filter { it.isNotBlank() && '/' !in it }.toSet()
+        }.distinctUntilChanged().flatMapLatest { keys ->
+            if (keys.isEmpty()) flowOf(emptyMap())
+            else combine(keys.map(::watchReply)) { posts -> posts.filterNotNull().associateBy { it.id } }
+        }
+        combine(conversations().document(id).watch(), messages, photos) { conv, docs, current ->
+            buildChat(id, uid, conv, docs, current)
+        }.collect { send(it) }
+    }
+
+    private suspend fun buildChat(
+        id: String, uid: String, conv: DocumentSnapshot, docs: List<DocumentSnapshot>,
+        photos: Map<String, DocumentSnapshot>
+    ): ChatData {
+        if (!conv.exists()) return ChatData(null, emptyList())
         val members = (conv.get("members") as? List<*>)?.filterIsInstance<String>().orEmpty()
-        val otherId = members.firstOrNull { it != uid } ?: return@combine ChatData(null, emptyList())
+        val otherId = members.firstOrNull { it != uid } ?: return ChatData(null, emptyList())
         val readAt = conv.get("readAt") as? Map<*, *> ?: emptyMap<Any, Any>()
         val myRead = (readAt[uid] as? Timestamp)?.asInstant() ?: Instant.EPOCH
         val theirRead = (readAt[otherId] as? Timestamp)?.asInstant() ?: Instant.EPOCH
@@ -73,15 +97,17 @@ class FirestoreContentRepository @Inject constructor(
         val me = auth.currentUser.value?.takeIf { it.id == uid }
         val list = docs.map { d ->
             val created = d.getTimestamp("createdAt")?.asInstant() ?: Instant.now()
-            val replyTo = (d.get("replyTo") as? Map<*, *>)?.let { r ->
-                // Ảnh được trả lời luôn là của 1 trong 2 người (rules ép): lấy tên/ảnh đại diện mới nhất của người đó
-                photoReply(r, if (r["authorId"] == otherId) friend else me)
+            val replyTo = d.getString("replyTo.postId")?.let { photos[it] }?.let { original ->
+                val authorId = original.getString(Fs.AUTHOR_ID)
+                val author = if (authorId == otherId) friend else me
+                if (author == null || authorId != author.id || authorId != d.getString("replyTo.authorId")) null
+                else photoReply(original, author)
             }
             Message(d.id, id, d.getString("senderId").orEmpty(), d.getString("body"), replyTo, null,
                 created, if (d.metadata.hasPendingWrites()) PostSendState.PENDING else PostSendState.SENT,
                 !created.isAfter(theirRead))
         }
-        ChatData(Conversation(id, friend, list.lastOrNull()?.body.orEmpty(),
+        return ChatData(Conversation(id, friend, list.lastOrNull()?.body.orEmpty(),
             list.lastOrNull()?.createdAt ?: conv.getTimestamp("createdAt")?.toDate()?.toInstant() ?: Instant.EPOCH,
             list.count { it.senderId != uid && it.createdAt.isAfter(myRead) },
             lastIncomingAt = list.lastOrNull { it.senderId != uid }?.createdAt), list)
@@ -98,17 +124,17 @@ class FirestoreContentRepository @Inject constructor(
             val myRead = (conv.get("readAt") as? Map<*, *>)?.get(uid) as? Timestamp ?: Timestamp(0, 0)
             combine(
                 messages(id).orderBy("createdAt").limitToLast(1).watch(),
-                messages(id).whereGreaterThan("createdAt", myRead).orderBy("createdAt").limit(UNREAD_CAP).watch()
-            ) { last, after ->
+                messages(id).whereEqualTo("senderId", otherId).whereGreaterThan("createdAt", myRead)
+                    .orderBy("createdAt", Query.Direction.DESCENDING).limit(UNREAD_CAP).watch()
+            ) { last, incoming ->
                 profiles.loadMissing(listOf(otherId))
                 val lastDoc = last.lastOrNull()
-                val incoming = after.filter { it.getString("senderId") != uid }
                 fun DocumentSnapshot.at() = getTimestamp("createdAt")?.asInstant()
                 Conversation(
                     id, profiles.getValue(otherId), lastDoc?.getString("body").orEmpty(),
                     lastDoc?.at() ?: conv.getTimestamp("createdAt")?.asInstant() ?: Instant.EPOCH,
                     incoming.size,
-                    lastIncomingAt = incoming.lastOrNull()?.at()
+                    lastIncomingAt = incoming.firstOrNull()?.at()
                         ?: lastDoc?.takeIf { it.getString("senderId") != uid }?.at()
                 )
             }
@@ -180,28 +206,19 @@ class FirestoreContentRepository @Inject constructor(
             throw e
         }
     }
-    /**
-     * Ảnh kèm tin nhắn: chép đúng các trường của bài trên server (rules so authorId, imageUrl với bài gốc),
-     * không lấy từ cache Room có thể cũ.
-     */
-    private suspend fun photoReplyData(postId: String): Map<String, Any?> {
+    private suspend fun photoReplyData(postId: String): Map<String, String> {
         val post = db.collection(Fs.POSTS).document(postId).get(Source.SERVER).await()
         val authorId = post.getString(Fs.AUTHOR_ID)
-        val imageUrl = post.getString(Fs.IMAGE_URL)
-        require(post.exists() && authorId != null && imageUrl != null) { "Ảnh không còn tồn tại" }
-        return mapOf("postId" to postId, "authorId" to authorId, "imageUrl" to imageUrl,
-            "caption" to post.getString(Fs.CAPTION), "takenAt" to (post.getTimestamp(Fs.TAKEN_AT) ?: Timestamp.now()))
+        require(post.getString(Fs.STATUS) == Fs.ACTIVE && authorId != null) { "Ảnh không còn tồn tại" }
+        return mapOf("postId" to postId, "authorId" to authorId)
     }
-    /** Bản chụp ảnh trong tin nhắn → Post tối giản để Chat vẽ (chỉ dùng id, ảnh, chú thích, tác giả, giờ chụp). */
-    private fun photoReply(r: Map<*, *>, author: User?): Post? {
-        val postId = r["postId"] as? String ?: return null
-        val imageUrl = r["imageUrl"] as? String ?: return null
-        val authorId = r["authorId"] as? String ?: return null
-        return Post(id = postId,
-            author = author ?: User(id = authorId, username = "", displayName = "", avatarUrl = null, bio = ""),
-            imageUrl = imageUrl, caption = r["caption"] as? String, audience = Audience.FRIENDS,
+
+    private fun photoReply(original: DocumentSnapshot, author: User): Post? {
+        val image = original.getString(Fs.IMAGE_URL) ?: return null
+        return Post(id = original.id, author = author,
+            imageUrl = image, caption = original.getString(Fs.CAPTION), audience = Audience.FRIENDS,
             location = PostLocation(LocationLevel.COUNTRY, null, null, null, null, null, null, null, null),
-            takenAt = (r["takenAt"] as? Timestamp)?.toDate()?.toInstant() ?: Instant.EPOCH, publicVisibleAt = null,
+            takenAt = original.getTimestamp(Fs.TAKEN_AT)?.asInstant() ?: Instant.EPOCH, publicVisibleAt = null,
             reactions = emptyList(), myReaction = null, sendState = PostSendState.SENT)
     }
     override suspend fun edit(id: String, messageId: String, body: String): Result<Unit> = call {

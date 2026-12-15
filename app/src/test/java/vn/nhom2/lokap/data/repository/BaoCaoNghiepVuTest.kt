@@ -42,6 +42,9 @@ class BaoCaoNghiepVuTest {
         assertEquals(expected, parseExifTime("2026:12:13 18:05:09", null, zone))
         assertEquals(expected, parseExifTime("2026:12:13 11:05:09", "+00:00", zone))
         assertNull(parseExifTime("0000:00:00 00:00:00", null, zone))
+        assertNull(parseExifTime("2026:02:30 12:00:00", "+00:00", zone))
+        assertNull(parseExifTime("2026:02:29 12:00:00", null, zone))
+        assertNotNull(parseExifTime("2024:02:29 12:00:00", null, zone))
         assertNull(parseExifTime(null, "+07:00", zone))
     }
 

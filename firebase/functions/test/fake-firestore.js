@@ -36,6 +36,7 @@ function writeField(data, field, value) {
 }
 
 const matches = (value, op, expected) => {
+  if (op === '<=') return typeof value === 'number' && value <= expected.getTime();
   if (op === '==') return value === expected;
   if (op === 'array-contains') return Array.isArray(value) && value.includes(expected);
   if (op === 'in') return expected.includes(value);
@@ -135,6 +136,7 @@ export function createFakeFirestore(seed = {}) {
       }),
       async get() {
         queries.push(this.shape());
+        hooks.queryRead?.(this.shape().scope, state.select, state.limit);
         let paths = [...documents.keys()].filter(inScope).filter((path) =>
           state.filters.every(({ field, op, value }) => matches(readField(documents.get(path), field), op, value)));
         // Ordered by the requested fields, then by path (Firestore's implicit __name__ order).

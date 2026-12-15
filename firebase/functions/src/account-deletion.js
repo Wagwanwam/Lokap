@@ -119,6 +119,8 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
       counts.imagesSkipped = ids.length - owned.length;
       counts.images += await cloudinary.deleteByPublicIds([...owned, ...await collectTripImageIds(uid)]);
       for (const prefix of userImagePrefixes(uid)) counts.images += await cloudinary.deleteByPrefix(prefix);
+      // Voice kèm ảnh: cùng folder bài, loại "video" của Cloudinary.
+      counts.audio = await cloudinary.deleteByPrefix(`lokap/posts/${uid}/`, 'video');
       return 'deleted';
     } catch (error) {
       warn('Cloudinary cleanup failed, Firestore deletion continues:', reason(error));
@@ -149,7 +151,19 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
     const conversations = await db.collection('conversations').where('members', 'array-contains', uid).select().get();
     let count = 0;
     for (const conversation of conversations.docs) {
-      count += await deleteMatching(conversation.ref.collection('messages').where('senderId', '==', uid));
+      const messages = conversation.ref.collection('messages');
+      count += await deleteMatching(messages.where('senderId', '==', uid));
+      // A reply belongs to the other person. Preserve its text and remove the reference
+      // including imageUrl/caption snapshots stored by old clients, even for a post already gone.
+      const replies = messages.where('replyTo.authorId', '==', uid).select().limit(PAGE_SIZE);
+      for (;;) {
+        const { docs } = await replies.get();
+        if (!docs.length) break;
+        const batch = db.batch();
+        for (const doc of docs) batch.update(doc.ref, 'replyTo', FieldValue.delete());
+        await batch.commit();
+        if (docs.length < PAGE_SIZE) break;
+      }
     }
     return count;
   }
@@ -249,7 +263,7 @@ export function createAccountDeleter({ db, auth, cloudinary = null, FieldPath, F
   return async function deleteAccount(uid) {
     if (typeof uid !== 'string' || !uid) throw new TypeError('uid is required');
     const counts = {
-      images: 0, imagesSkipped: 0, posts: 0, comments: 0, reposts: 0, messages: 0, notifications: 0,
+      images: 0, imagesSkipped: 0, audio: 0, posts: 0, comments: 0, reposts: 0, messages: 0, notifications: 0,
       reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0, trips: 0
     };
     let step = 'trips';

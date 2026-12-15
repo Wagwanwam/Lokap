@@ -264,4 +264,56 @@ class ComposerPrivacyTest {
         assertEquals(LocationAcquisitionState.UNAVAILABLE, vm.uiState.value.locationStatus)
         assertEquals(LocationLevel.COUNTRY, vm.uiState.value.locationLevel)
     }
+
+    @Test fun explicitLocationOnlyAppliesToThisPhoto() {
+        SampleSocialData.updateSettings { it.copy(defaultLocationLevel = LocationLevel.COUNTRY) }
+        var lookups = 0
+        val location = object : LocationRepository by FakeLocationRepository() {
+            override suspend fun currentLocation(): Result<DeviceLocation> {
+                lookups++
+                return Result.success(DeviceLocation(16.0678, 108.2208, 20f))
+            }
+        }
+        val vm = composer(location)
+        assertEquals(0, lookups)
+        vm.onAction(ComposerAction.OnSelectLocationLevel(LocationLevel.PROVINCE))
+        assertEquals(1, lookups)
+        assertEquals(LocationLevel.PROVINCE, vm.uiState.value.locationLevel)
+        vm.onAction(ComposerAction.OnSelectLocationLevel(LocationLevel.WARD))
+        assertEquals(LocationLevel.WARD, vm.uiState.value.locationLevel)
+        vm.onAction(ComposerAction.OnSelectLocationLevel(LocationLevel.PLACE))
+        assertTrue(vm.uiState.value.isPlaceSheetOpen)
+        vm.onAction(ComposerAction.OnSelectLocationLevel(LocationLevel.COUNTRY))
+        assertFalse(vm.uiState.value.isPlaceSheetOpen)
+        assertTrue(vm.uiState.value.currentProvinceName.isEmpty())
+        vm.onAction(ComposerAction.OnSendClick)
+        assertNull(drafts.single().exactLocation)
+        assertNull(drafts.single().location.provinceCode)
+        assertEquals(LocationLevel.COUNTRY, composer(location).uiState.value.locationLevel)
+        assertEquals(1, lookups)
+    }
+
+    @Test fun changingToCountryCancelsPendingGpsLookup() {
+        SampleSocialData.updateSettings { it.copy(defaultLocationLevel = LocationLevel.PROVINCE) }
+        val gps = CompletableDeferred<Result<DeviceLocation>>()
+        val vm = composer(object : LocationRepository by FakeLocationRepository() {
+            override suspend fun currentLocation() = gps.await()
+        })
+        vm.onAction(ComposerAction.OnSelectLocationLevel(LocationLevel.COUNTRY))
+        gps.complete(Result.success(DeviceLocation(16.0678, 108.2208, 20f)))
+        vm.onAction(ComposerAction.OnSendClick)
+        assertEquals(LocationLevel.COUNTRY, drafts.single().location.level)
+        assertNull(drafts.single().exactLocation)
+    }
+
+    @Test fun captionNeverSplitsSurrogatePair() {
+        val vm = composer()
+        val fits = "a".repeat(43) + "😀"
+        vm.onAction(ComposerAction.OnCaptionChange(fits + "x"))
+        assertEquals(fits, vm.uiState.value.caption)
+        val prefix = "a".repeat(44)
+        vm.onAction(ComposerAction.OnCaptionChange(prefix + "😀"))
+        vm.onAction(ComposerAction.OnSendClick)
+        assertEquals(prefix, drafts.single().caption)
+    }
 }

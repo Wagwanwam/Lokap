@@ -10,6 +10,9 @@ import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
@@ -222,6 +225,7 @@ class FirebaseAuthRepository @Inject constructor(
             tx.set(usernameRef, mapOf(Fs.UID to uid))
             tx.set(userRef, publicProfile, SetOptions.merge())
             val privateProfile = mutableMapOf<String, Any?>(Fs.EMAIL to firebaseAuth.currentUser?.email)
+            if (draft.turnedThirteen) privateProfile[Fs.TURNED_THIRTEEN] = true
             if (!existing.exists()) {
                 privateProfile[Fs.BIRTH_YEAR] = draft.birthYear
                 privateProfile[Fs.HOME_PROVINCE] = draft.homeProvinceCode
@@ -346,6 +350,10 @@ class FirebaseAuthRepository @Inject constructor(
         Unit
     }
 
+    @Volatile
+    override var deletionWarning: String? = null
+        private set
+
     override suspend fun deleteAccount(): Result<Unit> = authCall {
         val user = firebaseAuth.currentUser ?: throw AuthStoreException.RecentLoginRequired()
         deleteLock.withLock {
@@ -364,6 +372,7 @@ class FirebaseAuthRepository @Inject constructor(
         }
         requireNoOwnedTrips(trips.get(), user.uid)
         pushRegistration.unregisterCurrentUser()
+        deletionWarning = null
         var deletedByServer = false
         try {
             // Relay xoá hết (kể cả ảnh Cloudinary, cảm xúc, thông báo đã gửi) bằng quyền quản trị; không được
@@ -372,6 +381,7 @@ class FirebaseAuthRepository @Inject constructor(
             if (!deletedByServer) {
                 // Rules không cho app dọn biên nhận và tư cách thành viên: để relay làm, không xoá dở.
                 requireNoTripData(trips.get(), user.uid)
+                deletionWarning = "Đã xóa tài khoản. Máy chủ chưa xác nhận xóa tệp ảnh và cảm xúc cũ. Hãy liên hệ nhóm Lokap để kiểm tra."
                 deleteFirestoreData(user.uid)
                 if (requireUid() != user.uid) throw AuthStoreException.RecentLoginRequired()
                 user.delete().await()
@@ -392,6 +402,8 @@ class FirebaseAuthRepository @Inject constructor(
         }
         clearGoogleCredentialState()
         sessionLock.withLock { setSignedOut() }
+        // Tài khoản đã xoá cùng mọi bài: không giữ hàng chờ xoá của tài khoản này trên máy
+        localCache.forgetPendingDeletes(user.uid)
     }
 
     /**
@@ -407,10 +419,16 @@ class FirebaseAuthRepository @Inject constructor(
         } catch (e: Exception) {
             // Mất kết nối khi đang chờ: relay có thể đã xoá xong. Tài khoản không còn thì coi như đã xoá.
             Log.w(TAG, "Relay xoá tài khoản không phản hồi, chuyển sang xoá trên máy", e)
-            return accountGone(user)
+            return accountGone(user).also { gone ->
+                if (gone) deletionWarning = IMAGE_WARNING
+            }
         }
-        val deleted = deletedByRelay(response.code, response.error)
+        val ok = (response.body["ok"] as? JsonPrimitive)?.booleanOrNull == true
+        val deleted = deletedByRelay(response.code, ok, response.error)
         if (!deleted) Log.w(TAG, "Relay xoá tài khoản trả ${response.code}, chuyển sang xoá trên máy")
+        else if ((response.body["cloudinary"] as? JsonPrimitive)?.content != "deleted" ||
+            ((response.body["imagesSkipped"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0) > 0
+        ) deletionWarning = IMAGE_WARNING
         return deleted
     }
 
@@ -477,6 +495,9 @@ class FirebaseAuthRepository @Inject constructor(
         // Khoá username và hồ sơ phải biến mất cùng nhau, kể cả khi vừa đổi tên trên máy khác.
         db.runTransaction { tx ->
             val user = tx.get(userRef)
+            // Nếu lần trước đã dọn hồ sơ nhưng đứt mạng trước khi xoá Auth,
+            // không ghi đè bia mộ bất biến khi thử lại.
+            if (!user.exists()) return@runTransaction Unit
             user.getString(Fs.USERNAME)?.let { name -> tx.delete(db.collection(Fs.USERNAMES).document(name)) }
             tx.delete(db.collection("friendChanges").document(uid))
             tx.delete(userRef.collection(Fs.PRIVATE).document(Fs.PROFILE))
@@ -487,6 +508,15 @@ class FirebaseAuthRepository @Inject constructor(
             tx.set(db.collection("deletedAccounts").document(uid), mapOf("deletedAt" to FieldValue.serverTimestamp()))
             Unit
         }.await()
+
+        // Chỉ khi đã xóa hồ sơ, Rules mới cho dọn các thông báo của mình ở hộp thư khác.
+        // Cụm máy chủ cũ chưa có quyền hoặc index này vẫn phải hoàn tất xóa Auth.
+        try {
+            db.deleteMatching(db.collectionGroup("notifications").whereEqualTo("actorId", uid))
+        } catch (e: FirebaseFirestoreException) {
+            Log.w(TAG, "Chưa dọn hết thông báo đã gửi: ${e.code}")
+            deletionWarning = "Đã xóa tài khoản. Tệp ảnh, cảm xúc và một số thông báo cũ có thể còn. Hãy liên hệ nhóm Lokap."
+        }
     }
 
     /** Tin mình đã gửi, kèm thông báo "tin nhắn mới" của từng tin trong hộp thư người kia (rules: cùng lô). */
@@ -494,7 +524,10 @@ class FirebaseAuthRepository @Inject constructor(
         val conversations = db.collection("conversations").whereArrayContains("members", uid).get(Source.SERVER).await()
         conversations.documents.forEach { conversation ->
             val other = (conversation.get("members") as? List<*>)?.filterIsInstance<String>()?.firstOrNull { it != uid }
-            val sent = conversation.reference.collection("messages").whereEqualTo("senderId", uid)
+            val messages = conversation.reference.collection("messages")
+            // Một lượt cho mỗi cuộc trò chuyện, kể cả ảnh cũ không còn bài gốc.
+            db.detachPhotoReplies(messages.whereEqualTo("replyTo.authorId", uid))
+            val sent = messages.whereEqualTo("senderId", uid)
             while (true) {
                 val page = sent.limit(MESSAGE_PAGE).get(Source.SERVER).await().documents
                 if (page.isEmpty()) break
@@ -613,6 +646,7 @@ class FirebaseAuthRepository @Inject constructor(
 
     private companion object {
         const val TAG = "FirebaseAuthRepository"
+        const val IMAGE_WARNING = "Đã xóa tài khoản. Máy chủ chưa xác nhận xóa hết tệp ảnh. Hãy liên hệ nhóm Lokap để kiểm tra."
         const val PROFILE_TIMEOUT_MS = 8_000L
         val RECENT_LOGIN = 5.minutes
         /** 2 lệnh xoá mỗi tin (tin + thông báo), dưới giới hạn 500 thao tác của một lô */

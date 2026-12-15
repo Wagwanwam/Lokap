@@ -20,6 +20,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import vn.nhom2.lokap.data.fake.FakeAuthRepository
+import vn.nhom2.lokap.data.fake.FakeLandmarkRepository
 import vn.nhom2.lokap.data.fake.FakeAuthStore
 import vn.nhom2.lokap.data.fake.FakePostRepository
 import vn.nhom2.lokap.data.fake.FakePostStore
@@ -71,7 +72,8 @@ class SocialLogicTest {
         FakeAuthRepository(),
         ContentTestRepository(),
         FakeSocialRepository(),
-        FakePostRepository()
+        FakePostRepository(),
+        FakeLandmarkRepository()
     )
 
     private fun friends() = FriendsViewModel(FakeSocialRepository())

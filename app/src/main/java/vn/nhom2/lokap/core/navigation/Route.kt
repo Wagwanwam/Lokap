@@ -28,7 +28,16 @@ sealed interface Route {
     data object Map : Route
 
     @Serializable
-    data class RegionAlbum(val level: String, val code: String, val userId: String? = null) : Route
+    data class RegionAlbum(
+        val level: String,
+        val code: String,
+        /** Bộ lọc đang chọn ở Bản đồ (ALL / FRIENDS / PUBLIC); null = Tất cả. */
+        val filter: String? = null,
+        /** Đang lọc ảnh của riêng một người bạn ở Bản đồ. */
+        val friendId: String? = null,
+        /** Mở từ hồ sơ: chỉ ảnh của người này trong vùng. */
+        val userId: String? = null
+    ) : Route
 
     @Serializable
     data class Landmark(val id: String) : Route
@@ -41,6 +50,14 @@ sealed interface Route {
 
     @Serializable
     data object Friends : Route
+
+    /** Hồ sơ → Dấu chân: đủ 34 tỉnh thành, đã đến / chưa đến (chỉ của mình). */
+    @Serializable
+    data object Footprints : Route
+
+    /** Hồ sơ → Dấu mộc: mỗi địa danh mình từng chụp là một con dấu. */
+    @Serializable
+    data object Stamps : Route
 
     /** [username] có giá trị khi mở từ link mời `lokap://add/<username>`. */
     @Serializable

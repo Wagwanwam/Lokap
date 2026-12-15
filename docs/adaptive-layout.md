@@ -1,6 +1,13 @@
 # Bố cục thích ứng (27/11)
 Mã: `core/designsystem/adaptive/WindowClass.kt`, `core/navigation/AppNavHost.kt`, `core/navigation/DetailPane.kt`.
 
+## Co giãn theo tỉ lệ (15/12)
+- Mã: `core/designsystem/adaptive/UiScale.kt` + `MainActivity.attachBaseContext`.
+- Máy chuẩn: Honor của nhóm (~369dp). Điện thoại có cạnh ngắn rộng hơn 370dp thì tăng `densityDpi` cho cả Activity, hệ số = cạnh ngắn / 370, kẹp 1–1,2. Ví dụ Pixel 10 Pro 426dp → 553 dpi, còn 369dp; Pixel 10 Pro XL 448dp → 576 dpi, còn 373dp.
+- Không bao giờ thu nhỏ (máy hẹp hơn 370dp giữ nguyên, vùng chạm vẫn ≥ 48dp). Cạnh ngắn ≥ 600dp (máy tính bảng, màn gập mở) không phóng.
+- Tính theo cạnh ngắn nên xoay ngang giữ cùng tỉ lệ. Cỡ chữ hệ thống vẫn nhân thêm (fontScale không đổi).
+- Mọi ngưỡng bên dưới tính theo dp **sau khi phóng**: `WindowClass`, `LocalConfiguration.screenWidthDp` đều đã là dp mới.
+
 ## Ngưỡng
 - Bề rộng: < 600dp Compact, < 840dp Medium, ≥ 840dp Expanded. Chiều cao: < 480 / < 900 / ≥ 900dp.
 - Cờ trong `WindowClass`: `useRail` (rộng không Compact, hoặc cao Compact), `isExpanded`, `isShort` (cao < 480dp), `isNarrow` (rộng < 360dp). Chữ lớn: `isLargeFont()` khi fontScale ≥ 1.3.
@@ -35,7 +42,7 @@ Mã: `core/designsystem/adaptive/WindowClass.kt`, `core/navigation/AppNavHost.kt
 - CLAUDE.md quy định không tự bật emulator: phải hỏi người dùng trước. Không bao giờ đổi `wm` hay `font_scale` trên điện thoại thật; mọi lệnh đều có `-s emulator-5554`.
 - Chỉ cài APK release để giữ phiên: `adb -s emulator-5554 install -r app/build/outputs/apk/release/app-release.apk`.
 - Trước `adb -s emulator-5554 shell input`: `adb -s emulator-5554 shell dumpsys window | grep mCurrentFocus` phải là `vn.nhom2.lokap`.
-- Mỗi cấu hình bắt đầu từ trạng thái đã trả về. Mặc định: 448×997dp, Compact.
+- Mỗi cấu hình bắt đầu từ trạng thái đã trả về. Mặc định Pixel 10 Pro XL: 448×997dp thật, app thấy ~373×830dp (đã phóng 1,2), Compact.
 ```sh
 adb -s emulator-5554 shell wm size 960x1704     # 320×568dp, isNarrow
 adb -s emulator-5554 shell wm size 1800x2992    # Medium 600dp, rail

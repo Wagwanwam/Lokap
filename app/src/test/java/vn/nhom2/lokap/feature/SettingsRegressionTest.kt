@@ -306,8 +306,21 @@ class SettingsRegressionTest {
         assertEquals(AuthStoreException.NetworkError().message, vm.uiState.value.deleteAccountError)
     }
 
+    @Test fun `xoa tai khoan bao canh bao tep anh truoc khi dieu huong`() = runTest(dispatcher) {
+        val warning = "Chưa xác nhận xóa tệp ảnh"
+        val vm = settings(auth = DeleteAuth(ReauthMethod.PASSWORD, deletionWarning = warning))
+        vm.onAction(SettingsAction.OpenDeleteAccountDialog)
+        vm.onAction(SettingsAction.ChangeDeleteConfirmText("XOÁ"))
+        vm.onAction(SettingsAction.ChangeDeletePassword(FakeAuthRepository.FAKE_PASSWORD))
+        vm.onAction(SettingsAction.ConfirmDeleteAccount)
+        assertFalse(vm.uiState.value.showDeleteAccountDialog)
+        assertEquals(SettingsEffect.ShowMessage(warning), vm.effects.first())
+        assertEquals(SettingsEffect.NavigateToLogin, vm.effects.first())
+    }
+
     private class DeleteAuth(
         private val method: ReauthMethod,
+        override val deletionWarning: String? = null,
         private val deleteResult: Result<Unit> = Result.success(Unit),
         private val base: FakeAuthRepository = FakeAuthRepository()
     ) : AuthRepository by base {
@@ -370,10 +383,11 @@ class SettingsRegressionTest {
     }
 
     @Test fun `D08 relay tu choi thi app khong duoc tu xoa`() {
-        assertTrue(deletedByRelay(200, null))
-        assertFalse(deletedByRelay(503, "incomplete"))
-        assertThrows(AuthStoreException.OwnsTrips::class.java) { deletedByRelay(409, "owns_trips") }
-        assertThrows(AuthStoreException.RecentLoginRequired::class.java) { deletedByRelay(401, "requires_recent_login") }
+        assertTrue(deletedByRelay(200, true, null))
+        assertFalse("200 nhưng không báo ok thì chưa chắc đã xoá", deletedByRelay(200, false, null))
+        assertFalse(deletedByRelay(503, false, "incomplete"))
+        assertThrows(AuthStoreException.OwnsTrips::class.java) { deletedByRelay(409, false, "owns_trips") }
+        assertThrows(AuthStoreException.RecentLoginRequired::class.java) { deletedByRelay(401, false, "requires_recent_login") }
     }
 
     @Test fun `D08 con album hoac con du lieu chuyen di thi dung truoc khi xoa`() = runTest(dispatcher) {

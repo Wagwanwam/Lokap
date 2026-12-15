@@ -41,7 +41,8 @@ class FootprintTest {
         SavedStateHandle(mapOf("userId" to user.id)), FakeAuthRepository(), ContentTestRepository(),
         FakeSocialRepository(), object : PostRepository by FakePostRepository() {
             override fun observeUserPosts(userId: String) = flowOf(photos.map { it.copy(author = user) })
-        }
+        },
+        FakeLandmarkRepository()
     )
 
     private val hue = SampleData.posts.first().copy(

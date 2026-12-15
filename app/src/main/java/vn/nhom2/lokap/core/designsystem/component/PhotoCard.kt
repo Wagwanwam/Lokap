@@ -322,6 +322,14 @@ fun PhotoCard(
                                 tint = colors.error,
                                 modifier = Modifier.size(32.dp)
                             )
+                            // File ghi âm chờ gửi đã mất: nói rõ, Thử lại sẽ gửi ảnh không kèm voice
+                            if (post.voiceLost) {
+                                Text(
+                                    text = "Mất ghi âm",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
@@ -332,7 +340,7 @@ fun PhotoCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Thử lại",
+                                    contentDescription = if (post.voiceLost) "Gửi lại không kèm ghi âm" else "Thử lại",
                                     tint = colors.onPrimary,
                                     modifier = Modifier.size(28.dp)
                                 )

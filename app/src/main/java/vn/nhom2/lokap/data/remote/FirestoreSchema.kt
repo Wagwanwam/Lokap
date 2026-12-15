@@ -44,6 +44,7 @@ internal object Fs {
     // users/{uid}/private/profile
     const val EMAIL = "email"
     const val BIRTH_YEAR = "birthYear"
+    const val TURNED_THIRTEEN = "turnedThirteen"
     const val HOME_PROVINCE = "homeProvinceCode"
     const val SHOW_ONLINE = "showOnline"
     const val DEFAULT_LEVEL = "defaultLocationLevel"
@@ -73,6 +74,8 @@ internal object Fs {
     const val AUTHOR = "author"
     const val IMAGE_URL = "imageUrl"
     const val IMAGE_PUBLIC_ID = "imagePublicId"
+    const val AUDIO_URL = "audioUrl"
+    const val AUDIO_DURATION_MS = "audioDurationMs"
     const val CAPTION = "caption"
     const val AUDIENCE = "audience"
     const val VIEWER_IDS = "viewerIds"

@@ -4,11 +4,11 @@ import vn.nhom2.lokap.domain.collab.TripAccount
 import vn.nhom2.lokap.domain.repository.AuthStoreException
 
 /**
- * true = relay đã xoá xong. false = relay không dùng được, app tự xoá phần của mình.
+ * true = relay đã xoá xong và báo ok. false = relay không dùng được, app tự xoá phần của mình.
  * Relay từ chối thì ném lỗi: không được lùi về tự xoá, nếu không lời từ chối không có tác dụng.
  */
-internal fun deletedByRelay(code: Int, error: String?): Boolean = when {
-    code == 200 -> true
+internal fun deletedByRelay(code: Int, ok: Boolean, error: String?): Boolean = when {
+    code == 200 && ok -> true
     code == 401 && error == "requires_recent_login" -> throw AuthStoreException.RecentLoginRequired()
     code == 409 -> throw AuthStoreException.OwnsTrips()
     else -> false
