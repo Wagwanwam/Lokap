@@ -28,7 +28,7 @@ sealed interface Route {
     data object Map : Route
 
     @Serializable
-    data class RegionAlbum(val level: String, val code: String) : Route
+    data class RegionAlbum(val level: String, val code: String, val userId: String? = null) : Route
 
     @Serializable
     data class Landmark(val id: String) : Route

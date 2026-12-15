@@ -19,6 +19,7 @@ import vn.nhom2.lokap.domain.model.AppSettingsData
 import vn.nhom2.lokap.domain.model.AccountContactData
 import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.repository.AuthRepository
+import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.domain.repository.AccountContactRepository
 import vn.nhom2.lokap.domain.repository.AuthStoreException
 import vn.nhom2.lokap.domain.repository.AppCacheRepository
@@ -38,7 +39,8 @@ class SettingsViewModel @Inject constructor(
     private val social: SocialRepository,
     private val deviceSettings: DeviceSettingsRepository,
     private val appCache: AppCacheRepository,
-    private val accountContacts: AccountContactRepository
+    private val accountContacts: AccountContactRepository,
+    private val posts: PostRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -286,7 +288,15 @@ class SettingsViewModel @Inject constructor(
             }
 
             SettingsAction.OpenLogoutDialog -> {
-                _uiState.update { it.copy(showLogoutDialog = true) }
+                viewModelScope.launch {
+                    // Đếm lỗi (Room hỏng): vẫn cho đăng xuất nhưng phải cảnh báo, vì đăng xuất xoá ảnh chờ gửi
+                    val unsent = runCatching { posts.unsentCount() }.getOrNull()
+                    _uiState.update { it.copy(showLogoutDialog = true, unsentCount = unsent) }
+                }
+            }
+
+            SettingsAction.WaitForUnsent -> {
+                _uiState.update { it.copy(showLogoutDialog = false) }
             }
 
             SettingsAction.DismissLogoutDialog -> {

@@ -54,7 +54,7 @@ class ComposerPrivacyTest {
     private fun composer(
         location: LocationRepository = FakeLocationRepository(),
         settings: SettingsRepository = FakeSettingsRepository()
-    ) = ComposerViewModel(posts, location, FakeLandmarkRepository(), settings).apply {
+    ) = ComposerViewModel(posts, location, FakeLandmarkRepository(), settings, vn.nhom2.lokap.data.fake.FakeSocialRepository()).apply {
         initImagePath("test.jpg")
     }
 
@@ -97,10 +97,10 @@ class ComposerPrivacyTest {
         SampleSocialData.updateSettings { it.copy(defaultLocationLevel = LocationLevel.COUNTRY) }
         val vm = composer(noGps)
         vm.onAction(ComposerAction.OnSelectStamp(PhotoWatermarkStamp.TRAVEL_PASSPORT))
-        val preview = vm.uiState.value.copy(currentProvinceName = "Đà Nẵng").visaStamp
-        assertEquals("Việt Nam", preview.province)
+        val preview = vm.uiState.value.copy(currentProvinceName = "Đà Nẵng").decoration().visaStamp
+        assertEquals("Việt Nam", preview?.province)
         vm.onAction(ComposerAction.OnSendClick)
-        assertEquals(preview, drafts.single().visaStamp)
+        assertEquals(preview, drafts.single().decoration.visaStamp)
     }
 
     @Test fun removingVisaSendsPlainPhoto() {
@@ -108,7 +108,8 @@ class ComposerPrivacyTest {
         vm.onAction(ComposerAction.OnSelectStamp(PhotoWatermarkStamp.TRAVEL_PASSPORT))
         vm.onAction(ComposerAction.OnSelectStamp(PhotoWatermarkStamp.NONE))
         vm.onAction(ComposerAction.OnSendClick)
-        assertNull(drafts.single().visaStamp)
+        assertNull(drafts.single().decoration.visaStamp)
+        assertFalse(drafts.single().decoration.enabled)
     }
 
     @Test fun countryPreferenceSkipsGpsOnBothFeeds() {

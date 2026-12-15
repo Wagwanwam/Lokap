@@ -9,7 +9,18 @@ import java.time.Instant
 const val PROVINCE_WIDE_MAX_ZOOM = 11f
 
 /** Dùng toạ độ hiển thị đã làm mờ của bài đăng; không suy ra dữ liệu từ danh mục mẫu. */
-fun mapBubblesFromPosts(posts: List<Post>, zoom: Float, friendIds: Set<String>): List<MapBubble> {
+/**
+ * Gom bài thành bong bóng theo mức zoom. Vị trí bong bóng (mục 30): tỉnh và "Khắp tỉnh" đặt ở tâm tỉnh
+ * ([provinceCenter], null thì lấy trung bình); phường đặt ở trung bình toạ độ hiển thị của nhóm
+ * (chưa có danh mục tâm phường); địa điểm giữ đúng toạ độ công khai của địa điểm.
+ */
+fun mapBubblesFromPosts(
+    posts: List<Post>,
+    zoom: Float,
+    friendIds: Set<String>,
+    provinceCenter: (String) -> Pair<Double, Double>? = { null }
+): List<MapBubble> {
+    val now = Instant.now()
     val groups = posts.groupBy { post ->
         val location = post.location
         when {
@@ -24,10 +35,14 @@ fun mapBubblesFromPosts(posts: List<Post>, zoom: Float, friendIds: Set<String>):
     }
     return groups.mapNotNull { (key, group) ->
         val (type, code) = key ?: return@mapNotNull null
-        val cover = group.maxByOrNull { it.takenAt } ?: return@mapNotNull null
-        val location = group.firstOrNull {
-            it.location.lat?.isFinite() == true && it.location.lng?.isFinite() == true
-        }?.location ?: return@mapNotNull null
+        val cover = pickCover(group, now) ?: return@mapNotNull null
+        val placed = group.filter { it.location.lat?.isFinite() == true && it.location.lng?.isFinite() == true }
+        val location = placed.firstOrNull()?.location ?: return@mapNotNull null
+        val (lat, lng) = when (type) {
+            MapBubbleType.PROVINCE, MapBubbleType.PROVINCE_WIDE -> provinceCenter(code) ?: centroid(placed)
+            MapBubbleType.WARD -> centroid(placed)
+            else -> location.lat!! to location.lng!!
+        }
         val label = when (type) {
             MapBubbleType.PROVINCE -> location.provinceName
             MapBubbleType.PROVINCE_WIDE -> location.provinceName?.let { "Khắp $it" }
@@ -36,13 +51,17 @@ fun mapBubblesFromPosts(posts: List<Post>, zoom: Float, friendIds: Set<String>):
             MapBubbleType.LANDMARK -> null
         } ?: return@mapNotNull null
         MapBubble(
-            // Bong bóng địa điểm: code = ảnh mới nhất để bấm vào mở đúng ảnh đó
+            // Bong bóng địa điểm: code = ảnh bìa để bấm vào mở đúng ảnh đó
             id = "${type.name}_$code", type = type, code = if (type == MapBubbleType.PLACE) cover.id else code, label = label,
-            lat = location.lat!!, lng = location.lng!!, postCount = group.size,
+            lat = lat, lng = lng, postCount = group.size,
             coverImageUrl = cover.imageUrl, hasFriendPosts = group.any { it.author.id in friendIds }
         )
     }
 }
+
+/** Trung bình toạ độ hiển thị (đã làm mờ) của các bài có toạ độ. */
+private fun centroid(placed: List<Post>): Pair<Double, Double> =
+    placed.sumOf { it.location.lat!! } / placed.size to placed.sumOf { it.location.lng!! } / placed.size
 
 private fun placeKey(post: Post): String {
     val location = post.location
@@ -55,7 +74,7 @@ fun landmarksFromPosts(posts: List<Post>, now: Instant = Instant.now()): List<La
     .mapNotNull { post -> post.location.landmarkId?.let { it to post } }
     .groupBy({ it.first }, { it.second })
     .mapNotNull { (id, group) ->
-        val cover = pickLandmarkCover(group, now) ?: group.minWithOrNull(PostPopularityOrder) ?: return@mapNotNull null
+        val cover = pickCover(group, now) ?: return@mapNotNull null
         val location = cover.location
         val name = location.placeName ?: return@mapNotNull null
         val province = location.provinceCode ?: return@mapNotNull null

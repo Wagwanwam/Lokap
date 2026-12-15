@@ -5,15 +5,16 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
 import androidx.core.graphics.PathParser
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
-import vn.nhom2.lokap.domain.repository.VisaStamp
+import vn.nhom2.lokap.domain.model.VisaStamp
 
 private val stampDateFormat = DateTimeFormatter.ofPattern("dd/MM/yyyy")
 private val pine = 0xFF083F41.toInt()
 private val paper = 0xFFFFF4D9.toInt()
 
 /** Cùng hệ toạ độ 360 × 360 cho ảnh xem trước và JPEG đã cắt vuông. */
-internal fun drawVisaStamp(canvas: Canvas, side: Float, stamp: VisaStamp) {
+internal fun drawVisaStamp(canvas: Canvas, side: Float, stamp: VisaStamp, date: LocalDate) {
     val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     val saved = canvas.save()
     try {
@@ -58,7 +59,7 @@ internal fun drawVisaStamp(canvas: Canvas, side: Float, stamp: VisaStamp) {
         ink.textAlign = Paint.Align.RIGHT
         ink.typeface = Typeface.MONOSPACE
         ink.textSize = 8f
-        canvas.drawText(stamp.date.format(stampDateFormat), 50f, 31f, ink)
+        canvas.drawText(date.format(stampDateFormat), 50f, 31f, ink)
     } finally {
         canvas.restoreToCount(saved)
     }

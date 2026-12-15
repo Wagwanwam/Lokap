@@ -29,6 +29,11 @@ import vn.nhom2.lokap.domain.model.toRegionAlbumTarget
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.PostRepository
 import vn.nhom2.lokap.domain.repository.SocialRepository
+import vn.nhom2.lokap.domain.repository.SettingsRepository
+import vn.nhom2.lokap.domain.model.ExploreViewer
+import vn.nhom2.lokap.domain.model.rankExplore
+import vn.nhom2.lokap.data.location.ProvinceCatalog
+import java.time.Instant
 import vn.nhom2.lokap.domain.repository.isOffline
 import vn.nhom2.lokap.domain.model.RepostState
 import vn.nhom2.lokap.feature.post.mergeFriendTimeline
@@ -46,7 +51,8 @@ class FeedViewModel @Inject constructor(
     private val auth: AuthRepository,
     private val comments: CommentRepository,
     private val messages: MessagingRepository,
-    private val notifications: NotificationRepository
+    private val notifications: NotificationRepository,
+    private val settings: SettingsRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -71,6 +77,15 @@ class FeedViewModel @Inject constructor(
     private var graphFriends: List<User> = emptyList()
     private val nameCollator: Collator = Collator.getInstance(Locale.forLanguageTag("vi"))
 
+    /** Mốc chấm điểm Khám phá (mục 13): chốt lúc làm mới, cuộn hay tải thêm không đổi thứ tự đã hiện. */
+    private var exploreSnapshotAt: Instant = posts.now()
+    /** Thứ tự bài Khám phá đang hiện; bài mới tải (trang cũ hơn) nối sau. Đổi bộ lọc tỉnh hay làm mới thì xếp lại. */
+    private var exploreOrder: List<String> = emptyList()
+    /** Tỉnh quê trong hồ sơ riêng: chấm điểm "gần" khi không lọc tỉnh. Không dùng GPS. */
+    private var homeProvinceCode: String? = null
+    /** Vừa làm mới xong: Room phát bài mới sau khi refreshFeeds trả về, lần phát đó phải xếp lại từ đầu. */
+    private var rerankOnNextPublicPosts = false
+
     init {
         viewModelScope.launch {
             auth.currentUser.collect { me ->
@@ -91,6 +106,10 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             posts.publicPosts.collect { list ->
                 cachedPublicPosts = list
+                if (rerankOnNextPublicPosts) {
+                    rerankOnNextPublicPosts = false
+                    exploreOrder = emptyList()
+                }
                 applyProvinceFilter(list, _uiState.value.currentProvinceName)
                 publicPostIds.value = list.map { it.id }.toSet()
             }
@@ -126,6 +145,14 @@ class FeedViewModel @Inject constructor(
                 _uiState.update { it.copy(repostStates = states) }
             }
         }
+        viewModelScope.launch {
+            settings.settings.map { it.homeProvinceCode }.distinctUntilChanged().collect { home ->
+                homeProvinceCode = home
+                exploreOrder = emptyList()
+                applyProvinceFilter(cachedPublicPosts, _uiState.value.currentProvinceName)
+            }
+        }
+        viewModelScope.launch { settings.refresh() }
         searchUsers("")
         // Mở màn: dùng cache có hạn (vừa tải ở Bản đồ / Album thì không tải lại)
         refresh(initial = true, force = false)
@@ -174,18 +201,46 @@ class FeedViewModel @Inject constructor(
             }
         }
 
-        val landmarks = filtered.filter { !it.location.landmarkId.isNullOrBlank() }
+        val ranked = rankExplore(filtered, exploreViewer(if (isAll || !exactProvince) null else q), exploreSnapshotAt, keepOrder = exploreOrder)
+        exploreOrder = ranked.map { it.id }
+        val landmarks = ranked.filter { !it.location.landmarkId.isNullOrBlank() }
 
         _uiState.update { state ->
             state.copy(
                 isLoading = state.isLoading && publicPosts.isEmpty() && state.friendPosts.isEmpty(),
                 allPublicPosts = publicPosts,
-                explorePosts = filtered,
-                nearbyPosts = filtered,
+                explorePosts = ranked,
+                nearbyPosts = ranked,
                 landmarkPosts = landmarks,
                 currentProvinceName = if (isAll) NATIONWIDE_VIETNAM else q,
                 locationSearchQuery = if (isAll) "" else q
             ).dropUnavailableActions()
+        }
+    }
+
+    /** Tỉnh đang lọc (đúng tên trong danh mục) hoặc tỉnh quê. Chưa có danh mục phường cho người xem. */
+    private fun exploreViewer(filterProvinceName: String?): ExploreViewer {
+        val filterCode = filterProvinceName?.let { name ->
+            ProvinceCatalog.allProvinces.firstOrNull { it.name.equals(name, ignoreCase = true) }?.code
+        }
+        return ExploreViewer(provinceCode = filterCode ?: homeProvinceCode, wardCode = null)
+    }
+
+    /** Đổi bộ lọc tỉnh: xếp lại từ đầu (thứ tự cũ của bộ lọc khác không áp lên bộ lọc mới). */
+    private fun applyNewProvinceFilter(provinceName: String) {
+        exploreOrder = emptyList()
+        applyProvinceFilter(cachedPublicPosts.ifEmpty { _uiState.value.allPublicPosts }, provinceName)
+    }
+
+    /** Cuộn tới cuối Khám phá: tải một trang bài cũ hơn; đang tải hoặc đã hết thì bỏ qua. */
+    private fun loadOlderExplore() {
+        val state = _uiState.value
+        if (state.isLoadingMoreExplore || !state.canLoadMoreExplore) return
+        _uiState.update { it.copy(isLoadingMoreExplore = true) }
+        viewModelScope.launch {
+            val result = posts.loadOlderPublicPosts()
+            // Lỗi (mất mạng): vẫn cho tải lại khi cuộn tới cuối lần sau
+            _uiState.update { it.copy(isLoadingMoreExplore = false, canLoadMoreExplore = result.getOrDefault(true)) }
         }
     }
 
@@ -197,6 +252,13 @@ class FeedViewModel @Inject constructor(
                 state.copy(isLoading = initial && empty, isRefreshing = !initial, errorMessage = null, now = posts.now())
             }
             val result = posts.refreshFeeds(force)
+            // Làm mới = chấm điểm lại từ mốc mới; feed công khai về trang đầu nên lại có thể tải thêm.
+            // Xếp lại ngay với bài đang có, và lần nữa khi Room phát bài mới tải.
+            exploreSnapshotAt = posts.now()
+            exploreOrder = emptyList()
+            rerankOnNextPublicPosts = true
+            _uiState.update { it.copy(canLoadMoreExplore = true) }
+            applyProvinceFilter(cachedPublicPosts, _uiState.value.currentProvinceName)
             _uiState.update { state ->
                 val empty = state.friendPosts.isEmpty() && state.allPublicPosts.isEmpty()
                 val error = result.exceptionOrNull()
@@ -221,6 +283,8 @@ class FeedViewModel @Inject constructor(
             }
 
             FeedAction.OnRefresh -> refresh()
+
+            FeedAction.OnExploreEndReached -> loadOlderExplore()
 
             FeedAction.OnRetry -> refresh(initial = true)
 
@@ -262,11 +326,18 @@ class FeedViewModel @Inject constructor(
                 posts.retrySend(action.postId)
             }
 
-            is FeedAction.OnReportPost -> viewModelScope.launch {
-                posts.reportPost(action.postId, reason = "Nội dung không phù hợp").fold(
-                    onSuccess = { },
-                    onFailure = { sendEffect(FeedEffect.ShowMessage(it.message ?: "Không gửi được báo cáo")) }
-                )
+            is FeedAction.OnOpenReport -> _uiState.update { it.copy(reportingPostId = action.postId) }
+
+            FeedAction.OnDismissReport -> _uiState.update { it.copy(reportingPostId = null) }
+
+            is FeedAction.OnReport -> {
+                _uiState.update { it.copy(reportingPostId = null) }
+                viewModelScope.launch {
+                    posts.reportPost(action.postId, reason = action.reason).fold(
+                        onSuccess = { sendEffect(FeedEffect.ShowMessage("Đã gửi báo cáo")) },
+                        onFailure = { sendEffect(FeedEffect.ShowMessage(it.message ?: "Không gửi được báo cáo")) }
+                    )
+                }
             }
 
             is FeedAction.OnBlockUser -> {
@@ -321,18 +392,18 @@ class FeedViewModel @Inject constructor(
 
             is FeedAction.OnSelectProvince -> {
                 exactProvince = true
-                applyProvinceFilter(cachedPublicPosts.ifEmpty { _uiState.value.allPublicPosts }, action.provinceName)
+                applyNewProvinceFilter(action.provinceName)
                 _uiState.update { it.copy(isProvincePickerOpen = false, provinceFilterSearch = "") }
             }
 
             is FeedAction.OnLocationSearchQueryChange -> {
                 exactProvince = false
-                applyProvinceFilter(cachedPublicPosts.ifEmpty { _uiState.value.allPublicPosts }, action.query)
+                applyNewProvinceFilter(action.query)
             }
 
             FeedAction.OnClearLocationSearch -> {
                 exactProvince = false
-                applyProvinceFilter(cachedPublicPosts.ifEmpty { _uiState.value.allPublicPosts }, NATIONWIDE_VIETNAM)
+                applyNewProvinceFilter(NATIONWIDE_VIETNAM)
             }
 
             FeedAction.OnOpenProvincePicker -> {

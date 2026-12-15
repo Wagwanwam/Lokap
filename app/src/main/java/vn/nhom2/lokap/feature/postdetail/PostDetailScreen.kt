@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,6 +40,7 @@ import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import kotlinx.coroutines.launch
+import vn.nhom2.lokap.core.common.postDateLines
 import vn.nhom2.lokap.core.designsystem.adaptive.CardMaxWidth
 import vn.nhom2.lokap.core.designsystem.adaptive.LokapAdaptivePreviews
 import vn.nhom2.lokap.core.designsystem.component.*
@@ -47,12 +49,13 @@ import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.popBackStackSafely
 import vn.nhom2.lokap.domain.model.Audience
+import vn.nhom2.lokap.domain.model.Post
 import vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH
-import vn.nhom2.lokap.domain.model.ReportReasons
 import vn.nhom2.lokap.feature.post.PhotoMessageBar
 import vn.nhom2.lokap.feature.post.RepostToggle
 import vn.nhom2.lokap.feature.post.PostCard
 import vn.nhom2.lokap.feature.post.PostCommentsSheet
+import java.time.ZoneId
 
 fun NavGraphBuilder.postDetailScreen(navController: NavController) {
     composable<Route.PostDetail> {
@@ -224,6 +227,13 @@ fun PostDetailScreen(
                     }
                 } else null
             )
+
+            PostDatesLine(
+                post = post,
+                modifier = Modifier
+                    .widthIn(max = CardMaxWidth)
+                    .fillMaxWidth()
+            )
         }
 
         if (state.isCommentsOpen) {
@@ -235,48 +245,10 @@ fun PostDetailScreen(
         }
 
         if (state.isReportSheetOpen) {
-            ModalBottomSheet(
-                onDismissRequest = { onAction(PostDetailAction.OnDismissReportSheet) },
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                shape = shapes.sheet,
-                containerColor = colors.surface,
-                contentColor = colors.textPrimary
-            ) {
-                // Máy thấp / chữ lớn: danh sách lý do cuộn được
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = spacing.lg, vertical = spacing.md),
-                    verticalArrangement = Arrangement.spacedBy(spacing.md)
-                ) {
-                    Text(
-                        text = "Báo cáo bài viết",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.textPrimary
-                    )
-
-                    ReportReasons.forEach { reason ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(shapes.card)
-                                .background(colors.surfaceHigh)
-                                .border(1.dp, colors.outline, shapes.card)
-                                .clickable { onAction(PostDetailAction.OnSubmitReport(reason)) }
-                                .padding(horizontal = spacing.lg, vertical = spacing.md),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text(
-                                text = reason,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.textPrimary
-                            )
-                        }
-                    }
-                }
-            }
+            ReportReasonDialog(
+                onDismiss = { onAction(PostDetailAction.OnDismissReportSheet) },
+                onReport = { reason -> onAction(PostDetailAction.OnSubmitReport(reason)) }
+            )
         }
 
         if (state.showBlockConfirmDialog) {
@@ -305,6 +277,21 @@ fun PostDetailScreen(
             )
         }
     }
+}
+
+/** Ngày chụp / ngày đăng (một dòng nếu cùng ngày), theo múi giờ của máy. */
+@Composable
+private fun PostDatesLine(post: Post, modifier: Modifier = Modifier) {
+    val lines = remember(post.takenAt, post.createdAt) {
+        postDateLines(post.takenAt, post.createdAt ?: post.takenAt, ZoneId.systemDefault())
+    }
+    Text(
+        text = lines.joinToString(" · "),
+        style = MaterialTheme.typography.labelMedium,
+        color = LokapTheme.colors.textSecondary,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+    )
 }
 
 /** ⋮: bài của mình → Sửa lời nhắn / Xoá bài; bài người khác → Báo cáo / Chặn. */

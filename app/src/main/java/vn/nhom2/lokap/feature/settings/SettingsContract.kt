@@ -32,6 +32,8 @@ data class SettingsUiState(
     val hasCameraPermission: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val showLogoutDialog: Boolean = false,
+    /** Số ảnh chưa gửi khi mở hộp thoại đăng xuất; khác 0 thì hỏi "Đợi gửi xong" hay bỏ. null = không đếm được. */
+    val unsentCount: Int? = 0,
     val showDeleteAccountDialog: Boolean = false,
     val deleteConfirmTextInput: String = "",
     /** Xoá tài khoản phải xác thực lại ngay trước đó: mật khẩu, hoặc chọn lại tài khoản Google. */
@@ -116,6 +118,8 @@ sealed interface SettingsAction {
     data object OpenLogoutDialog : SettingsAction
     data object DismissLogoutDialog : SettingsAction
     data object ConfirmLogout : SettingsAction
+    /** Còn ảnh chưa gửi: đóng hộp thoại, giữ phiên để ảnh gửi nốt. */
+    data object WaitForUnsent : SettingsAction
 
     data object OpenDeleteAccountDialog : SettingsAction
     data object DismissDeleteAccountDialog : SettingsAction

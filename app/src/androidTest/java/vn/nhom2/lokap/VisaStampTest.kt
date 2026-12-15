@@ -7,11 +7,15 @@ import vn.nhom2.lokap.core.image.drawVisaStamp
 import android.graphics.Color
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
 import org.junit.Assert.*
 import org.junit.Test
 import vn.nhom2.lokap.core.image.ImageProcessor
-import vn.nhom2.lokap.domain.repository.VisaStamp
+import vn.nhom2.lokap.core.image.StampRenderer
+import vn.nhom2.lokap.domain.model.PhotoWatermarkStamp
+import vn.nhom2.lokap.domain.model.PostFilterTemplate
+import vn.nhom2.lokap.domain.model.VisaStamp
 
 class VisaStampTest {
     @Test fun sceneChangesWithLandmarkAndBackgroundShowsThrough() {
@@ -19,7 +23,7 @@ class VisaStampTest {
         fun render(name: String, background: Int): Bitmap {
             val image = Bitmap.createBitmap(360, 360, Bitmap.Config.ARGB_8888)
             image.eraseColor(background)
-            drawVisaStamp(Canvas(image), 360f, VisaStamp("Đà Nẵng", date, name))
+            drawVisaStamp(Canvas(image), 360f, VisaStamp("Đà Nẵng", name), date)
             return image
         }
 
@@ -32,12 +36,24 @@ class VisaStampTest {
         assertTrue(difference in 25..65)
     }
 
+    @Test fun visaPrintsCaptureDateInsideFrame() {
+        val source = Bitmap.createBitmap(1080, 1080, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        fun render(takenAt: String, frame: PostFilterTemplate = PostFilterTemplate.NONE) = StampRenderer().render(
+            source, frame, PhotoWatermarkStamp.TRAVEL_PASSPORT, Instant.parse(takenAt), "Đà Nẵng", VisaStamp("Đà Nẵng")
+        )
+        val taken = render("2026-12-01T05:00:00Z")
+        assertTrue(taken.sameAs(render("2026-12-01T06:00:00Z")))
+        assertFalse(taken.sameAs(render("2026-12-14T05:00:00Z")))
+        assertFalse(taken.sameAs(render("2026-12-01T05:00:00Z", PostFilterTemplate.POLAROID)))
+    }
+
     @Test fun stampIsBakedIntoSquareJpegOnlyWhenSelected() {
         val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
         val input = File.createTempFile("source", ".png", cache)
         val output = File.createTempFile("upload", ".jpg", cache)
         val processor = ImageProcessor()
-        val visa = VisaStamp("Đà Nẵng", LocalDate.of(2026, 12, 14))
+        val visa = VisaStamp("Đà Nẵng")
+        val takenAt = Instant.parse("2026-12-14T05:00:00Z")
         try {
             for ((width, height) in listOf(720 to 720, 1500 to 1200)) {
                 val source = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -46,7 +62,11 @@ class VisaStampTest {
                 source.recycle()
                 val original = input.readBytes()
                 for (stamp in listOf(null, visa)) {
-                    processor.prepareForUpload(input, output, visaStamp = stamp)
+                    processor.prepareForUpload(input, output) { square ->
+                        if (stamp == null) square else StampRenderer().render(
+                            square, PostFilterTemplate.NONE, PhotoWatermarkStamp.TRAVEL_PASSPORT, takenAt, "Đà Nẵng", stamp
+                        )
+                    }
                     val jpeg = BitmapFactory.decodeFile(output.path)
                     val side = minOf(width, height, 1080)
                     assertEquals(side, jpeg.width)

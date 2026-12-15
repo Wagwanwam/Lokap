@@ -354,7 +354,7 @@ fun SettingsScreen(
 
                     SettingsItemRow(
                         icon = Icons.Rounded.Phone,
-                        title = "Số điện thoại khôi phục",
+                        title = "Số điện thoại",
                         trailingText = uiState.recoveryPhone ?: "Chưa lưu",
                         onClick = { onAction(SettingsAction.OpenRecoveryPhoneDialog) }
                     )
@@ -821,7 +821,7 @@ fun SettingsScreen(
             containerColor = colors.surface,
             title = {
                 Text(
-                    text = "Số điện thoại khôi phục",
+                    text = "Số điện thoại",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = colors.textPrimary
                 )
@@ -1034,10 +1034,18 @@ fun SettingsScreen(
     }
 
     if (uiState.showLogoutDialog) {
-        LogoutConfirmDialog(
-            onDismiss = { onAction(SettingsAction.DismissLogoutDialog) },
-            onConfirm = { onAction(SettingsAction.ConfirmLogout) }
-        )
+        if (uiState.unsentCount != 0) {
+            LogoutUnsentDialog(
+                unsentCount = uiState.unsentCount,
+                onWait = { onAction(SettingsAction.WaitForUnsent) },
+                onDropAndLogout = { onAction(SettingsAction.ConfirmLogout) }
+            )
+        } else {
+            LogoutConfirmDialog(
+                onDismiss = { onAction(SettingsAction.DismissLogoutDialog) },
+                onConfirm = { onAction(SettingsAction.ConfirmLogout) }
+            )
+        }
     }
 
     if (uiState.showDeleteAccountDialog) {
@@ -1309,6 +1317,38 @@ private fun LogoutConfirmDialog(
                     color = colors.error,
                     fontWeight = FontWeight.Bold
                 )
+            }
+        }
+    )
+}
+
+/** Còn ảnh chưa gửi: đăng xuất sẽ xoá bộ nhớ máy nên các ảnh này mất (mục 17). */
+@Composable
+private fun LogoutUnsentDialog(
+    unsentCount: Int?,
+    onWait: () -> Unit,
+    onDropAndLogout: () -> Unit
+) {
+    val colors = LokapTheme.colors
+    AlertDialog(
+        onDismissRequest = onWait,
+        containerColor = colors.surface,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
+        title = {
+            Text(
+                text = if (unsentCount == null) "Có thể còn ảnh chưa gửi" else "Còn $unsentCount ảnh chưa gửi",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDropAndLogout) {
+                Text(text = "Bỏ ảnh và đăng xuất", color = colors.error)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onWait) {
+                Text(text = "Đợi gửi xong", color = colors.primary, fontWeight = FontWeight.Bold)
             }
         }
     )

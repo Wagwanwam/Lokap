@@ -1,21 +1,14 @@
 package vn.nhom2.lokap.domain.repository
 
 import java.time.Instant
-import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
 import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.Landmark
 import vn.nhom2.lokap.domain.model.Post
+import vn.nhom2.lokap.domain.model.PhotoDecoration
 import vn.nhom2.lokap.domain.model.PostLocation
 import vn.nhom2.lokap.domain.model.RepostState
 import vn.nhom2.lokap.domain.model.PublishDelay
-
-data class VisaStamp(
-    val province: String,
-    val date: LocalDate,
-    val placeName: String = "",
-    val placeId: String = ""
-)
 
 /** Bài vừa soạn ở Composer, chưa gửi lên server. */
 data class PostDraft(
@@ -29,8 +22,11 @@ data class PostDraft(
     val recipientId: String? = null,
     /** Toạ độ GPS gốc: chỉ tác giả đọc được (posts/{id}/private/location), null khi chọn "Việt Nam". */
     val exactLocation: DeviceLocation? = null,
-    val visaStamp: VisaStamp? = null
+    val decoration: PhotoDecoration = PhotoDecoration()
 )
+
+/** Số bài mỗi lần Khám phá tải thêm; bằng số bài trang đầu của feed công khai. */
+const val EXPLORE_PAGE_LIMIT = 50L
 
 interface PostRepository {
     /** Feed Bạn bè: bài của mình (gồm bài đang gửi), của bạn bè, bài riêng gửi mình. Mới nhất trước. */
@@ -101,6 +97,15 @@ interface PostRepository {
      * mới nhất cả nước). Trả true khi server có thể còn bài cũ hơn (đủ [limit] bài).
      */
     suspend fun refreshRegionPosts(level: String, code: String, limit: Long): Result<Boolean>
+
+    /**
+     * Tab Khám phá cuộn tới cuối (mục 13): tải thêm tối đa [limit] bài public đã hiện, cũ hơn bài cũ nhất đang
+     * có trong feed. Trả true khi server có thể còn bài cũ hơn. Làm mới feed thì quay về trang đầu.
+     */
+    suspend fun loadOlderPublicPosts(limit: Long = EXPLORE_PAGE_LIMIT): Result<Boolean>
+
+    /** Số bài của người đang đăng nhập chưa gửi lên server (chờ gửi hoặc lỗi); đăng xuất sẽ bỏ các bài này. */
+    suspend fun unsentCount(): Int
 
     /**
      * Gắn bài public đã gửi của mình vào [landmark] (vị trí đổi sang điểm công khai của địa danh),

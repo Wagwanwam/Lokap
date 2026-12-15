@@ -111,7 +111,8 @@ fun AppNavHost(
         val target: Route = when (push.type) {
             NotificationType.NEW_MESSAGE -> push.conversationId?.let { Route.Chat(it) } ?: Route.Inbox
             NotificationType.FRIEND_REQUEST, NotificationType.FRIEND_ACCEPTED -> Route.Friends
-            else -> push.postId?.let { Route.PostDetail(it) } ?: Route.Notifications
+            else -> collabPushTarget(push.type.name, push.toData())
+                ?: push.postId?.let { Route.PostDetail(it) } ?: Route.Notifications
         }
         navController.navigate(target) { launchSingleTop = true }
         onPushHandled(push)
@@ -141,7 +142,8 @@ fun AppNavHost(
             dest.hasRoute<ForgotPasswordRoute>() || dest.hasRoute<VerifyEmailRoute>() ||
             dest.hasRoute<SetupProfileRoute>() || dest.hasRoute<Route.Composer>() ||
             dest.hasRoute<Route.DirectCamera>() || dest.hasRoute<Route.DirectComposer>() ||
-            dest.hasRoute<Route.LandmarkCamera>() || dest.hasRoute<Route.ScanFriendCode>()
+            dest.hasRoute<Route.LandmarkCamera>() || dest.hasRoute<Route.ScanFriendCode>() ||
+            dest.hasRoute<TripAddPhotoRoute>() || dest.hasRoute<TwinShotSessionRoute>()
     } ?: false
     val showRail = wc.useRail && startDestination != null && currentDestination != null && !railHidden
     val showBar = !wc.useRail && currentTab != null
@@ -323,6 +325,7 @@ fun AppNavHost(
                     settingsScreen(navController)
 
                     searchScreen(navController)
+                    collabGraph(navController)
                 }
 
                 // Gọi đủ tên gói: trong Box nằm trong Row, tên ngắn sẽ khớp RowScope.AnimatedVisibility (lỗi DSL scope)

@@ -17,6 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import vn.nhom2.lokap.data.fake.FakeAuthRepository
+import vn.nhom2.lokap.data.fake.FakeSettingsRepository
 import vn.nhom2.lokap.data.fake.FakePostRepository
 import vn.nhom2.lokap.data.fake.FakePostStore
 import vn.nhom2.lokap.data.fake.FakeSocialRepository
@@ -63,7 +64,7 @@ class RepostLogicTest {
     }
 
     private fun feed(repo: PostRepository = FakePostRepository()) =
-        FeedViewModel(repo, FakeSocialRepository(), FakeAuthRepository(), content, content, content)
+        FeedViewModel(repo, FakeSocialRepository(), FakeAuthRepository(), content, content, content, FakeSettingsRepository())
 
     // p_01, p_10: ảnh công khai đã hiện của bạn bè · p_02: ảnh bạn bè · p_04: ảnh công khai đang hẹn giờ của mình
 

@@ -14,12 +14,17 @@ fun Post.isPubliclyVisible(now: Instant): Boolean =
 val PostPopularityOrder: Comparator<Post> =
     compareByDescending<Post> { it.reactionTotal }.thenByDescending { it.takenAt }.thenBy { it.id }
 
+/** Ưu tiên bài đã công khai, nếu thiếu chỉ dùng tập bài người xem được phép đọc. */
+fun pickCover(posts: List<Post>, now: Instant): Post? =
+    posts.filter { it.isPubliclyVisible(now) }.minWithOrNull(PostPopularityOrder)
+        ?: posts.minWithOrNull(PostPopularityOrder)
+
 /**
  * Ảnh bìa địa danh = bài public đã hiện có nhiều cảm xúc nhất. Bài đang hẹn giờ (chỉ bạn bè thấy sớm)
  * không được chọn, để mọi người cùng thấy một ảnh bìa.
  */
 fun pickLandmarkCover(posts: List<Post>, now: Instant): Post? =
-    posts.filter { it.isPubliclyVisible(now) }.minWithOrNull(PostPopularityOrder)
+    pickCover(posts, now)?.takeIf { it.isPubliclyVisible(now) }
 
 /** Các cách xếp / lọc lưới ảnh ở màn Địa danh. */
 enum class LandmarkPhotoTab(val label: String) {

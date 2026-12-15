@@ -262,3 +262,28 @@ nhưng thành công ghi chỉ được báo khi máy chủ xác nhận. Không t
 Kiểm thử luật: `firebase/tests/rules.test.js`. Kiểm thử Android opt-in:
 `LiveFirebaseSocialUiTest` dùng hai tài khoản test đã xác nhận email, thao tác UI thật và đối chiếu
 `Source.SERVER` (không chấp nhận cache hay lệnh ghi còn chờ). Mật khẩu chỉ truyền lúc chạy, không lưu trong mã nguồn.
+
+## Album Chuyến đi · phần 2a
+
+Trong phần này, `T` là `trips/{tripId}`, `J` là `T/tenures/{joinId}`. Mọi thao tác từ app cần phiên đã xác minh và hồ sơ. Đọc nội dung nhóm cần tư cách đang hoạt động và không có chặn hai chiều với chủ. Ảnh còn kiểm tra chặn với tác giả. Quyền cuối cùng do Firestore Rules trong KHU COLLAB kiểm tra.
+
+| Đường dẫn | Dữ liệu và điều kiện |
+|---|---|
+| `T` | `ownerId, title, startDate, endDate, zoneId, state, intakeId, createdAt`. Ngày dạng yyyy-MM-dd theo múi giờ của album. Khi tạo, `state=OPEN` và `intakeId=tripId`. Tạo đồng thời chủ, lần vào và chỉ mục. Thành viên đọc từng album. Chỉ chủ sửa tên, khoảng ngày và múi giờ. |
+| `tripUsers/{uid}/trips/{tripId}` | Chỉ lưu `tripId` để tra cứu album hoặc trạng thái xin vào. Chỉ UID đó được đọc. Chỉ mục còn sau khi rời, không cấp quyền đọc album. |
+| `tripInvites/{digest}` | `ownerId, tripId, targetUid, createdAt, revoked`. QR dùng 32 byte ngẫu nhiên, SHA-256 phần token mã hoá base64url, ID hex 64 ký tự. Token gốc chỉ hiện trong phiên. Coi cả digest là bí mật. Chủ liệt kê theo ownerId, người nhận theo targetUid. QR có targetUid rỗng, người quét có thể tra đúng mã. Không đưa tên, lịch trình, ảnh vào lời mời. |
+| `T/joinRequests/{uid}` | `inviteId, joinId, requestedAt, status` và `decidedAt` khi xử lý. Người xin đọc từng yêu cầu của mình. Chủ duyệt hoặc từ chối. Cả hai cách mời đều kiểm tra đúng đích, chặn, thu hồi và giờ máy chủ trước khi xin và khi duyệt. Hết hạn từ đúng 24 giờ. Yêu cầu hết hiệu lực có thể vẫn mang trạng thái pending nhưng không duyệt được. |
+| `T/members/{uid}`, `J` | Thành viên có `role, active, approvedAt, joinId` và `endedAt` khi rời. J chứa `uid, approvedAt` bất biến. Khi duyệt, cập nhật yêu cầu và ghi cả hai tài liệu trong cùng giao dịch. Chủ duy nhất là owner. Chủ đổi vai trò của người khác giữa editor, contributor, viewer. Vào lại cần lời mời mới sau khi rời và một joinId mới. |
+| `T/stages/{stageId}`, `…/details/place` | Chủ hoặc chủ biên tạo và sắp chặng. Nhãn chung gồm name, day, position, authorId, createdAt. Không ghi thông tin riêng trong nhãn. Địa điểm tuỳ chọn ghi riêng lúc tạo chặng, chỉ đọc trực tiếp nếu createdAt từ mốc vào của người xem. |
+| `T/uploads/{mediaId}` | Relay Admin giữ chỗ khi ký, gắn `uid, joinId, stageId, intakeId`. App không được đọc hoặc ghi trực tiếp. Giữ chỗ chưa chứng minh tệp đã tải thành công. |
+| `J/photos/{mediaId}` | `mediaId, authorId, stageId, intakeId, submittedAt, takenAt, mediaVersion, state, keepOnLeave, publicId, previewUrl`. Chủ, chủ biên và người góp có thể đăng cho chính lần vào của mình. Mốc gửi từ máy chủ, ngày chụp có thể trống. Tác giả chọn giữ ảnh hoặc rút ảnh. Khi rút chuyển active thành withdrawn và xoá URL, giữ ID để ngăn ghi lại. |
+| `J/historyRequests/{recipientJoinId}_{stageId}` | J của tác giả. Chủ xin xem theo chặng với `recipient, recipientJoin, stageId, createdAt`. Chỉ tác giả của lần vào đó đọc hoặc đóng yêu cầu. Thao tác này không tạo quyền. |
+| `J/grants/{mediaId}` | J của người nhận. Tác giả cấp hoặc rút từng ảnh cũ, lưu `authorJoin, recipientId, purpose=VIEW_GROUP, mediaVersion=1, updatedAt`. Không có URL. Không cấp quyền in, xuất hay công khai. |
+
+### Đọc ảnh và thu hồi quyền
+
+- Với mỗi lần vào của mỗi tác giả, lọc `state == active`, `submittedAt >= approvedAt` của người đọc, xếp theo submittedAt giảm dần. Nếu lần vào của tác giả đã kết thúc, thêm `keepOnLeave == true`. Hai chỉ mục ghép cho collection photos tương ứng nằm cuối mảng indexes.
+- Mỗi lần bấm xem thêm tăng giới hạn mỗi truy vấn từ 61 lên 121, 181… và đọc lại phần đầu. Số đếm là ảnh đã tải sau kiểm quyền và khử trùng theo mediaId. Không lưu tổng hoặc ảnh bìa trên album.
+- Đọc danh sách grants của lần vào hiện tại, sau đó đọc trực tiếp từng ảnh. Rules xét lại tác giả, trạng thái, chặn, phiên bản và mục đích. Không dùng giờ EXIF để phân quyền. App bỏ snapshot từ cache và không lưu ảnh nhóm vào bộ đệm Coil.
+- Chỉ gửi bản JPEG đã xử lý qua `/api/sign-trip-upload`, đường dẫn `lokap/trips/{tripId}/{mediaId}`, cấm ghi đè. Ký thất bại thì dừng. Ảnh không tạo post hoặc thông báo. URL Cloudinary công khai có thể được dùng bên ngoài sau khi rút quyền. Chưa có cơ chế xoá tệp mồ côi hoặc thu hồi URL. Chỉ dùng ảnh giả trong môi trường thử được phép.
+- Kiểm thử bằng `firebase/tests/collab.rules.test.js`, `firebase/functions/test/sign-trip-upload.test.js` và [kịch bản trên điện thoại](kiem-thu/collab-chuyen-di.md).

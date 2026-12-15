@@ -107,7 +107,8 @@ private fun DocumentSnapshot.toSettings() = AppSettingsData(
     notifyNewPhotos = get(Fs.NOTIFY_NEW_PHOTOS) as? Boolean ?: true,
     notifyReactions = get(Fs.NOTIFY_REACTIONS) as? Boolean ?: true,
     notifyMessages = get(Fs.NOTIFY_MESSAGES) as? Boolean ?: true,
-    notifyFriendRequests = get(Fs.NOTIFY_FRIEND_REQUESTS) as? Boolean ?: true
+    notifyFriendRequests = get(Fs.NOTIFY_FRIEND_REQUESTS) as? Boolean ?: true,
+    homeProvinceCode = get(Fs.HOME_PROVINCE) as? String
 )
 
 internal fun AppSettingsData.changesFrom(before: AppSettingsData): Map<String, Any> = buildMap {

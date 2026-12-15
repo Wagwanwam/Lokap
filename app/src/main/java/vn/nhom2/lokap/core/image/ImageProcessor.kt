@@ -8,7 +8,6 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.ExifInterface
-import vn.nhom2.lokap.domain.repository.VisaStamp
 import java.io.File
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -32,8 +31,28 @@ class ImageProcessor @Inject constructor() {
         output: File,
         maxSize: Int = 1080,
         quality: Int = 80,
-        visaStamp: VisaStamp? = null
+        decorate: ((Bitmap) -> Bitmap)? = null
     ): File {
+        val square = decodeSquare(input, maxSize)
+        try {
+            val image = decorate?.invoke(square) ?: square
+            try {
+                output.parentFile?.mkdirs()
+                output.outputStream().use { stream ->
+                    check(image.compress(Bitmap.CompressFormat.JPEG, quality, stream)) { "Không nén được ảnh" }
+                }
+            } finally {
+                if (image !== square) image.recycle()
+            }
+        } finally {
+            square.recycle()
+        }
+        return output
+    }
+
+    /** Dùng đúng cùng phép xoay, cắt và thu nhỏ cho pager và ảnh gửi. */
+    fun decodeSquare(input: File, maxSize: Int = 1080): Bitmap {
+        require(maxSize > 0)
         require(input.exists()) { "Không tìm thấy ảnh vừa chụp" }
 
         val orientation = readOrientation(input)
@@ -44,10 +63,7 @@ class ImageProcessor @Inject constructor() {
         while (min(bounds.outWidth, bounds.outHeight) / (sampleSize * 2) >= maxSize) sampleSize *= 2
         val decoded = BitmapFactory.decodeFile(
             input.absolutePath,
-            BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inMutable = visaStamp != null
-            }
+            BitmapFactory.Options().apply { inSampleSize = sampleSize }
         ) ?: error("Không đọc được ảnh")
 
         val side = min(decoded.width, decoded.height)
@@ -63,19 +79,8 @@ class ImageProcessor @Inject constructor() {
             true
         )
 
-        try {
-            if (visaStamp != null) {
-                drawVisaStamp(Canvas(square), square.width.toFloat(), visaStamp)
-            }
-            output.parentFile?.mkdirs()
-            output.outputStream().use { stream ->
-                check(square.compress(Bitmap.CompressFormat.JPEG, quality, stream)) { "Không ghi được ảnh" }
-            }
-        } finally {
-            if (square !== decoded) square.recycle()
-            decoded.recycle()
-        }
-        return output
+        if (square !== decoded) decoded.recycle()
+        return square
     }
 
     /**
