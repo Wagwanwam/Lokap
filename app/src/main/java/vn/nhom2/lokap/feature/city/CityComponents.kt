@@ -72,7 +72,15 @@ val LocalCityNavigator = staticCompositionLocalOf<((Route) -> Unit)?> { null }
 
 @Composable
 fun ProvideCityNavigator(navController: NavController, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalCityNavigator provides { route -> navController.navigateSingleTop(route) }, content = content)
+    CompositionLocalProvider(LocalCityNavigator provides { route -> navController.navigateCity(route) }, content = content)
+}
+
+/**
+ * Mở địa danh khác từ màn địa danh ("Nay là", "Trước đây") không dùng singleTop: cùng loại route nên singleTop
+ * giữ lại entry cũ (cùng ViewModel và savedState), màn vẫn hiện nơi cũ.
+ */
+internal fun NavController.navigateCity(route: Route) {
+    if (route is Route.Landmark) navigate(route) else navigateSingleTop(route)
 }
 
 /** Tình trạng nơi hiện dưới nút "Qua năm tháng": nhãn đóng cửa, tên cũ, nơi trước và sau (A05). */
