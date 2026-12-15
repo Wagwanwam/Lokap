@@ -33,3 +33,18 @@ data object CityGhostRoute : Route
 /** Người duyệt sửa hồ sơ nơi. */
 @Serializable
 data class CityPlaceProfileRoute(val landmarkId: String, val landmarkName: String) : Route
+
+/** Đợt 4c: "Chụp tiếp góc này" của một tư liệu đã duyệt (Tự chụp / Nhờ bạn, hoặc chỉ nguồn). */
+@Serializable
+data class CityReshootStartRoute(val landmarkId: String, val historyId: String) : Route
+
+/** Camera có ảnh cũ mờ phía trên. [requestId] khác null: trả lời lời nhờ, chỉ gửi cho người kia. */
+@Serializable
+data class CityReshootCameraRoute(val landmarkId: String, val historyId: String, val requestId: String? = null) : Route
+
+/** Lời nhờ chụp tiếp gửi và nhận (từ Hộp thư). */
+@Serializable
+data object CityReshootInboxRoute : Route
+
+@Serializable
+data class CityReshootRoute(val requestId: String) : Route

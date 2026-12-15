@@ -7,6 +7,10 @@ import androidx.navigation.toRoute
 import vn.nhom2.lokap.feature.city.ContributeRoute
 import vn.nhom2.lokap.feature.city.GhostPlacesRoute
 import vn.nhom2.lokap.feature.city.PlaceProfileRoute
+import vn.nhom2.lokap.feature.city.ReshootCameraRoute
+import vn.nhom2.lokap.feature.city.ReshootInboxRoute
+import vn.nhom2.lokap.feature.city.ReshootRequestRoute
+import vn.nhom2.lokap.feature.city.ReshootStartRoute
 import vn.nhom2.lokap.feature.city.HistoryDetailRoute
 import vn.nhom2.lokap.feature.city.MyHistoryRoute
 import vn.nhom2.lokap.feature.city.ReviewRoute
@@ -44,7 +48,8 @@ fun NavGraphBuilder.cityGraph(navController: NavController) {
             onBack = back,
             onResubmit = { item ->
                 navController.navigateSingleTop(CityContributeRoute(item.landmarkId, "", historyId = item.id))
-            }
+            },
+            onReshoot = { item -> navController.navigateSingleTop(CityReshootStartRoute(item.landmarkId, item.id)) }
         )
     }
     composable<CityMineRoute> {
@@ -60,4 +65,34 @@ fun NavGraphBuilder.cityGraph(navController: NavController) {
         GhostPlacesRoute(onBack = back, onOpen = { navController.navigateSingleTop(Route.Landmark(id = it)) })
     }
     composable<CityPlaceProfileRoute> { PlaceProfileRoute(onBack = back) }
+
+    // ---------- Đợt 4c ----------
+    composable<CityReshootStartRoute> { entry ->
+        val route = entry.toRoute<CityReshootStartRoute>()
+        ReshootStartRoute(
+            onBack = back,
+            onSelfShoot = { navController.navigateSingleTop(CityReshootCameraRoute(route.landmarkId, route.historyId)) }
+        )
+    }
+    composable<CityReshootCameraRoute> {
+        ReshootCameraRoute(
+            onBack = back,
+            onSent = back,
+            onOpenDraft = { draftId, landmarkId, landmarkName ->
+                navController.popBackStack()
+                navController.navigateSingleTop(CityContributeRoute(landmarkId, landmarkName, draftId = draftId))
+            }
+        )
+    }
+    composable<CityReshootInboxRoute> {
+        ReshootInboxRoute(onBack = back, onOpen = { navController.navigateSingleTop(CityReshootRoute(it)) })
+    }
+    composable<CityReshootRoute> {
+        ReshootRequestRoute(
+            onBack = back,
+            onShoot = { landmarkId, historyId, requestId ->
+                navController.navigateSingleTop(CityReshootCameraRoute(landmarkId, historyId, requestId))
+            }
+        )
+    }
 }

@@ -80,6 +80,8 @@ import vn.nhom2.lokap.core.navigation.popBackStackSafely
 import vn.nhom2.lokap.domain.model.Conversation
 import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.feature.chat.ChatRoute
+import vn.nhom2.lokap.feature.city.CityReshootInboxEntry
+import vn.nhom2.lokap.feature.city.ProvideCityNavigator
 
 private const val PANE_FADE_MS = 200
 
@@ -118,7 +120,8 @@ fun NavGraphBuilder.inboxScreen(navController: NavController) {
                     Modifier.weight(1f).fillMaxHeight()
                 }
             ) {
-                InboxRoute(
+                // Dòng "Nhờ chụp tiếp" (Đợt 4c) mở màn Thành phố qua CompositionLocal
+                ProvideCityNavigator(navController) { InboxRoute(
                     onNavigateToChat = { conversationId ->
                         if (wc.isExpanded) {
                             // Bấm lại hội thoại đang mở: giữ nguyên, không dựng lại Chat
@@ -143,7 +146,7 @@ fun NavGraphBuilder.inboxScreen(navController: NavController) {
                     },
                     selectedConversationId = selectedId,
                     onNavigateToTwinShot = { navController.navigateSingleTop(TwinShotRoute) }
-                )
+                ) }
             }
 
             if (wc.isExpanded) {
@@ -370,6 +373,11 @@ fun InboxScreen(
                     onNavigateToTab(MainTab.CAMERA)
                 }
             )
+        }
+
+        // Đợt 4c: lời nhờ chụp tiếp (feature/city); không có lời nhờ nào thì không hiện
+        if (searchQuery.isBlank()) {
+            CityReshootInboxEntry(Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs))
         }
 
         Box(

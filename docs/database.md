@@ -334,3 +334,21 @@ Nơi cũ, tên cũ và gợi ý địa danh sau khi chụp.
 - **Gợi ý địa danh sau khi chụp**: thẻ dưới nhãn vị trí ở màn soạn. Không gọi GPS thêm: dùng lại vị trí màn soạn vừa lấy (`LocationRepository.lastFix`, có `fixElapsedMs`). Chỉ hiện khi vị trí ≤ 2 phút, sai số ≤ 100 m, mức vị trí khác "Việt Nam", ảnh chưa gắn địa danh và không gửi riêng. Ứng viên: `khoảng cách − sai số ≤ radiusM`, bỏ nơi đã đóng cửa/phá dỡ/chuyển đi, tối đa 3, gần nhất trước. Không tự gắn, kể cả khi chỉ có một ứng viên. Bỏ qua thì các ứng viên đó ẩn tới khi tắt hẳn app. Tắt hẳn bằng công tắc "Gợi ý địa danh" trong Cài đặt (lưu trên máy). Chọn một ứng viên thì màn soạn chuyển sang chế độ địa danh như khi mở từ màn Địa danh (ảnh công khai).
 
 Để sau: người duyệt chưa có màn xem lịch sử `changes`; chưa gộp hai địa danh trùng; thông báo cho người góp khi hồ sơ nơi đổi theo ghi chú của họ.
+
+## Thành phố đổi thay · phần 4c (15/12/2026)
+
+"Chụp tiếp góc này" trên tư liệu đã duyệt: Tự chụp hoặc Nhờ bạn.
+
+| Đường dẫn | Trường |
+| --- | --- |
+| `reshootRequests/{requestId}` | `fromId, toId, pairId (= id friendships), fromName, landmarkId, landmarkName, historyId, message (≤ 120), status (pending, accepted, later, declined), createdAt, respondedAt`. Không có trường vị trí nào (rules `hasOnly`). `requestId` là UUID bỏ gạch. |
+| `reshootRequests/{requestId}/replies/{uid}` | `authorId, imageUrl, imagePublicId (lokap/reshoot/<uid>/<requestId>), angle (same, other), note (≤ 120), createdAt`. Mỗi người một ảnh. |
+
+- **Gửi**: chỉ cho bạn đang còn (`friendships` accepted) và không chặn nhau; tư liệu phải `approved` và `allowReshoot`. Tư liệu không cho chụp tiếp thì màn "Chụp tiếp góc này" chỉ hiện nguồn.
+- **Đọc**: chỉ hai người, và chỉ khi còn là bạn. Mở một lời nhờ (`get`) và ảnh trả lời kiểm cả quan hệ bạn lẫn chặn. Hộp thư liệt kê bằng `pairId in [...]` (tối đa 10 cặp mỗi truy vấn vì rules đọc `friendships` của từng cặp); luật chặn bắt buộc xoá quan hệ bạn trong cùng lệnh ghi, nên "đang là bạn" đã kéo theo "không chặn nhau". Huỷ bạn thì người kia không đọc tiếp được lời nhờ và ảnh.
+- **Trả lời**: người được nhờ nhận, để sau hoặc từ chối trong 7 ngày (rules so với `createdAt` bằng giờ server). Gửi ảnh thì nhận luôn trong cùng lệnh ghi. Người nhờ nối được ảnh thứ ba sau khi đã có ảnh trả lời. Hết hạn thì không đổi gì được, vẫn đọc được.
+- **Không tạo tư liệu công khai**: ảnh trả lời chỉ nằm trong `replies`. "Tự chụp" có nút "Góp làm tư liệu": tạo nháp ở `city.db` rồi đi qua 3 bước góp và hàng duyệt như 4a.
+- **Camera**: CameraX riêng trong `feature/city` (không đụng màn Camera chính): ảnh cũ chồng lên với thanh độ mờ, "Góc khác" tắt ảnh chồng. Ảnh chụp ghi vào file tạm (`newImageDraft`), vẽ lại bỏ EXIF/GPS trước khi tải lên.
+- **Hộp thư**: dòng "Nhờ chụp tiếp" (số lời nhờ cần trả lời) phía trên danh sách hội thoại, không đổi `InboxViewModel`. Không có push cho lời nhờ ở bản đầu.
+
+Để sau: rút lời nhờ chỉ xoá document lời nhờ, ảnh trả lời trên Cloudinary và document `replies` của người kia còn lại (không ai đọc được nữa); xoá khi xoá tài khoản chờ Chuyến đi 2c; đăng bản ghép nhiều ảnh (cần xin phép các chủ ảnh) chưa làm.

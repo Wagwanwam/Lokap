@@ -3,6 +3,7 @@ package vn.nhom2.lokap.city
 import java.time.Instant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import vn.nhom2.lokap.domain.city.ApprovedHistory
 import vn.nhom2.lokap.domain.city.CityRepository
@@ -14,6 +15,11 @@ import vn.nhom2.lokap.domain.city.HistoryLoad
 import vn.nhom2.lokap.domain.city.HistoryReport
 import vn.nhom2.lokap.domain.city.HistoryStatus
 import vn.nhom2.lokap.domain.city.PlaceProfile
+import vn.nhom2.lokap.domain.city.ReshootAngle
+import vn.nhom2.lokap.domain.city.ReshootLoad
+import vn.nhom2.lokap.domain.city.ReshootReply
+import vn.nhom2.lokap.domain.city.ReshootRequest
+import vn.nhom2.lokap.domain.city.ReshootStatus
 import vn.nhom2.lokap.domain.model.Landmark
 import vn.nhom2.lokap.domain.city.YearKind
 import vn.nhom2.lokap.domain.city.YearSpan
@@ -145,6 +151,68 @@ class FakeCityRepository(
         profiles.value = profiles.value + (old.id to oldProfile.copy(successorId = id)) +
             (id to PlaceProfile(id, predecessorId = old.id))
         return Result.success(id)
+    }
+
+    // ---------- Đợt 4c ----------
+    /** Bạn bè hiện tại của [me] (rules: chỉ hai người còn là bạn mới đọc, gửi, trả lời). */
+    val friends = MutableStateFlow<Set<String>>(emptySet())
+    val reshoots = MutableStateFlow<List<ReshootRequest>>(emptyList())
+    val replies = MutableStateFlow<Map<String, List<ReshootReply>>>(emptyMap())
+    var now: Instant = Instant.parse("2026-12-15T03:00:00Z")
+    /** Ảnh đã chuyển cho người kia: (id lời nhờ, người gửi, đường dẫn file tạm). Không có gì vào [items]. */
+    val sentImages = mutableListOf<Triple<String, String, String>>()
+
+    private fun visible(r: ReshootRequest) = (r.fromId == me || r.toId == me) && r.otherId(me) in friends.value
+
+    override fun observeReshootInbox(): Flow<List<ReshootRequest>> =
+        combine(reshoots, friends) { all, _ -> all.filter(::visible).sortedByDescending { it.createdAt } }
+
+    override fun observeReshoot(requestId: String): Flow<ReshootLoad> = combine(reshoots, friends) { all, _ ->
+        all.firstOrNull { it.id == requestId }?.takeIf(::visible)?.let { ReshootLoad.Loaded(it) } ?: ReshootLoad.Gone
+    }
+
+    override fun observeReplies(requestId: String): Flow<List<ReshootReply>> = combine(replies, reshoots, friends) { map, all, _ ->
+        if (all.any { it.id == requestId && visible(it) }) map[requestId].orEmpty() else emptyList()
+    }
+
+    override suspend fun sendReshoot(item: HistoryItem, landmarkName: String, toId: String, message: String): Result<String> {
+        calls += "sendReshoot:$toId"
+        if (item.status != HistoryStatus.APPROVED || !item.content.allowReshoot) return Result.failure(IllegalStateException("Ảnh này không cho chụp tiếp"))
+        if (toId !in friends.value) return Result.failure(IllegalStateException("Chỉ nhờ được bạn bè, với ảnh cho phép chụp tiếp"))
+        val id = "r" + (reshoots.value.size + 1)
+        reshoots.value = reshoots.value + ReshootRequest(id, me, toId, me.uppercase(), item.landmarkId, landmarkName,
+            item.id, message.trim(), ReshootStatus.PENDING, now)
+        return Result.success(id)
+    }
+
+    override suspend fun respondReshoot(request: ReshootRequest, status: ReshootStatus): Result<Unit> {
+        val current = reshoots.value.firstOrNull { it.id == request.id }
+        if (current == null || !visible(current) || !current.canRespond(me, now)) {
+            return Result.failure(IllegalStateException("Lời nhờ đã hết hạn hoặc không còn"))
+        }
+        reshoots.value = reshoots.value.map { if (it.id == request.id) it.copy(status = status, respondedAt = now) else it }
+        return Result.success(Unit)
+    }
+
+    override suspend fun replyReshoot(request: ReshootRequest, capturePath: String, angle: ReshootAngle, note: String): Result<Unit> {
+        val current = reshoots.value.firstOrNull { it.id == request.id }
+        val replied = replies.value[request.id].orEmpty().map { it.authorId }.toSet()
+        if (current == null || !visible(current) || !current.canReply(me, now, replied)) {
+            return Result.failure(IllegalStateException("Lời nhờ đã hết hạn hoặc hai bạn không còn là bạn"))
+        }
+        if (me == current.toId) {
+            reshoots.value = reshoots.value.map { if (it.id == request.id) it.copy(status = ReshootStatus.ACCEPTED, respondedAt = now) else it }
+        }
+        sentImages += Triple(request.id, me, capturePath)
+        replies.value = replies.value + (request.id to replies.value[request.id].orEmpty() +
+            ReshootReply(me, "https://res.cloudinary.com/demo/image/upload/lokap/reshoot/$me/${request.id}.jpg", angle, note.trim(), now))
+        return Result.success(Unit)
+    }
+
+    override suspend fun cancelReshoot(request: ReshootRequest): Result<Unit> {
+        if (request.fromId != me) return Result.failure(IllegalStateException("Chỉ người nhờ mới rút được lời nhờ"))
+        reshoots.value = reshoots.value.filterNot { it.id == request.id }
+        return Result.success(Unit)
     }
 
     private fun replace(id: String, block: (HistoryItem) -> HistoryItem) {
