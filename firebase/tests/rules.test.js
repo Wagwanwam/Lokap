@@ -29,6 +29,7 @@ import {
   where,
   writeBatch
 } from 'firebase/firestore';
+import { landmarkDoc, landmarkIdFor, seedRef } from '../functions/scripts/seed-landmarks.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const ago = (ms) => Timestamp.fromMillis(Date.now() - ms);
@@ -760,6 +761,31 @@ describe('Địa danh', () => {
     await assertFails(createPost(as('alice'), 'lm5', publicNow({ ...atLandmark(), locationLevel: 'province' })));
     await assertFails(createPost(as('alice'), 'lm6', publicNow(atLandmark('vm_khong_co'))));
     await assertFails(createPost(as('alice'), 'lm7', publicNow({ ...atLandmark('vm_hidden') })));
+  });
+
+  test('địa danh seed (Admin SDK) hiện trong danh mục, nhận ảnh gắn vào, ẩn được khi đủ báo cáo', async () => {
+    const seed = JSON.parse(readFileSync(new URL('../seed/landmarks.json', import.meta.url), 'utf8'));
+    const entry = seed.find((e) => e.slug === 'ho-hoan-kiem');
+    const id = landmarkIdFor(seedRef(entry.slug));
+    await env.withSecurityRulesDisabled((ctx) =>
+      setDoc(doc(ctx.firestore(), `landmarks/${id}`), landmarkDoc(entry, ago(DAY))));
+    const list = await assertSucceeds(getDocs(query(collection(as('bob'), 'landmarks'), where('status', '==', 'active'))));
+    assert.ok(list.docs.some((d) => d.id === id));
+    // Dấu mộc: bài public đúng điểm và tỉnh của địa danh seed
+    await assertSucceeds(createPost(as('alice'), 'lmSeed', publicNow({
+      ...atLandmark(id), provinceCode: entry.provinceCode, provinceName: 'Hà Nội', placeName: entry.name,
+      displayLat: entry.lat, displayLng: entry.lng
+    })));
+    // Người dùng thêm đúng chỗ đó từ máy không ghi đè được
+    await assertFails(createLandmark(as('alice'), id, landmark({ createdBy: 'alice', vietmapRef: seedRef(entry.slug) })));
+    // Phiếu thứ 3 ẩn địa danh, thông báo gửi về người tạo "lokap-seed" (không có hồ sơ)
+    await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), `landmarks/${id}`), { reportCount: 2 }));
+    const bob = as('bob');
+    const batch = writeBatch(bob);
+    batch.set(doc(bob, `landmarks/${id}/reports/bob`), { reason: 'Spam', createdAt: serverTimestamp() });
+    batch.update(doc(bob, `landmarks/${id}`), { reportCount: 3, status: 'hidden' });
+    batch.set(doc(bob, `users/lokap-seed/notifications/lmhidden_${id}_3`), hiddenNotice('LANDMARK_HIDDEN', id));
+    await assertSucceeds(batch.commit());
   });
 
   test('tác giả gắn bài public đã đăng vào địa danh và gỡ ra; người khác thì không', async () => {
