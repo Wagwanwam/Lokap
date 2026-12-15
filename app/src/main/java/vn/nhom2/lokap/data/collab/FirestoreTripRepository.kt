@@ -245,6 +245,10 @@ class FirestoreTripRepository @Inject constructor(
                         "submittedAt" to now,"takenAt" to shot?.let { Timestamp(it.epochSecond,it.nano) },
                         "state" to "active","keepOnLeave" to false,"mediaVersion" to 1,
                         "publicId" to image.publicId,"previewUrl" to image.url))
+                    // 15/12 (gộp main #12): rules bắt ghi biên nhận cùng lần với ảnh để đối soát khi mất phản hồi.
+                    set(db.collection("tripUsers").document(uid).collection("receipts").document(media),
+                        mapOf("tripId" to t,"joinId" to slot.joinId,"stageId" to stage,"intakeId" to slot.intake,
+                            "submittedAt" to now))
                 }
             } finally {
                 temp.delete()

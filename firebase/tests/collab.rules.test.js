@@ -51,6 +51,14 @@ async function group(){
     'members/dung':seat(k,'viewer',recent),['tenures/'+k]:{uid:'dung',approvedAt:recent},
     'members/chi':seat(stage,'editor'),['stages/'+stage]:leg,[photo]:picture});
 }
+function enter(db,uid,inviteId,joinId,role='contributor'){
+  const b=writeBatch(db);
+  b.set(R(db,'joinRequests/'+uid),{inviteId,joinId,status:'approved',requestedAt:now(),decidedAt:now()});
+  b.set(R(db,'members/'+uid),seat(joinId,role,now()));
+  b.set(R(db,'tenures/'+joinId),{uid,approvedAt:now()});
+  b.set(doc(db,'tripUsers/'+uid+'/trips/'+t),{tripId:t});
+  return b.commit();
+}
 function admit(db,role='contributor',time=now()){
   const b=writeBatch(db);
   b.update(R(db,join),{status:'approved',decidedAt:now()});
@@ -116,25 +124,79 @@ test('D01 lời mời đích danh, từ chối và quét lại',async()=>{
   await deny(setDoc(R(b,join),req));
   await deny(admit(a));
 });
-test('D01 kiểm lại hạn 24h, thu hồi và chặn cả lúc duyệt',async()=>{
+test('D01 lời mời không hết hạn, lời mời cũ đã thu hồi vẫn chặn, chặn cả lúc duyệt',async()=>{
   await setup();
-  const a=as('an'), b=as('binh');
+  const a=as('an');
   await atTrip({[join]:pending});
-  for(const invalid of [ticket('',Timestamp.fromMillis(Date.now()-86401000)),{...ticket(),revoked:true}]){
-    await seed({[inv]:invalid});
-    await deny(admit(a));
-    await deny(setDoc(R(as('dung'),'joinRequests/dung'),{...pending,requestedAt:now()}));
-  }
+  await seed({[inv]:{...ticket(),revoked:true}});
+  await deny(admit(a));
+  await deny(setDoc(R(as('dung'),'joinRequests/dung'),{...pending,requestedAt:now()}));
   await seed({[inv]:ticket(),'blocks/binh_an':{}});
   await deny(admit(a));
+  await env.withSecurityRulesDisabled(ctx=>deleteDoc(doc(ctx.firestore(),'blocks/binh_an')));
+  await seed({[inv]:ticket('',Timestamp.fromMillis(Date.now()-30*86400000))});
+  await ok(admit(a));
 });
-test('D01 vai trò, chỉ chủ duyệt và chủ biên được tạo chặng',async()=>{
+test('D01 có lời mời thì vào thẳng làm Người góp, không chờ duyệt',async()=>{
+  await setup();
+  const b=as('binh'), c=as('chi'), d=as('dung'), key='a'.repeat(64);
+  await deny(getDoc(doc(b,root)));
+  await deny(enter(b,'binh',key,j,'editor'));
+  await deny(enter(b,'binh',key,j,'owner'));
+  await deny(enter(b,'binh','f'.repeat(64),j));
+  const only=writeBatch(b);
+  only.set(R(b,join),{inviteId:key,joinId:j,status:'approved',requestedAt:now(),decidedAt:now()});
+  await deny(only.commit());
+  await deny(setDoc(R(b,member),seat(j,'contributor',now())));
+  await ok(enter(b,'binh',key,j));
+  await ok(getDoc(doc(b,root)));
+  await ok(getDocs(collection(b,root+'/members')));
+  await deny(enter(b,'binh',key,k));
+  const named='c'.repeat(64);
+  await ok(setDoc(doc(as('an'),'tripInvites/'+named),ticket('chi',now())));
+  await deny(enter(d,'dung',named,k));
+  await ok(enter(c,'chi',named,k));
+  await seed({'blocks/an_dung':{}});
+  await deny(enter(d,'dung',key,stage));
+  await seed({[root]:{...album,state:'CLOSED'}});
+  await env.withSecurityRulesDisabled(ctx=>deleteDoc(doc(ctx.firestore(),'blocks/an_dung')));
+  await deny(enter(d,'dung',key,stage));
+});
+test('D01 rời rồi vào thẳng lại cần mã tạo sau lúc rời',async()=>{
+  await setup();
+  const b=as('binh'), a=as('an'), key='a'.repeat(64), other='66666666-6666-4666-8666-666666666666';
+  await ok(enter(b,'binh',key,j));
+  await ok(updateDoc(R(b,member),{active:false,endedAt:now()}));
+  await deny(getDoc(doc(b,root)));
+  await deny(enter(b,'binh',key,other));
+  const fresh='d'.repeat(64);
+  await ok(setDoc(doc(a,'tripInvites/'+fresh),ticket('',now())));
+  await ok(enter(b,'binh',fresh,other));
+  await ok(getDoc(doc(b,root)));
+});
+test('D01 yêu cầu cũ đang chờ cũng vào thẳng được bằng chính lời mời đó',async()=>{
+  await setup();
+  await atTrip({[join]:pending});
+  await ok(enter(as('binh'),'binh','a'.repeat(64),j));
+});
+test('D01 vai trò, chỉ chủ duyệt, không còn Người xem, chủ biên tạo chặng, ai cũng tạo chặng Chung',async()=>{
   await setup();
   await atTrip({[join]:pending,'members/chi':seat(k,'editor')});
   await deny(admit(as('chi')));
-  await ok(admit(as('an'),'viewer'));
+  await deny(admit(as('an'),'viewer'));
+  await ok(admit(as('an')));
   const b=as('binh'), a=as('an'), c=as('chi');
+  await deny(updateDoc(R(a,member),{role:'viewer'}));
   await deny(setDoc(R(b,'stages/'+stage),{...leg,authorId:'binh',createdAt:now()}));
+  const common={name:'Chung',day:album.startDate,position:0,authorId:'binh',createdAt:now()};
+  await deny(setDoc(R(b,'stages/'+stage),common));
+  await deny(setDoc(R(b,'stages/'+t),{...common,name:'Riêng'}));
+  await deny(setDoc(R(b,'stages/'+t),{...common,day:album.endDate}));
+  await deny(setDoc(R(as('dung'),'stages/'+t),{...common,authorId:'dung'}));
+  await ok(setDoc(R(b,'stages/'+t),common));
+  await deny(setDoc(R(b,'stages/'+t),common));
+  await deny(updateDoc(R(b,'stages/'+t),{name:'Đổi'}));
+  await ok(updateDoc(R(a,'stages/'+t),{name:'Đổi'}));
   const legs=writeBatch(c);
   legs.set(R(c,'stages/'+stage),{...leg,authorId:'chi',createdAt:now()});
   legs.set(R(c,'stages/'+stage+'/details/place'),{place:'Huế',createdAt:now()});
@@ -142,28 +204,26 @@ test('D01 vai trò, chỉ chủ duyệt và chủ biên được tạo chặng',
   await ok(getDoc(R(b,'stages/'+stage+'/details/place')));
   await ok(updateDoc(R(a,'stages/'+stage),{position:2}));
   await deny(updateDoc(R(b,member),{role:'editor'}));
-  await ok(updateDoc(R(a,member),{role:'contributor'}));
+  await ok(updateDoc(R(a,member),{role:'editor'}));
   await deny(updateDoc(R(a,'members/an'),{active:false,endedAt:now()}));
 });
-test('D02 ảnh cũ chỉ tác giả cấp đích danh, thu hồi, chỉ truy vấn có mốc',async()=>{
+test('D02 người vào sau thấy cả ảnh cũ, truy vấn phải lọc state, chặn thì không thấy',async()=>{
   await group();
-  const d=as('dung'), b=as('binh'), a=as('an');
-  await deny(getDoc(R(d,photo)));
+  const d=as('dung'), c=as('chi');
+  await ok(getDoc(R(d,photo)));
   await deny(getDocs(collection(d,root+'/'+photos)));
-  await deny(getDocs(query(collection(d,root+'/'+photos),where('state','==','active'))));
-  await ok(getDocs(query(collection(d,root+'/'+photos),where('state','==','active'),
-    where('submittedAt','>=',recent),orderBy('submittedAt','desc'),limit(60))));
-  await deny(setDoc(R(a,grant),access));
-  await deny(setDoc(R(b,grant),{...access,purpose:'PRINT'}));
-  await ok(setDoc(R(b,grant),access));
-  await ok(getDocs(collection(d,root+'/tenures/'+k+'/grants')));
-  await ok(getDoc(R(d,photo)));
-  await ok(deleteDoc(R(b,grant)));
-  await deny(getDoc(R(d,photo)));
-  await atTrip({[photo]:{...picture,submittedAt:Timestamp.now()}});
-  await ok(getDoc(R(d,photo)));
+  const all=await ok(getDocs(query(collection(d,root+'/'+photos),where('state','==','active'),
+    orderBy('submittedAt','desc'),limit(61))));
+  if(all.size!==1) throw Error('late joiner should see old photo');
+  await ok(getDoc(R(d,'stages/'+stage)));
+  await atTrip({['stages/'+stage+'/details/place']:{place:'Huế',createdAt:old}});
+  await ok(getDoc(R(d,'stages/'+stage+'/details/place')));
+  await deny(getDoc(R(as('binh'),photos+'/'+k)));
   await seed({'blocks/dung_binh':{}});
   await deny(getDoc(R(d,photo)));
+  await ok(getDoc(R(c,photo)));
+  await atTrip({[photo]:{...picture,state:'withdrawn',previewUrl:''}});
+  await deny(getDoc(R(c,photo)));
 });
 test('D04 sau khi rời, chỉ giữ ảnh đã tự cho phép, không tái dùng quyền',async()=>{
   await group();
@@ -182,27 +242,44 @@ test('D04 sau khi rời, chỉ giữ ảnh đã tự cho phép, không tái dùn
   await atTrip({[photo]:picture});
   await deny(getDoc(R(a,photo)));
 });
+// 15/12 (gộp main #12): gửi ảnh như app, ảnh và biên nhận tripUsers/{uid}/receipts/{ảnh} trong cùng một lần ghi.
+function submit(db,uid,join,path,item) {
+  const batch=writeBatch(db);
+  batch.set(R(db,path),item);
+  batch.set(doc(db,'tripUsers/'+uid+'/receipts/'+item.mediaId),
+    {tripId:t,joinId:join,intakeId:item.intakeId,stageId:item.stageId,submittedAt:now()});
+  return batch.commit();
+}
+test('D04 ảnh không kèm biên nhận bị từ chối',async()=>{
+  await group();
+  const b=as('binh'), path=photos+'/'+k;
+  const data={...picture,mediaId:k,publicId:picture.publicId.replace(id,k),
+    previewUrl:picture.previewUrl.replace(id,k),submittedAt:now()};
+  await atTrip({['uploads/'+k]:{uid:'binh',joinId:j,intakeId:t,stageId:stage}});
+  await deny(setDoc(R(b,path),data));
+  await ok(submit(b,'binh',j,path,data));
+});
 test('D04 góp đúng lần vào, chữ ký, chặng, UID và phiên nhận. Rút không thể tạo lại',async()=>{
   await group();
   const b=as('binh'), a=as('an'), path=photos+'/'+k;
   const data={...picture,mediaId:k,publicId:picture.publicId.replace(id,k),
     previewUrl:picture.previewUrl.replace(id,k),submittedAt:now()};
-  await deny(setDoc(R(b,path),data));
+  await deny(submit(b,'binh',j,path,data));
   await atTrip({['uploads/'+k]:{uid:'binh',joinId:j,intakeId:t,stageId:stage}});
-  await deny(setDoc(R(b,path),{...data,authorId:'chi'}));
-  await deny(setDoc(R(b,path),{...data,intakeId:j}));
-  await deny(setDoc(R(b,path),{...data,submittedAt:old}));
-  await deny(setDoc(R(b,path),{...data,stageId:t}));
-  await deny(setDoc(R(b,path),{...data,lat:16}));
-  await deny(setDoc(R(b,path),{...data,previewUrl:'https://example.org/photo.jpg'}));
-  await deny(setDoc(R(a,path),data));
-  await ok(setDoc(R(b,path),data));
+  await deny(submit(b,'binh',j,path,{...data,authorId:'chi'}));
+  await deny(submit(b,'binh',j,path,{...data,intakeId:j}));
+  await deny(submit(b,'binh',j,path,{...data,submittedAt:old}));
+  await deny(submit(b,'binh',j,path,{...data,stageId:t}));
+  await deny(submit(b,'binh',j,path,{...data,lat:16}));
+  await deny(submit(b,'binh',j,path,{...data,previewUrl:'https://example.org/photo.jpg'}));
+  await deny(submit(a,'an',j,path,data));
+  await ok(submit(b,'binh',j,path,data));
   await deny(deleteDoc(R(a,path)));
   await deny(updateDoc(R(a,path),{state:'withdrawn',previewUrl:''}));
   await ok(updateDoc(R(b,path),{state:'withdrawn',previewUrl:''}));
-  await deny(setDoc(R(b,path),data));
+  await deny(submit(b,'binh',j,path,data));
   await ok(updateDoc(R(b,member),{active:false,endedAt:now()}));
-  await deny(setDoc(R(b,path),data));
+  await deny(submit(b,'binh',j,path,data));
 });
 
 test('D04 hỏi lại ảnh vừa gửi: đã ghi thì tác giả đọc được, chưa ghi thì bị từ chối',async()=>{
@@ -219,16 +296,12 @@ test('D02 chủ xin ảnh cũ theo chặng, riêng tác giả đọc yêu cầu.
   await ok(setDoc(R(as('an'),path),request));
   await ok(getDocs(collection(as('binh'),root+'/tenures/'+j+'/historyRequests')));
   await deny(getDocs(collection(as('dung'),root+'/tenures/'+j+'/historyRequests')));
-  await deny(getDoc(R(as('dung'),photo)));
   await deny(updateDoc(R(as('an'),path),{recipient:'chi'}));
   await ok(deleteDoc(R(as('binh'),path)));
 });
-test('D02 rời rồi vào lại cần mã mới, quyền cũ và dữ liệu chặng cũ không theo sang',async()=>{
+test('D02 bị xoá thì mất quyền xem, vào lại cần mã mới rồi thấy lại ảnh nhóm',async()=>{
   await group();
-  const d=as('dung'), b=as('binh'), a=as('an'), other='66666666-6666-4666-8666-666666666666';
-  await atTrip({['stages/'+stage+'/details/place']:{place:'Huế',createdAt:old}});
-  await deny(getDoc(R(d,'stages/'+stage+'/details/place')));
-  await ok(setDoc(R(b,grant),access));
+  const d=as('dung'), a=as('an'), other='66666666-6666-4666-8666-666666666666';
   await ok(getDoc(R(d,photo)));
   await ok(updateDoc(R(a,'members/dung'),{active:false,endedAt:now()}));
   await deny(getDoc(R(d,photo)));
@@ -238,17 +311,23 @@ test('D02 rời rồi vào lại cần mã mới, quyền cũ và dữ liệu ch
   await ok(setDoc(R(d,'joinRequests/dung'),{...pending,inviteId:hash,joinId:other,requestedAt:now()}));
   const batch=writeBatch(a);
   batch.update(R(a,'joinRequests/dung'),{status:'approved',decidedAt:now()});
-  batch.set(R(a,'members/dung'),seat(other,'viewer',now()));
+  batch.set(R(a,'members/dung'),seat(other,'contributor',now()));
   batch.set(R(a,'tenures/'+other),{uid:'dung',approvedAt:now()});
   await ok(batch.commit());
-  await deny(getDoc(R(d,photo)));
-  await deny(getDocs(collection(d,root+'/tenures/'+k+'/grants')));
-  await ok(setDoc(R(b,'tenures/'+other+'/grants/'+id),access));
   await ok(getDoc(R(d,photo)));
+  await deny(getDocs(collection(d,root+'/tenures/'+k+'/grants')));
   await seed({'blocks/binh_dung':{}});
   await deny(getDoc(R(d,photo)));
 });
-test('D04 không được ghi mới khi mất vai trò, mất hồ sơ, bị xoá hoặc sai phiên nhận',async()=>{
+test('D04 thành viên vai trò viewer cũ vẫn góp được ảnh',async()=>{
+  await group();
+  const d=as('dung'), media='77777777-7777-4777-8777-777777777777';
+  await atTrip({['uploads/'+media]:{uid:'dung',joinId:k,intakeId:t,stageId:stage}});
+  await ok(submit(d,'dung',k,'tenures/'+k+'/photos/'+media,{...picture,authorId:'dung',mediaId:media,
+    publicId:'lokap/trips/'+t+'/'+media,
+    previewUrl:'https://res.cloudinary.com/demo/image/upload/v1/lokap/trips/'+t+'/'+media+'.jpg',submittedAt:now()}));
+});
+test('D04 không được ghi mới khi mất hồ sơ, bị xoá hoặc sai phiên nhận',async()=>{
   await group();
   const b=as('binh'), path=photos+'/'+t;
   const data={...picture,mediaId:t,publicId:'lokap/trips/'+t+'/'+t,
@@ -259,9 +338,6 @@ test('D04 không được ghi mới khi mất vai trò, mất hồ sơ, bị xo�
   await seed({[root]:{...album,intakeId:k}});
   await deny(setDoc(R(b,path),data));
   await seed({[root]:album});
-  await atTrip({[member]:seat(j,'viewer')});
-  await deny(setDoc(R(b,path),data));
-  await atTrip({[member]:seat(j,'contributor')});
   await env.withSecurityRulesDisabled(ctx=>deleteDoc(doc(ctx.firestore(),'users/binh')));
   await deny(setDoc(R(b,path),data));
   await seed({'users/binh':{displayName:'Bình'}});
@@ -282,18 +358,16 @@ test('D01 phiên không xác minh, tài khoản chặn và QR giả đều bị 
   await seed({'blocks/an_binh':{}});
   await deny(setDoc(R(as('binh'),join),{...pending,requestedAt:now()}));
 });
-test('D02 đọc từ mốc thật và rút ảnh cũ đã cấp thì không đọc lại qua link',async()=>{
+test('D02 rút ảnh thì không đọc lại qua link, truy vấn không mốc trả cả ảnh cũ lẫn mới',async()=>{
   await group();
   const d=as('dung'), b=as('binh');
   const allowed=query(collection(d,root+'/'+photos),where('state','==','active'),
-    where('submittedAt','>=',recent),orderBy('submittedAt','desc'),limit(61));
-  const first=await ok(getDocs(allowed));
-  if(first.size!==0) throw Error('old photo in query');
-  await ok(setDoc(R(b,grant),access));
-  await ok(getDoc(R(d,photo)));
+    orderBy('submittedAt','desc'),limit(61));
+  await atTrip({[photos+'/'+t]:{...picture,mediaId:t,submittedAt:recent}});
+  const both=await ok(getDocs(allowed));
+  if(both.size!==2 || both.docs[0].id!==t) throw Error('expected new then old');
   await ok(updateDoc(R(b,photo),{state:'withdrawn',previewUrl:''}));
   await deny(getDoc(R(d,photo)));
-  await atTrip({[photos+'/'+t]:{...picture,mediaId:t,submittedAt:recent}});
-  const visible=await ok(getDocs(allowed));
-  if(visible.size!==1 || visible.docs[0].id!==t) throw Error('approval boundary');
+  const left=await ok(getDocs(allowed));
+  if(left.size!==1 || left.docs[0].id!==t) throw Error('withdrawn photo still listed');
 });
