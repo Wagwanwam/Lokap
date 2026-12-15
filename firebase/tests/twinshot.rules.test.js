@@ -998,7 +998,9 @@ function submitTx(uid, sid, shot = shotDoc(uid)) {
     if (!['waiting', 'armed'].includes(s.status)) return `Closed(${s.status})`;
     const otherDone = s.submitted[otherOf(P, uid)] === true;
     tx.set(doc(db, shotPath(sid, uid)), shot);
-    tx.update(sRef, otherDone ? { [`submitted.${uid}`]: true, status: 'done' } : { [`submitted.${uid}`]: true });
+    tx.update(sRef, {
+      [`submitted.${uid}`]: true, [`switchVotes.${uid}`]: deleteField(), ...(otherDone ? { status: 'done' } : {})
+    });
     if (otherDone) {
       tx.set(doc(db, journalPath(sid)), {
         generation: s.generation, day: sid.split('_')[1], activity: s.activity, title: s.title,
@@ -1389,10 +1391,10 @@ describe('TwinShot 5b · lượt thứ hai và nhật ký (R36, R54)', () => {
   });
 
   test('nhật ký sai (buổi chưa done, thiếu lượt, sai tiêu đề, có ảnh/lời nhắn, đồng ý sẵn) bị từ chối', async () => {
-    const { sid, day } = await half();
+    const { sid, day, T } = await half();
     const second = (journal) => submitBatch('an', sid, { session: { 'submitted.an': true, status: 'done' }, journal });
     const bad = [
-      { title: 'Khác' }, { activity: 'sky' }, { day: dayKey(1) }, { generation: 2 }, { members: ['binh', 'an'] },
+      { title: 'Khác' }, { activity: 'sky' }, { day: dayOf(T + DAY) }, { generation: 2 }, { members: ['binh', 'an'] },
       { createdAt: ago(0) }, { exportConsent: { an: { PRINT: consent() } } }, { imageUrl: 'https://res.cloudinary.com/x.jpg' },
       { message: 'hi' }, { lat: 1 }
     ];
@@ -1775,5 +1777,51 @@ describe('TwinShot 5a · ba giao dịch "Chỉ lần này" đọc buổi chưa c
     assert.equal(await assertSucceeds(proposeTx('an')), 'blocked');
     assert.equal(await assertSucceeds(cancelTx('an')), 'blocked');
     await assertFails(writeOverride('an', D7, ovDoc('an')));
+  });
+});
+
+describe('TwinShot 5b · phiếu đổi kiểu và ảnh cũ (rà 15/12)', () => {
+  test('C05 phiếu bỏ trước khi gửi ảnh Bí mật không mở được ảnh đó', async () => {
+    const { sid, T } = await seedRoom(undefined, { mode: 'secret' });
+    await assertSucceeds(sessUpdate('an', sid, { 'switchVotes.an': 'relay' }));
+    await assertFails(submitBatch('an', sid));                                            // giữ phiếu cũ: không gửi được
+    assert.equal(await assertSucceeds(submitTx('an', sid)), 'First');
+    const apply = () => sessUpdate('binh', sid, { mode: 'relay', deadline: ts(T + 24 * HOUR), switchVotes: {} });
+    await assertFails(apply());
+    await assertFails(getDoc(doc(as('binh'), shotPath(sid, 'an'))));
+    await assertSucceeds(sessUpdate('an', sid, { 'switchVotes.an': 'relay' })); // đồng ý lại sau khi gửi
+    await assertSucceeds(apply());
+    await assertSucceeds(getDoc(doc(as('binh'), shotPath(sid, 'an'))));
+  });
+  test('gửi ảnh không đụng phiếu của bên kia', async () => {
+    const { sid } = await seedRoom(undefined, { mode: 'secret', switchVotes: { binh: 'relay' } });
+    await assertFails(submitBatch('an', sid, { session: { 'submitted.an': true, switchVotes: {} } }));
+    await assertSucceeds(submitBatch('an', sid));
+  });
+  test('lượt thứ hai cũng phải rút phiếu Bí mật của mình khi đóng buổi và ghi nhật ký', async () => {
+    const { sid, day } = await seedRoom(undefined, { mode: 'secret', switchVotes: { binh: 'relay' } });
+    assert.equal(await assertSucceeds(submitTx('an', sid)), 'First');
+    assert.deepEqual((await readAs('binh', sessPath(sid))).switchVotes, { binh: 'relay' });
+    await assertFails(submitBatch('binh', sid, {
+      session: { 'submitted.binh': true, status: 'done' }, journal: journalDoc(day)
+    }));
+    assert.equal(await assertSucceeds(submitTx('binh', sid)), 'Second');
+    assert.deepEqual((await readAs('an', sessPath(sid))).switchVotes, {});
+    assert.ok(await readAs('an', journalPath(sid)));
+  });
+  test('Tiếp nối: khi nộp ảnh không được thêm hay sửa phiếu để bỏ qua kiểm tra đổi kiểu', async () => {
+    const { sid } = await seedRoom(undefined, { mode: 'relay' });
+    const submitWithVote = () => submitBatch('an', sid, { session: { 'submitted.an': true, 'switchVotes.an': 'burst' } });
+    await assertFails(submitWithVote());
+    await assertSucceeds(sessUpdate('an', sid, { 'switchVotes.an': 'secret' }));
+    await assertFails(submitWithVote());
+    await assertSucceeds(submitBatch('an', sid)); // client cũ vẫn được giữ phiếu ngoài chế độ Bí mật
+  });
+  test('liên kết lại: tác giả xoá được ảnh của lần trước, bên kia không đọc và không xoá được', async () => {
+    const { sid } = await seedDone('secret');
+    await seed({ [pairPath()]: pairSeed(P, { generation: 2 }) });
+    await assertFails(getDoc(doc(as('binh'), shotPath(sid, 'an'))));
+    await assertFails(deleteDoc(doc(as('binh'), shotPath(sid, 'an'))));
+    await assertSucceeds(deleteDoc(doc(as('an'), shotPath(sid, 'an'))));
   });
 });
