@@ -79,11 +79,12 @@ service cloud.firestore {
     }
 
     function validPublicProfile(d) {
-      return d.keys().hasOnly(['username', 'displayName', 'searchName', 'avatarUrl', 'bio', 'friendCount', 'createdAt', 'note'])
+      return d.keys().hasOnly(['username', 'displayName', 'searchName', 'avatarUrl', 'coverUrl', 'bio', 'friendCount', 'createdAt', 'note'])
         && d.username is string && d.username.matches('^[a-z0-9._]{3,20}$')
         && d.displayName is string && d.displayName.size() >= 2 && d.displayName.size() <= 30
         && d.searchName is string && d.searchName.size() <= 60
         && (d.avatarUrl == null || (d.avatarUrl is string && d.avatarUrl.size() <= 500))
+        && (!('coverUrl' in d) || d.coverUrl == null || (d.coverUrl is string && d.coverUrl.size() <= 500))
         && d.bio is string && d.bio.size() <= 60
         && d.friendCount is int && d.friendCount >= 0
         && (!('note' in d) || validProfileNote(d.note));
@@ -167,6 +168,9 @@ service cloud.firestore {
         && validPublicProfile(request.resource.data)
         && (request.resource.data.avatarUrl == resource.data.get('avatarUrl', null)
             || validAvatar(request.resource.data.avatarUrl))
+        && (!('coverUrl' in request.resource.data)
+            || request.resource.data.coverUrl == resource.data.get('coverUrl', null)
+            || validAvatar(request.resource.data.coverUrl))
         && request.resource.data.createdAt == resource.data.createdAt
         && (request.resource.data.username == resource.data.username
             || (getAfter(docPath('usernames', request.resource.data.username)).data.uid == userId

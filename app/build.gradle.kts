@@ -100,10 +100,13 @@ android {
         applicationId = "vn.nhom2.lokap"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        val dynamicVersionCode = envValue("APP_VERSION_CODE").toIntOrNull()?.coerceAtLeast(1) ?: 1
+        versionCode = dynamicVersionCode
+        versionName = envValue("APP_VERSION_NAME").ifBlank { "1.0.$dynamicVersionCode" }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "GITHUB_REPO", "\"Wagwanwam/Lokap\"")
 
         buildConfigField("String", "FIREBASE_API_KEY", "\"$firebaseApiKey\"")
         buildConfigField("String", "FIREBASE_APP_ID", "\"$firebaseAppId\"")

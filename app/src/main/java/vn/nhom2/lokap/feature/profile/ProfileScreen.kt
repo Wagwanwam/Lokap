@@ -196,16 +196,18 @@ fun ProfileScreen(
             }
         },
         topBar = {
-            ProfileTopBar(
-                username = uiState.user?.username,
-                isMe = uiState.isMe,
-                hasUser = uiState.user != null,
-                isBlocked = uiState.friendStatus == FriendStatus.BLOCKED,
-                onBackClick = { onAction(ProfileAction.NavigateBack) },
-                onSettingsClick = { onAction(ProfileAction.OpenSettings) },
-                onBlockClick = { onAction(ProfileAction.OpenBlockDialog) },
-                onUnblockClick = { onAction(ProfileAction.Unblock) }
-            )
+            if (uiState.isLoading || uiState.errorMessage != null || uiState.isUserNotFound || uiState.user == null) {
+                ProfileTopBar(
+                    username = uiState.user?.username,
+                    isMe = uiState.isMe,
+                    hasUser = uiState.user != null,
+                    isBlocked = uiState.friendStatus == FriendStatus.BLOCKED,
+                    onBackClick = { onAction(ProfileAction.NavigateBack) },
+                    onSettingsClick = { onAction(ProfileAction.OpenSettings) },
+                    onBlockClick = { onAction(ProfileAction.OpenBlockDialog) },
+                    onUnblockClick = { onAction(ProfileAction.Unblock) }
+                )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -743,33 +745,33 @@ private fun ProfileTabSelector(
                 modifier = Modifier
                     .weight(1f)
                     .clickable { onSelectTab(tab) }
-                    .padding(vertical = 10.dp),
+                    .padding(top = 7.dp, bottom = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = itemColor,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(18.dp)
                 )
                 Text(
                     text = tab.titleVi,
                     color = itemColor,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 12.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(3.dp))
 
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.6f)
-                        .height(2.5.dp)
+                        .fillMaxWidth(0.5f)
+                        .height(2.dp)
                         .clip(CircleShape)
                         .background(if (isSelected) colors.primary else Color.Transparent)
                 )
@@ -907,7 +909,7 @@ private fun ProfileFootprintsSection(
                     text = "Đã mở khoá ${uiState.visitedProvincesCount}/${uiState.totalProvincesCount} tỉnh",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = LokapTheme.colors.primary
+                    color = LokapTheme.colors.primaryText
                 )
             }
         }
@@ -1118,7 +1120,7 @@ private fun EditProfileBottomSheetContent(
                 focusedBorderColor = LokapTheme.colors.primary,
                 unfocusedBorderColor = LokapTheme.colors.outline,
                 errorBorderColor = LokapTheme.colors.error,
-                focusedLabelColor = LokapTheme.colors.primary,
+                focusedLabelColor = LokapTheme.colors.primaryText,
                 unfocusedLabelColor = LokapTheme.colors.textSecondary,
                 cursorColor = LokapTheme.colors.primary,
                 focusedTextColor = LokapTheme.colors.textPrimary,
@@ -1142,7 +1144,7 @@ private fun EditProfileBottomSheetContent(
                 focusedBorderColor = LokapTheme.colors.primary,
                 unfocusedBorderColor = LokapTheme.colors.outline,
                 errorBorderColor = LokapTheme.colors.error,
-                focusedLabelColor = LokapTheme.colors.primary,
+                focusedLabelColor = LokapTheme.colors.primaryText,
                 unfocusedLabelColor = LokapTheme.colors.textSecondary,
                 cursorColor = LokapTheme.colors.primary,
                 focusedTextColor = LokapTheme.colors.textPrimary,
@@ -1162,7 +1164,7 @@ private fun EditProfileBottomSheetContent(
                 focusedBorderColor = LokapTheme.colors.primary,
                 unfocusedBorderColor = LokapTheme.colors.outline,
                 errorBorderColor = LokapTheme.colors.error,
-                focusedLabelColor = LokapTheme.colors.primary,
+                focusedLabelColor = LokapTheme.colors.primaryText,
                 unfocusedLabelColor = LokapTheme.colors.textSecondary,
                 cursorColor = LokapTheme.colors.primary,
                 focusedTextColor = LokapTheme.colors.textPrimary,

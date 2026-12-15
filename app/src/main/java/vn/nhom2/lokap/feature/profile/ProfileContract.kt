@@ -65,6 +65,7 @@ data class ProfileUiState(
     val noteTrackArtistInput: String = "",
     val noteMusicAppInput: String? = null,
     val isSavingNote: Boolean = false,
+    val isUpdatingCover: Boolean = false,
     val isBlockDialogOpen: Boolean = false
 )
 
@@ -100,6 +101,9 @@ sealed interface ProfileAction {
     data object ClearNoteMusic : ProfileAction
     data object SaveNote : ProfileAction
     data object DeleteNote : ProfileAction
+
+    data class PickCoverImage(val uri: String) : ProfileAction
+    data object RemoveCoverImage : ProfileAction
 
     data object SendFriendRequest : ProfileAction
     data object CancelFriendRequest : ProfileAction

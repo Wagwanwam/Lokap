@@ -421,6 +421,10 @@ class ProfileViewModel @Inject constructor(
 
             ProfileAction.DeleteNote -> saveNote(clear = true)
 
+            is ProfileAction.PickCoverImage -> updateCoverFromUri(action.uri)
+
+            ProfileAction.RemoveCoverImage -> clearCover()
+
             ProfileAction.SendFriendRequest -> withTarget(FriendStatus.NONE) { user ->
                 social.sendFriendRequest(user.id).map { status ->
                     if (status == FriendStatus.FRIENDS) "Hai bạn đã trở thành bạn bè!" else "Đã gửi lời mời kết bạn"
@@ -548,6 +552,58 @@ class ProfileViewModel @Inject constructor(
                     if (error !is AuthStoreException.UsernameAlreadyTaken) {
                         _effects.trySend(ProfileEffect.ShowMessage(error.message ?: "Không lưu được, thử lại sau"))
                     }
+                }
+            )
+        }
+    }
+
+    private fun updateCoverFromUri(uri: String) {
+        if (_uiState.value.isUpdatingCover) return
+        _uiState.update { it.copy(isUpdatingCover = true) }
+        viewModelScope.launch {
+            imageImporter.importImage(uri).fold(
+                onSuccess = { localPath ->
+                    auth.updateCover(localPath).fold(
+                        onSuccess = { updated ->
+                            _uiState.update {
+                                it.copy(
+                                    isUpdatingCover = false,
+                                    user = if (it.isMe) updated else it.user
+                                )
+                            }
+                            _effects.trySend(ProfileEffect.ShowMessage("Đã cập nhật ảnh bìa"))
+                        },
+                        onFailure = { error ->
+                            _uiState.update { it.copy(isUpdatingCover = false) }
+                            _effects.trySend(ProfileEffect.ShowMessage(error.message ?: "Không cập nhật được ảnh bìa"))
+                        }
+                    )
+                },
+                onFailure = { error ->
+                    _uiState.update { it.copy(isUpdatingCover = false) }
+                    _effects.trySend(ProfileEffect.ShowMessage(error.message ?: "Không đọc được ảnh đã chọn"))
+                }
+            )
+        }
+    }
+
+    private fun clearCover() {
+        if (_uiState.value.isUpdatingCover) return
+        _uiState.update { it.copy(isUpdatingCover = true) }
+        viewModelScope.launch {
+            auth.updateCover(null).fold(
+                onSuccess = { updated ->
+                    _uiState.update {
+                        it.copy(
+                            isUpdatingCover = false,
+                            user = if (it.isMe) updated else it.user
+                        )
+                    }
+                    _effects.trySend(ProfileEffect.ShowMessage("Đã xoá ảnh bìa"))
+                },
+                onFailure = { error ->
+                    _uiState.update { it.copy(isUpdatingCover = false) }
+                    _effects.trySend(ProfileEffect.ShowMessage(error.message ?: "Không xoá được ảnh bìa"))
                 }
             )
         }

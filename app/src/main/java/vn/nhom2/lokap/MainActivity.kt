@@ -32,6 +32,7 @@ import vn.nhom2.lokap.core.notifications.PushNotificationIntents
 import vn.nhom2.lokap.core.notifications.PushNotificationPayload
 import vn.nhom2.lokap.core.notifications.registration.PushRegistrationManager
 import vn.nhom2.lokap.core.permissions.NotificationPermission
+import vn.nhom2.lokap.core.update.AppUpdateHost
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.AuthSession
 import vn.nhom2.lokap.domain.repository.NotificationRepository
@@ -128,6 +129,7 @@ class MainActivity : ComponentActivity() {
                         signedInUserId = signedInUserId,
                         onPushHandled = ::onPushHandled
                     )
+                    AppUpdateHost()
                 }
             }
         }

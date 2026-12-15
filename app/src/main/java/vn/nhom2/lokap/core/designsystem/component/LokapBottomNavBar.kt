@@ -59,7 +59,7 @@ enum class MainTab(val title: String) {
 }
 
 /** Chiều cao hàng tab (chưa tính thanh điều hướng hệ thống); màn nằm dưới thanh này dùng để chừa chỗ. */
-val LokapBottomNavBarHeight = 62.dp
+val LokapBottomNavBarHeight = 54.dp
 
 @Composable
 fun LokapBottomNavBar(
@@ -163,7 +163,7 @@ private fun CameraCenterButton(
 
     Box(
         modifier = Modifier
-            .size(48.dp)
+            .size(44.dp)
             .scale(scale)
             .clip(CircleShape)
             .background(
@@ -186,7 +186,7 @@ private fun CameraCenterButton(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(36.dp)
                 .clip(CircleShape)
                 .background(colors.primary),
             contentAlignment = Alignment.Center
@@ -195,7 +195,7 @@ private fun CameraCenterButton(
                 imageVector = Icons.Filled.PhotoCamera,
                 contentDescription = "Chụp ảnh",
                 tint = colors.onPrimary,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(19.dp)
             )
         }
     }
@@ -239,16 +239,16 @@ private fun BottomNavItem(
                 role = Role.Tab,
                 onClick = onClick
             )
-            .padding(vertical = 8.dp),
+            .padding(vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = itemColor,
             modifier = Modifier
-                .size(22.dp)
+                .size(20.dp)
                 .scale(scale)
         )
         if (showLabel) {
@@ -256,7 +256,7 @@ private fun BottomNavItem(
                 text = label,
                 color = itemColor,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                 ),
                 maxLines = 1,

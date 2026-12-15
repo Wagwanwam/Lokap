@@ -292,6 +292,15 @@ class FirebaseAuthRepository @Inject constructor(
         updated.also(::setSignedIn)
     }
 
+    override suspend fun updateCover(coverUrl: String?): Result<User> = authCall {
+        val uid = requireUid()
+        val uploadedUrl = uploadAvatarIfLocal(coverUrl, uid)
+        db.collection(Fs.USERS).document(uid).update(Fs.COVER_URL, uploadedUrl).await()
+        val base = _currentUser.value ?: fetchProfile(uid) ?: throw AuthStoreException.Unknown("Chưa có hồ sơ")
+        val updated = base.copy(coverUrl = uploadedUrl)
+        updated.also(::setSignedIn)
+    }
+
     override suspend fun updateNote(note: ProfileNote?): Result<User> = authCall {
         val uid = requireUid()
         val userRef = db.collection(Fs.USERS).document(uid)

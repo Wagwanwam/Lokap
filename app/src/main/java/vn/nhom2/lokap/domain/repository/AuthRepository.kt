@@ -88,6 +88,11 @@ interface AuthRepository {
         updateAvatar: Boolean = false
     ): Result<User>
 
+    /** Cập nhật hoặc xoá ảnh bìa hồ sơ công khai. */
+    suspend fun updateCover(coverUrl: String?): Result<User> =
+        currentUser.value?.let { Result.success(it.copy(coverUrl = coverUrl)) }
+            ?: Result.failure(AuthStoreException.Unknown("Chưa đăng nhập"))
+
     /** Cập nhật hoặc xoá ghi chú (Note + nhạc đang nghe) trên hồ sơ công khai (tự ẩn sau 24h). */
     suspend fun updateNote(note: ProfileNote?): Result<User> =
         currentUser.value?.let { Result.success(it.copy(note = note)) }

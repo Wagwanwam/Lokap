@@ -1,24 +1,34 @@
 package vn.nhom2.lokap.feature.profile
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.rounded.Approval
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Luggage
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -30,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -46,6 +57,7 @@ import vn.nhom2.lokap.core.designsystem.component.GhostButton
 import vn.nhom2.lokap.core.designsystem.component.PinkButton
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.media.NowPlayingReader
+import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.model.ProfileNote
 
 @Composable
@@ -59,9 +71,14 @@ internal fun ProfileHeaderSection(
     val user = uiState.user ?: return
     val colors = LokapTheme.colors
     val activeNote = remember(user.note) { user.note?.takeIf { it.isActive() } }
-    val coverUrl = uiState.visiblePosts.firstOrNull()?.imageUrl ?: user.avatarUrl
+    val coverUrl = user.coverUrl ?: uiState.visiblePosts.firstOrNull()?.imageUrl ?: user.avatarUrl
     val coverModel: Any? = remember(coverUrl) {
         coverUrl?.takeIf { it.isNotBlank() }?.let { if (it.startsWith("/")) File(it) else it }
+    }
+    val coverPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        uri?.toString()?.let { onAction(ProfileAction.PickCoverImage(it)) }
     }
 
     Column(
@@ -74,7 +91,7 @@ internal fun ProfileHeaderSection(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(92.dp)
+                    .height(156.dp)
             ) {
                 if (coverModel != null) {
                     AsyncImage(
@@ -90,7 +107,7 @@ internal fun ProfileHeaderSection(
                             .background(
                                 Brush.linearGradient(
                                     colors = listOf(
-                                        colors.primary.copy(alpha = 0.28f),
+                                        colors.primary.copy(alpha = 0.34f),
                                         colors.surfaceHigh
                                     )
                                 )
@@ -103,19 +120,106 @@ internal fun ProfileHeaderSection(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    colors.background.copy(alpha = 0.15f),
-                                    colors.background.copy(alpha = 0.72f),
+                                    Color.Black.copy(alpha = 0.18f),
+                                    colors.background.copy(alpha = 0.25f),
+                                    colors.background.copy(alpha = 0.85f),
                                     colors.background
                                 )
                             )
                         )
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (uiState.isMe) {
+                        CoverOverlayButton(
+                            icon = Icons.Rounded.Image,
+                            contentDescription = "Đổi ảnh bìa",
+                            loading = uiState.isUpdatingCover,
+                            onClick = {
+                                if (!uiState.isUpdatingCover) {
+                                    coverPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                            }
+                        )
+                    } else {
+                        CoverOverlayButton(
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Quay lại",
+                            onClick = { onAction(ProfileAction.NavigateBack) }
+                        )
+                    }
+
+                    if (uiState.isMe) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CoverOverlayButton(
+                                icon = Icons.Filled.PersonAdd,
+                                contentDescription = "Thêm bạn",
+                                onClick = { onAction(ProfileAction.OpenAddFriend) }
+                            )
+                            CoverOverlayButton(
+                                icon = Icons.Rounded.Settings,
+                                contentDescription = "Cài đặt",
+                                onClick = { onAction(ProfileAction.OpenSettings) }
+                            )
+                        }
+                    } else {
+                        var menuExpanded by remember { mutableStateOf(false) }
+                        val isBlocked = uiState.friendStatus == FriendStatus.BLOCKED
+                        Box {
+                            CoverOverlayButton(
+                                icon = Icons.Rounded.Settings,
+                                contentDescription = "Tuỳ chọn với người này",
+                                onClick = { menuExpanded = true }
+                            )
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                                modifier = Modifier.background(colors.surfaceHigh)
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (isBlocked) "Bỏ chặn" else "Chặn",
+                                            color = if (isBlocked) colors.textPrimary else colors.error
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Block,
+                                            contentDescription = null,
+                                            tint = if (isBlocked) colors.textPrimary else colors.error
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        if (isBlocked) {
+                                            onAction(ProfileAction.Unblock)
+                                        } else {
+                                            onAction(ProfileAction.OpenBlockDialog)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 34.dp, start = 16.dp, end = 16.dp),
+                    .padding(top = 92.dp, start = 16.dp, end = 16.dp),
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -125,8 +229,8 @@ internal fun ProfileHeaderSection(
                 ) {
                     Text(
                         text = user.displayName,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = 22.sp,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 19.sp,
                             fontWeight = FontWeight.ExtraBold
                         ),
                         color = colors.textPrimary,
@@ -137,7 +241,7 @@ internal fun ProfileHeaderSection(
                     Text(
                         text = "@${user.username}",
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.5.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium
                         ),
                         color = colors.textSecondary,
@@ -166,7 +270,7 @@ internal fun ProfileHeaderSection(
                         )
                         if (uiState.showFootprints) {
                             TikTokStatItem(
-                                value = uiState.visitedProvincesCount.toString(),
+                                value = "${uiState.visitedProvincesCount}/${uiState.totalProvincesCount}",
                                 label = "Tỉnh thành",
                                 onClick = if (uiState.isMe) {
                                     { onAction(ProfileAction.OpenFootprints) }
@@ -198,7 +302,7 @@ internal fun ProfileHeaderSection(
                         AvatarRing(
                             avatarUrl = user.avatarUrl,
                             displayName = user.displayName,
-                            size = 76.dp,
+                            size = 68.dp,
                             hasNewPost = uiState.visiblePosts.isNotEmpty(),
                             onClick = if (uiState.isMe) {
                                 { onAction(ProfileAction.OpenEditProfileSheet) }
@@ -209,7 +313,7 @@ internal fun ProfileHeaderSection(
                         if (uiState.isMe) {
                             Box(
                                 modifier = Modifier
-                                    .size(24.dp)
+                                    .size(22.dp)
                                     .clip(CircleShape)
                                     .background(colors.primary)
                                     .border(2.dp, colors.background, CircleShape),
@@ -219,7 +323,7 @@ internal fun ProfileHeaderSection(
                                     imageVector = Icons.Filled.Add,
                                     contentDescription = null,
                                     tint = colors.onPrimary,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                             }
                         }
@@ -233,8 +337,8 @@ internal fun ProfileHeaderSection(
             Text(
                 text = bioText,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.sp
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
                 ),
                 color = colors.textSecondary,
                 modifier = Modifier.padding(horizontal = 16.dp)
@@ -242,45 +346,60 @@ internal fun ProfileHeaderSection(
         }
 
         if (uiState.isMe) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                TikTokShortcutPill(
-                    icon = Icons.Rounded.Edit,
-                    label = "Sửa hồ sơ",
-                    accent = true,
-                    onClick = { onAction(ProfileAction.OpenEditProfileSheet) }
-                )
-                TikTokShortcutPill(
-                    icon = Icons.Rounded.AutoStories,
-                    label = "Studio",
-                    onClick = onOpenStudio
-                )
-                TikTokShortcutPill(
-                    icon = Icons.Rounded.Luggage,
-                    label = "Album chung",
-                    onClick = onOpenTrips
-                )
-                TikTokShortcutPill(
-                    icon = Icons.Rounded.Approval,
-                    label = "Dấu mộc",
-                    onClick = { onAction(ProfileAction.OpenStamps) }
-                )
-                TikTokShortcutPill(
-                    icon = Icons.Rounded.LocationOn,
-                    label = "Dấu chân",
-                    onClick = { onAction(ProfileAction.OpenFootprints) }
-                )
-                TikTokShortcutPill(
-                    icon = Icons.Filled.PersonAdd,
-                    label = "Thêm bạn",
-                    onClick = { onAction(ProfileAction.OpenAddFriend) }
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TikTokShortcutPill(
+                        icon = Icons.Rounded.Edit,
+                        label = "Sửa hồ sơ",
+                        accent = true,
+                        onClick = { onAction(ProfileAction.OpenEditProfileSheet) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    TikTokShortcutPill(
+                        icon = Icons.Rounded.AutoStories,
+                        label = "Studio",
+                        onClick = onOpenStudio,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CompactFeatureTile(
+                        icon = Icons.Rounded.Group,
+                        label = "Bạn bè",
+                        onClick = { onAction(ProfileAction.OpenFriends) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactFeatureTile(
+                        icon = Icons.Rounded.LocationOn,
+                        label = "Dấu chân",
+                        onClick = { onAction(ProfileAction.OpenFootprints) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactFeatureTile(
+                        icon = Icons.Rounded.Approval,
+                        label = "Dấu mộc",
+                        onClick = { onAction(ProfileAction.OpenStamps) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactFeatureTile(
+                        icon = Icons.Rounded.Luggage,
+                        label = "Album chung",
+                        onClick = onOpenTrips,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         } else {
             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -296,6 +415,46 @@ internal fun ProfileHeaderSection(
 }
 
 @Composable
+private fun CoverOverlayButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    loading: Boolean = false
+) {
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClickLabel = contentDescription, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.42f),
+            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.22f)),
+            modifier = Modifier.size(34.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = Color.White,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = contentDescription,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TikTokStatItem(
     value: String,
     label: String,
@@ -304,7 +463,7 @@ private fun TikTokStatItem(
     val colors = LokapTheme.colors
     Column(
         modifier = Modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(8.dp))
             .then(
                 if (onClick != null) {
@@ -313,14 +472,14 @@ private fun TikTokStatItem(
                     Modifier
                 }
             )
-            .padding(vertical = 4.dp, horizontal = 4.dp),
+            .padding(vertical = 2.dp, horizontal = 3.dp),
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.Center
     ) {
         Text(
             text = value,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 17.sp,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             ),
             color = colors.textPrimary
@@ -328,7 +487,7 @@ private fun TikTokStatItem(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 12.sp
+                fontSize = 11.sp
             ),
             color = colors.textSecondary
         )
@@ -340,40 +499,85 @@ private fun TikTokShortcutPill(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     accent: Boolean = false
 ) {
     val colors = LokapTheme.colors
     Surface(
-        shape = CircleShape,
+        shape = RoundedCornerShape(12.dp),
         color = if (accent) colors.primarySoft else colors.surfaceHigh,
         border = BorderStroke(
-            width = 0.8.dp,
-            color = if (accent) colors.primary.copy(alpha = 0.35f) else colors.outline.copy(alpha = 0.3f)
+            width = 0.7.dp,
+            color = if (accent) colors.primary.copy(alpha = 0.3f) else colors.outline.copy(alpha = 0.28f)
         ),
-        modifier = Modifier
-            .heightIn(min = 44.dp)
-            .clip(CircleShape)
+        modifier = modifier
+            .heightIn(min = 38.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (accent) colors.onPrimarySoft else colors.primary,
-                modifier = Modifier.size(16.dp)
+                tint = if (accent) colors.onPrimarySoft else colors.primaryText,
+                modifier = Modifier.size(15.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 ),
                 color = if (accent) colors.onPrimarySoft else colors.textPrimary,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactFeatureTile(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LokapTheme.colors
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceHigh.copy(alpha = 0.75f),
+        border = BorderStroke(0.7.dp, colors.outline.copy(alpha = 0.24f)),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClickLabel = "Mở $label", onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.primaryText,
+                modifier = Modifier.size(17.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = colors.textPrimary,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -516,7 +720,10 @@ internal fun ProfileNoteBottomSheetContent(
         focusedTextColor = colors.textPrimary,
         unfocusedTextColor = colors.textPrimary,
         focusedLabelColor = colors.primaryText,
-        unfocusedLabelColor = colors.textSecondary
+        unfocusedLabelColor = colors.textSecondary,
+        focusedPlaceholderColor = colors.textTertiary,
+        unfocusedPlaceholderColor = colors.textTertiary,
+        cursorColor = colors.primary
     )
 
     Column(

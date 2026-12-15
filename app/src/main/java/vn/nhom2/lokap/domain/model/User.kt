@@ -32,6 +32,7 @@ data class User(
     val displayName: String,
     val avatarUrl: String?,
     val bio: String = "",
+    val coverUrl: String? = null,
     val note: ProfileNote? = null
 )
 

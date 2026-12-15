@@ -39,6 +39,7 @@ internal object Fs {
     const val DISPLAY_NAME = "displayName"
     const val SEARCH_NAME = "searchName"
     const val AVATAR_URL = "avatarUrl"
+    const val COVER_URL = "coverUrl"
     const val BIO = "bio"
     const val NOTE = "note"
     const val NOTE_TEXT = "text"
@@ -157,6 +158,7 @@ internal fun DocumentSnapshot.toUser(): User? {
         displayName = getString(Fs.DISPLAY_NAME).orEmpty(),
         avatarUrl = getString(Fs.AVATAR_URL),
         bio = getString(Fs.BIO).orEmpty(),
+        coverUrl = getString(Fs.COVER_URL),
         note = parsedNote
     )
 }
