@@ -67,24 +67,3 @@ private fun placeKey(post: Post): String {
     val location = post.location
     return "${location.placeName.orEmpty().lowercase()}@${location.lat}:${location.lng}"
 }
-
-/** Địa danh suy ra từ bài đã tải (khi chưa có danh mục, hoặc ở bản đồ Hồ sơ). Ảnh bìa: nhiều cảm xúc nhất. */
-fun landmarksFromPosts(posts: List<Post>, now: Instant = Instant.now()): List<Landmark> = posts
-    .filter { it.location.level == LocationLevel.PLACE && it.sendState == PostSendState.SENT }
-    .mapNotNull { post -> post.location.landmarkId?.let { it to post } }
-    .groupBy({ it.first }, { it.second })
-    .mapNotNull { (id, group) ->
-        val cover = pickCover(group, now) ?: return@mapNotNull null
-        val location = cover.location
-        val name = location.placeName ?: return@mapNotNull null
-        val province = location.provinceCode ?: return@mapNotNull null
-        val lat = location.lat?.takeIf { it.isFinite() } ?: return@mapNotNull null
-        val lng = location.lng?.takeIf { it.isFinite() } ?: return@mapNotNull null
-        Landmark(
-            id = id, name = name, provinceCode = province, wardCode = location.wardCode,
-            lat = lat, lng = lng, coverUrl = cover.imageUrl,
-            coverAttribution = cover.author.displayName, postCount = group.size,
-            provinceName = location.provinceName.orEmpty(), wardName = location.wardName,
-            coverPostId = cover.id, coverReactionCount = cover.reactionTotal
-        )
-    }

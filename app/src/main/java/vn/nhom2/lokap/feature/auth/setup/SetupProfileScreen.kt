@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -38,6 +40,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -362,6 +365,21 @@ fun SetupProfileScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(start = 12.dp, top = 4.dp)
                             )
+                        } else if (uiState.needsBirthdayConfirmation) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .toggleable(
+                                        value = uiState.turnedThirteen,
+                                        role = Role.Checkbox,
+                                        onValueChange = { onAction(SetupProfileAction.ConfirmBirthday(it)) }
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = uiState.turnedThirteen, onCheckedChange = null,
+                                    modifier = Modifier.padding(horizontal = 12.dp))
+                                Text("Tôi xác nhận mình đã tròn 13 tuổi", style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary)
+                            }
                         } else {
                             Text(
                                 text = "Từ 13 tuổi",

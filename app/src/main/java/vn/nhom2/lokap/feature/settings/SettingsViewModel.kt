@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import vn.nhom2.lokap.core.designsystem.theme.ThemeManager
 import vn.nhom2.lokap.domain.model.AppSettingsData
 import vn.nhom2.lokap.domain.model.AccountContactData
@@ -40,7 +42,8 @@ class SettingsViewModel @Inject constructor(
     private val deviceSettings: DeviceSettingsRepository,
     private val appCache: AppCacheRepository,
     private val accountContacts: AccountContactRepository,
-    private val posts: PostRepository
+    /** Đếm / thử xoá nốt bài đang chờ trước khi đăng xuất. null trong test cũ. */
+    private val posts: PostRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -290,8 +293,17 @@ class SettingsViewModel @Inject constructor(
             SettingsAction.OpenLogoutDialog -> {
                 viewModelScope.launch {
                     // Đếm lỗi (Room hỏng): vẫn cho đăng xuất nhưng phải cảnh báo, vì đăng xuất xoá ảnh chờ gửi
-                    val unsent = runCatching { posts.unsentCount() }.getOrNull()
-                    _uiState.update { it.copy(showLogoutDialog = true, unsentCount = unsent) }
+                    val unsent = if (posts == null) 0 else runCatching { posts.unsentCount() }.getOrNull()
+                    // Báo trước những gì còn dở trên máy (ảnh chờ xoá xoá tiếp khi đăng nhập lại)
+                    val pending = runCatching { posts?.unsyncedPosts() }.getOrNull()
+                    _uiState.update {
+                        it.copy(
+                            showLogoutDialog = true,
+                            unsentCount = unsent,
+                            logoutPendingSends = pending?.pendingSends ?: 0,
+                            logoutPendingDeletes = pending?.pendingDeletes ?: 0
+                        )
+                    }
                 }
             }
 
@@ -304,9 +316,15 @@ class SettingsViewModel @Inject constructor(
             }
 
             SettingsAction.ConfirmLogout -> {
-                _uiState.update { it.copy(showLogoutDialog = false) }
+                if (_uiState.value.isLoggingOut) return
+                _uiState.update { it.copy(showLogoutDialog = false, isLoggingOut = true) }
                 viewModelScope.launch {
-                    auth.logout()
+                    // Rời màn Cài đặt giữa chừng vẫn phải đăng xuất xong (không thì người dùng tưởng đã thoát)
+                    withContext(NonCancellable) {
+                        // Còn mạng thì xoá xong luôn; không được thì yêu cầu xoá được giữ cho lần đăng nhập sau
+                        posts?.flushPendingDeletes()
+                        auth.logout()
+                    }
                     _effects.send(SettingsEffect.NavigateToLogin)
                 }
             }
@@ -386,6 +404,7 @@ class SettingsViewModel @Inject constructor(
                         deletePasswordInput = ""
                     )
                 }
+                auth.deletionWarning?.let { _effects.send(SettingsEffect.ShowMessage(it)) }
                 _effects.send(SettingsEffect.NavigateToLogin)
             },
             onFailure = { error ->

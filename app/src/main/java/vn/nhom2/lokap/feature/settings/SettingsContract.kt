@@ -32,6 +32,11 @@ data class SettingsUiState(
     val hasCameraPermission: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val showLogoutDialog: Boolean = false,
+    /** Ảnh đang chờ gửi (sẽ huỷ) và đang chờ xoá (xoá tiếp khi đăng nhập lại) lúc mở hộp thoại Đăng xuất. */
+    val logoutPendingSends: Int = 0,
+    val logoutPendingDeletes: Int = 0,
+    /** Đã bấm Đăng xuất, đang chờ xoá nốt bài (tối đa vài giây): chặn bấm lần hai. */
+    val isLoggingOut: Boolean = false,
     /** Số ảnh chưa gửi khi mở hộp thoại đăng xuất; khác 0 thì hỏi "Đợi gửi xong" hay bỏ. null = không đếm được. */
     val unsentCount: Int? = 0,
     val showDeleteAccountDialog: Boolean = false,

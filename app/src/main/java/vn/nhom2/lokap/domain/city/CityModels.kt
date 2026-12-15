@@ -99,7 +99,9 @@ data class HistoryContent(
     val originalAuthor: String = "",
     val source: String = "",
     val edition: Edition = Edition.ORIGINAL,
-    val allowReshoot: Boolean = true
+    val allowReshoot: Boolean = true,
+    /** Người góp báo "nơi này đã đổi tên / đóng cửa" (Đợt 4b); người duyệt đọc rồi sửa hồ sơ nơi. */
+    val placeNote: String = ""
 ) {
     /** Lỗi đầu tiên cần sửa, null khi gửi được. */
     fun problem(thisYear: Int): String? = years.problem(thisYear) ?: when {
@@ -108,6 +110,7 @@ data class HistoryContent(
         originalAuthor.length > AUTHOR_MAX -> "Tên tác giả gốc tối đa $AUTHOR_MAX ký tự"
         source.isBlank() -> "Ghi nguồn ảnh (ví dụ: ảnh tự chụp, album gia đình)"
         source.length > SOURCE_MAX -> "Nguồn tối đa $SOURCE_MAX ký tự"
+        placeNote.length > PLACE_NOTE_MAX -> "Ghi chú về nơi tối đa $PLACE_NOTE_MAX ký tự"
         else -> null
     }
 
@@ -117,6 +120,7 @@ data class HistoryContent(
         const val AUTHOR_MAX = 100
         const val SOURCE_MAX = 200
         const val NOTE_MAX = 300
+        const val PLACE_NOTE_MAX = 200
     }
 }
 

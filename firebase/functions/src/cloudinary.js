@@ -50,46 +50,74 @@ export function deleteBatches(publicIds) {
 }
 
 /**
- * Admin API client for deleting image/upload assets (basic auth key:secret). Only the HTTP status is
+ * Admin API client for deleting image/upload and video/upload (voice) assets (basic auth key:secret). Only the HTTP status is
  * kept from a failed call: Cloudinary error bodies can echo public ids, which contain uids.
  */
 export function createCloudinaryAdmin({ cloudName, apiKey, apiSecret }, { fetch = globalThis.fetch } = {}) {
-  const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/resources/image/upload`;
+  const base = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/resources`;
+  // Ảnh ở "image"; voice kèm ảnh ở "video" (Cloudinary xếp audio vào loại video).
+  const endpointFor = (resourceType) => {
+    if (resourceType !== 'image' && resourceType !== 'video') throw new Error('Unsupported Cloudinary resource type');
+    return `${base}/${resourceType}/upload`;
+  };
   const authorization = `Basic ${Buffer.from(`${apiKey}:${apiSecret}`).toString('base64')}`;
 
-  async function remove(params) {
+  async function remove(params, resourceType) {
+    const endpoint = endpointFor(resourceType);
     // invalidate=true also purges CDN copies, so a deleted account's photos stop loading soon after.
     params.set('invalidate', 'true');
     const response = await fetch(`${endpoint}?${params}`, { method: 'DELETE', headers: { authorization } });
     if (!response.ok) throw new Error(`Cloudinary delete answered HTTP ${response.status}`);
-    return response.json();
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      throw new Error('Invalid Cloudinary delete response');
+    }
+    // A 2xx response alone does not confirm deletion. Keep asset identifiers out of errors.
+    const states = result?.deleted;
+    if (result?.error || !states || typeof states !== 'object' || Array.isArray(states) ||
+        Object.values(states).some((state) => state !== 'deleted' && state !== 'not_found') ||
+        (result.partial !== undefined && typeof result.partial !== 'boolean')) {
+      throw new Error('Invalid Cloudinary delete response');
+    }
+    return result;
   }
 
-  const deletedIn = (result) => Object.values(result?.deleted ?? {}).filter((state) => state === 'deleted').length;
+  const deletedIn = (result) => Object.values(result.deleted).filter((state) => state === 'deleted').length;
 
   return {
     /** Deletes the given public ids; returns how many Cloudinary reports as deleted (missing ones are fine). */
-    async deleteByPublicIds(publicIds) {
+    async deleteByPublicIds(publicIds, resourceType = 'image') {
+      endpointFor(resourceType);
       let deleted = 0;
       for (const batch of deleteBatches([...new Set(publicIds)])) {
         const params = new URLSearchParams();
         for (const id of batch) params.append('public_ids[]', id);
-        deleted += deletedIn(await remove(params));
+        const result = await remove(params, resourceType);
+        if (result.partial || result.next_cursor || batch.some((id) => !Object.hasOwn(result.deleted, id))) {
+          throw new Error('Incomplete Cloudinary delete response');
+        }
+        deleted += deletedIn(result);
       }
       return deleted;
     },
 
-    /** Deletes every image whose public id starts with `prefix`, following next_cursor while partial. */
-    async deleteByPrefix(prefix) {
+    /** Deletes every asset of `resourceType` whose public id starts with `prefix`, following next_cursor while partial. */
+    async deleteByPrefix(prefix, resourceType = 'image') {
+      endpointFor(resourceType);
       let deleted = 0;
       let cursor = null;
       for (let page = 0; page < MAX_PREFIX_PAGES; page++) {
         const params = new URLSearchParams({ prefix });
         if (cursor) params.set('next_cursor', cursor);
-        const result = await remove(params);
+        const result = await remove(params, resourceType);
         deleted += deletedIn(result);
-        cursor = result?.next_cursor ?? null;
-        if (!result?.partial || !cursor) return deleted;
+        cursor = result.next_cursor;
+        if (!result.partial && !cursor) return deleted;
+        if (!result.partial || typeof cursor !== 'string' || !cursor.trim()) {
+          throw new Error('Incomplete Cloudinary prefix delete response');
+        }
       }
       throw new Error('Cloudinary prefix delete did not finish');
     }

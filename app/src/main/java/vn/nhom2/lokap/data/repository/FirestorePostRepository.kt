@@ -23,6 +23,9 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import vn.nhom2.lokap.data.worker.canUploadAs
 import vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH
+import vn.nhom2.lokap.domain.model.POST_VOICE_MAX_MS
+import vn.nhom2.lokap.domain.model.POST_VOICE_MIN_MS
+import vn.nhom2.lokap.domain.model.limitPostCaption
 import vn.nhom2.lokap.data.local.ReportedPostStore
 import vn.nhom2.lokap.data.location.ProvinceCatalog
 import javax.inject.Provider
@@ -33,7 +36,9 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -50,6 +55,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
@@ -58,6 +64,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import vn.nhom2.lokap.data.remote.RelayClient
 import vn.nhom2.lokap.core.image.ImageProcessor
 import vn.nhom2.lokap.core.image.StampRenderer
 import vn.nhom2.lokap.core.notifications.PushTrigger
@@ -87,6 +99,7 @@ import vn.nhom2.lokap.domain.repository.AppException
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.PostDraft
 import vn.nhom2.lokap.domain.repository.PostRepository
+import vn.nhom2.lokap.domain.repository.UnsyncedPosts
 
 /** Số cảm xúc theo emoji, lưu trong Room dạng JSON. */
 @Serializable
@@ -95,8 +108,8 @@ internal data class ReactionCount(val emoji: String, val count: Int)
 /**
  * Bài đăng trên Firestore, ảnh trên Cloudinary, cache bằng Room.
  * Đọc: truy vấn khớp đúng Security Rules (rules không lọc hộ, truy vấn sai là bị từ chối cả danh sách):
- * - feed Bạn bè: `viewerIds array-contains uid` + `status == active`;
- * - Khám phá: `audience == public` + `status == active` + `publicVisibleAt <= giờ hiện tại`.
+ * - feed Bạn bè theo từng tác giả và mốc kết bạn: `viewerIds array-contains uid` + `status == active`;
+ * - Khám phá theo nhóm tác giả chưa bị chặn: `audience == public` + `status == active` + `publicVisibleAt <= giờ hiện tại`.
  * Ghi: tạo bài ở UploadPostWorker (upload Cloudinary → ghi Firestore), sửa/xoá/cảm xúc/báo cáo ghi thẳng.
  * Đăng lại: `posts/{id}/reposts/{uid}`; feed bạn bè hỏi nhóm "reposts" theo uid của mình + bạn bè.
  */
@@ -113,17 +126,21 @@ class FirestorePostRepository @Inject constructor(
     private val imageProcessor: ImageProcessor,
     private val refreshThrottles: RefreshThrottles,
     private val push: PushTrigger,
-    private val reportedPosts: ReportedPostStore
+    private val reportedPosts: ReportedPostStore,
+    private val relay: RelayClient? = null
 ) : PostRepository, PostUploader {
 
     private val db: FirebaseFirestore get() = dbLazy.get()
     private val posts get() = db.collection(Fs.POSTS)
     private val mutations = PostMutationLocks()
+    private val flushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // Ngăn một lượt tải feed đã bắt đầu trước khi xoá chèn lại bài vừa được xác nhận xoá.
     private val cacheWrites = Mutex()
     private val removedIds = LinkedHashSet<String>()
     @Volatile private var resumedUploadsFor: String? = null
+    @Volatile private var ownHistorySyncedFor: String? = null
     private val json = Json { ignoreUnknownKeys = true }
+    private val publicMargin = PublicCutoffMargin()
 
     private val currentUid: Flow<String?> = auth.currentUser.map { it?.id }.distinctUntilChanged()
 
@@ -143,6 +160,10 @@ class FirestorePostRepository @Inject constructor(
     override val friendFeed: Flow<List<Post>> = dao.observeFriendFeed().visiblePosts(friendFeed = true)
 
     override val publicPosts: Flow<List<Post>> = dao.observePublicFeed().visiblePosts()
+
+    override val ownPosts: Flow<List<Post>> = currentUid.flatMapLatest { uid ->
+        if (uid == null) flowOf(emptyList()) else dao.observeByAuthor(uid).visiblePosts()
+    }
 
     // Chưa có collection "đã lưu"
     override val savedPosts: Flow<List<Post>> = flowOf(emptyList())
@@ -273,18 +294,13 @@ class FirestorePostRepository @Inject constructor(
             // Chưa ghi fingerprint thành công, lần làm mới sau sẽ thử lại.
         }
 
-        // Chỉ giữ bài của mình + bạn hiện tại: người đã huỷ kết bạn mà viewerIds còn tên mình (rút tên lỗi lúc
-        // mất mạng, máy bên kia đăng bài khi chưa biết đã hết là bạn) cũng không hiện ở feed Bạn bè nữa
-        val authors = friendIds.toSet() + me.id
-        val friend = posts
-            .whereArrayContains(Fs.VIEWER_IDS, me.id)
-            .whereEqualTo(Fs.STATUS, Fs.ACTIVE)
-            .orderBy(Fs.CREATED_AT, Query.Direction.DESCENDING)
-            .limit(FEED_LIMIT)
-            .get().await().documents
-            .filter { it.getString(Fs.AUTHOR_ID) in authors }
-        val public = publicVisible(posts.whereEqualTo(Fs.AUDIENCE, AUDIENCE_PUBLIC))
-            .filterNot { it.getString(Fs.AUTHOR_ID) in blocked }
+        // viewerIds có thể chưa kịp dọn. Mỗi truy vấn phải chứng minh cả quan hệ và mốc kết bạn.
+        // Đọc vài bài mỗi người rồi chỉ đọc thêm ở người còn bài trong trang (không đọc đủ 50 bài × số bạn).
+        val authors = friends.since + (me.id to null)
+        val friend = newestAcross<DocumentSnapshot>(authors.keys, FEED_LIMIT.toInt(), FEED_FIRST_PAGE, { it.createdMillis() }) { author, after, size ->
+            viewerPosts(me.id, author, authors[author], size.toLong(), after)
+        }
+        val public = publicPage(me.id, blocked, FEED_LIMIT).docs
 
         storeServerPosts(friend, me.id, inFriendFeed = true)
         storeServerPosts(public, me.id, inPublicFeed = true)
@@ -298,6 +314,41 @@ class FirestorePostRepository @Inject constructor(
             throw e
         } catch (_: Exception) {
         }
+        // Bản đồ hiện mọi ảnh của mình, không chỉ những ảnh còn trong 50 bài mới nhất của feed
+        try {
+            syncOwnHistory(me.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Mỗi phiên tải 1 lần toàn bộ bài của mình (từng trang 100 bài). Bài cũ đã rời feed vẫn nằm trong Room
+     * để bản đồ / album vùng tìm lại được; bài đã bị xoá ở máy khác thì bỏ khỏi máy.
+     */
+    private suspend fun syncOwnHistory(me: String) {
+        // Gắn với lượt dọn máy: đăng xuất rồi vào lại cùng tài khoản (Room đã trống) thì tải lại lịch sử
+        val key = "$me#${localCache.generation}"
+        if (ownHistorySyncedFor == key) return
+        val startedAt = System.currentTimeMillis()
+        val mine = posts.whereEqualTo(Fs.AUTHOR_ID, me).orderBy(Fs.CREATED_AT, Query.Direction.DESCENDING)
+        val seen = ArrayList<String>()
+        var cursor: DocumentSnapshot? = null
+        repeat(OWN_HISTORY_MAX_PAGES) {
+            val page = (cursor?.let { mine.startAfter(it) } ?: mine).limit(USER_POSTS_LIMIT).get(Source.SERVER).await().documents
+            if (auth.currentUser.value?.id != me) return
+            storeServerPosts(page, me)
+            seen += page.filterNot { it.getString(Fs.STATUS) == SERVER_DELETING }.map { it.id }
+            if (page.size < USER_POSTS_LIMIT) {
+                // Đủ cả lịch sử: bài đã gửi trước lúc bắt đầu mà server không còn thì xoá khỏi máy
+                dao.deleteStaleOwnPosts(me, startedAt - OWN_HISTORY_GRACE.inWholeMilliseconds, seen)
+                ownHistorySyncedFor = key
+                return
+            }
+            cursor = page.last()
+        }
+        ownHistorySyncedFor = key
     }
 
     /** Lượt đăng lại mới nhất của mình + bạn bè (mỗi ảnh giữ lượt mới nhất), kèm bài và người đăng lại. */
@@ -351,6 +402,9 @@ class FirestorePostRepository @Inject constructor(
     }
 
     private fun DocumentSnapshot.repostedPostId(): String? = reference.parent.parent?.id
+
+    private fun DocumentSnapshot.createdMillis(): Long =
+        getTimestamp(Fs.CREATED_AT, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L
 
     /** Đọc từng bài song song; bài không còn, bị ẩn hoặc không còn quyền xem thì bỏ qua. */
     private suspend fun fetchPosts(ids: List<String>): List<DocumentSnapshot> = coroutineScope {
@@ -415,15 +469,9 @@ class FirestorePostRepository @Inject constructor(
                 return@appCall
             }
             // Người lạ chỉ thấy bài public đã tới giờ; bạn bè thấy thêm bài có mình trong viewerIds
-            val asViewer = if (userId !in state.friends.since) emptyList() else posts.whereEqualTo(Fs.AUTHOR_ID, userId)
-                .whereArrayContains(Fs.VIEWER_IDS, me.id)
-                .whereEqualTo(Fs.STATUS, Fs.ACTIVE)
-                .orderBy(Fs.CREATED_AT, Query.Direction.DESCENDING)
-                .limit(USER_POSTS_LIMIT)
-                .get().await().documents
-            val asPublic = publicVisible(
-                posts.whereEqualTo(Fs.AUTHOR_ID, userId).whereEqualTo(Fs.AUDIENCE, AUDIENCE_PUBLIC)
-            )
+            val asViewer = if (userId !in state.friends.since) emptyList()
+                else viewerPosts(me.id, userId, state.friends.since[userId], USER_POSTS_LIMIT)
+            val asPublic = publicPage(me.id, state.excluded, USER_POSTS_LIMIT, author = userId).docs
             (asViewer + asPublic).distinctBy { it.id }
         }
         storeServerPosts(docs, me.id)
@@ -435,14 +483,12 @@ class FirestorePostRepository @Inject constructor(
     override suspend fun refreshLandmarkPosts(landmarkId: String): Result<Unit> = appCall {
         val me = requireMe()
         val blocked = graph.blockedIds(me.id)
-        // Rules chỉ cho truy vấn bài public đã tới giờ → mọi người nhận cùng một tập bài, cùng ảnh bìa
-        val docs = publicVisible(
-            posts.whereEqualTo(Fs.LANDMARK_ID, landmarkId).whereEqualTo(Fs.AUDIENCE, AUDIENCE_PUBLIC),
-            limit = LANDMARK_POSTS_LIMIT
-        ).filterNot { it.getString(Fs.AUTHOR_ID) in blocked }
+        // Chỉ ảnh công khai đã tới giờ của tác giả không bị chặn mới có thể làm ảnh bìa.
+        val page = publicPage(me.id, blocked, LANDMARK_POSTS_LIMIT, Fs.LANDMARK_ID, landmarkId)
+        val docs = page.docs
         storeServerPosts(docs, me.id)
-        if (docs.size < LANDMARK_POSTS_LIMIT.toInt()) {
-            dao.deleteStaleByLandmark(landmarkId, me.id, docs.map { it.id })
+        if (!page.full && auth.currentUser.value?.id == me.id) {
+            dao.deleteStaleByLandmark(landmarkId, me.id, page.cutoff, docs.map { it.id })
         }
     }
 
@@ -453,15 +499,14 @@ class FirestorePostRepository @Inject constructor(
         val me = requireMe()
         val ward = level.equals(LEVEL_WARD, ignoreCase = true)
         val blocked = graph.blockedIds(me.id)
-        val all = publicVisible(
-            posts.whereEqualTo(if (ward) Fs.WARD_CODE else Fs.PROVINCE_CODE, code).whereEqualTo(Fs.AUDIENCE, AUDIENCE_PUBLIC),
-            limit = limit
-        )
-        val docs = all.filterNot { it.getString(Fs.AUTHOR_ID) in blocked }
+        val page = publicPage(me.id, blocked, limit, if (ward) Fs.WARD_CODE else Fs.PROVINCE_CODE, code)
+        val docs = page.docs
         storeServerPosts(docs, me.id)
-        val hasMore = all.size >= limit.toInt()
+        val hasMore = page.full
         // Có đủ cả vùng thì mới biết bài nào đã mất (đang cắt theo limit thì bài ngoài trang vẫn có thể còn)
-        if (!hasMore) dao.deleteStaleByRegion(code, ward, me.id, docs.map { it.id })
+        if (!hasMore && auth.currentUser.value?.id == me.id) {
+            dao.deleteStaleByRegion(code, ward, me.id, page.cutoff, docs.map { it.id })
+        }
         hasMore
     }
 
@@ -472,17 +517,11 @@ class FirestorePostRepository @Inject constructor(
         val me = requireMe()
         val oldest = dao.oldestPublicFeedVisibleAt() ?: return@appCall false
         val blocked = graph.blockedIds(me.id)
-        // Cùng index với feed công khai (audience, status, publicVisibleAt). Mốc < bài cũ nhất đã hiện nên
-        // luôn trước giờ server: rules (publicVisibleAt <= request.time) cho phép.
-        val all = posts
-            .whereEqualTo(Fs.AUDIENCE, AUDIENCE_PUBLIC)
-            .whereEqualTo(Fs.STATUS, Fs.ACTIVE)
-            .whereLessThan(Fs.PUBLIC_VISIBLE_AT, Timestamp(Date(oldest)))
-            .orderBy(Fs.PUBLIC_VISIBLE_AT, Query.Direction.DESCENDING)
-            .limit(limit)
-            .get().await().documents
-        storeServerPosts(all.filterNot { it.getString(Fs.AUTHOR_ID) in blocked }, me.id, inPublicFeed = true)
-        all.size >= limit.toInt()
+        // Rules không cho truy vấn bài public bỏ điều kiện tác giả (14/12): đi đúng đường của trang đầu
+        // (relay public-authors, hoặc từng nhóm tác giả), chỉ lùi mốc về trước bài cũ nhất đang có.
+        val page = publicPage(me.id, blocked, limit, before = oldest - 1)
+        storeServerPosts(page.docs, me.id, inPublicFeed = true)
+        page.full
     }
 
     override suspend fun setPostLandmark(postId: String, landmark: Landmark?): Result<Unit> = appCall {
@@ -563,6 +602,7 @@ class FirestorePostRepository @Inject constructor(
         val postId = UUID.randomUUID().toString()
         // Ghi file mới đã xoay, cắt vuông, thu nhỏ và KHÔNG có EXIF (không lộ toạ độ GPS trong ảnh)
         // Đọc lúc chụp (EXIF) trước khi ghi file mới: ảnh thư viện chụp hôm trước không ghi thành "vừa chụp"
+        // Ảnh đã vẽ khung/dấu không còn EXIF: giờ chụp đọc từ ảnh gốc
         val (prepared, capturedAt) = withContext(Dispatchers.Default) {
             val source = File(draft.imagePath)
             val style = draft.decoration
@@ -575,8 +615,21 @@ class FirestorePostRepository @Inject constructor(
                 )
             } to shotAt
         }
+        // Voice: chép vào cùng thư mục chờ gửi (bản ghi gốc ở cache, máy có thể dọn bất cứ lúc nào)
+        val voiceDuration = draft.audioDurationMs?.coerceAtMost(POST_VOICE_MAX_MS)?.takeIf { it >= POST_VOICE_MIN_MS }
+        val voice = if (draft.audioPath != null && voiceDuration != null) {
+            withContext(Dispatchers.IO) {
+                File(draft.audioPath).takeIf { it.isFile && it.length() > 0 }
+                    ?.copyTo(File(localCache.pendingImagesDir, "$postId.m4a"), overwrite = true)
+            } ?: run {
+                // Bản ghi đã mất (máy dọn cache): báo người dùng, không lặng lẽ gửi mỗi ảnh
+                prepared.delete()
+                throw AppException("Không tìm thấy bản ghi âm. Ghi lại hoặc bỏ voice rồi gửi.")
+            }
+        } else null
         if (auth.currentUser.value?.id != me.id) {
             prepared.delete()
+            voice?.delete()
             throw AppException("Phiên đăng nhập đã thay đổi", AppException.Reason.NOT_SIGNED_IN)
         }
         val now = System.currentTimeMillis()
@@ -591,7 +644,7 @@ class FirestorePostRepository @Inject constructor(
                 imagePath = "",
                 localImagePath = prepared.absolutePath,
                 remoteImageUrl = null,
-                caption = draft.caption?.trim()?.take(POST_CAPTION_MAX_LENGTH)?.ifEmpty { null },
+                caption = draft.caption?.trim()?.limitPostCaption()?.ifEmpty { null },
                 audience = draft.audience.name,
                 locationLevel = draft.location.level.name,
                 provinceCode = draft.location.provinceCode,
@@ -615,7 +668,9 @@ class FirestorePostRepository @Inject constructor(
                 pendingRecipientId = draft.recipientId,
                 pendingExactLat = draft.exactLocation?.lat,
                 pendingExactLng = draft.exactLocation?.lng,
-                pendingAccuracyM = draft.exactLocation?.accuracyM
+                pendingAccuracyM = draft.exactLocation?.accuracyM,
+                localAudioPath = voice?.absolutePath,
+                audioDurationMs = voiceDuration.takeIf { voice != null }
             )
         )
         enqueueUpload(postId, ExistingWorkPolicy.KEEP)
@@ -625,18 +680,23 @@ class FirestorePostRepository @Inject constructor(
     override suspend fun retrySend(postId: String) = mutations.run(postId) {
         val local = dao.getById(postId) ?: return@run
         if (local.authorId != auth.currentUser.value?.id || local.sendState != PostSendState.FAILED.name) return@run
+        // Card đã báo "mất ghi âm": gửi lại nghĩa là gửi ảnh không kèm voice
+        if (local.isVoiceLost()) dao.dropVoice(postId)
         dao.updateSendState(postId, PostSendState.PENDING.name)
         enqueueUpload(postId, ExistingWorkPolicy.REPLACE)
     }
 
     override suspend fun updateCaption(postId: String, caption: String?): Result<Unit> = appCall {
         val clean = caption?.trim()?.ifEmpty { null }
-        if (clean != null && clean.length > 60) throw AppException("Lời nhắn tối đa 60 ký tự")
         mutations.run(postId) {
             val me = requireMe()
             val local = dao.getById(postId)
             if (local != null && local.authorId != me.id) throw AppException("Chỉ sửa được bài của bạn")
             if (local?.sendState == DELETING) throw AppException("Bài đang chờ xoá")
+            if (clean != null && clean != clean.limitPostCaption()) {
+                if (clean == local?.caption) return@run // Chú thích dài từ bản cũ, không thay đổi.
+                throw AppException("Lời nhắn tối đa $POST_CAPTION_MAX_LENGTH ký tự")
+            }
             if (local == null || local.sendState == PostSendState.SENT.name) {
                 posts.document(postId).update(Fs.CAPTION, clean).await()
             }
@@ -645,13 +705,14 @@ class FirestorePostRepository @Inject constructor(
         }
     }
 
-    override suspend fun deletePost(postId: String): Result<Unit> = appCall {
+    override suspend fun deletePost(postId: String): Result<Unit> = deletePostAndCheckImage(postId).map { Unit }
+
+    override suspend fun deletePostAndCheckImage(postId: String): Result<Boolean> = appCall {
         mutations.run(postId) {
             val me = requireMe()
             val local = dao.getById(postId)
             if (local == null) {
-                db.deletePostTree(posts.document(postId))
-                return@run
+                return@run db.deletePostTree(posts.document(postId), cloudinary)
             }
             if (local.authorId != me.id) throw AppException("Chỉ xoá được bài của bạn")
             // Ghi ý định xoá trước khi hủy tác vụ gửi. Cả worker và lần làm mới đều có thể tiếp tục.
@@ -672,16 +733,21 @@ class FirestorePostRepository @Inject constructor(
     }
 
     /** Chỉ bỏ bản trên máy sau khi chắc chắn bài không còn trên máy chủ. Gọi dưới khoá của bài. */
-    private suspend fun finishDeletion(local: PostEntity) {
+    private suspend fun finishDeletion(local: PostEntity): Boolean {
         if (requireMe().id != local.authorId) throw AppException("Phiên đăng nhập đã thay đổi")
         val ref = posts.document(local.id)
         val snapshot = ref.get(Source.SERVER).await()
         if (snapshot.metadata.hasPendingWrites()) throw IOException("Bài đang chờ máy chủ xác nhận")
-        if (snapshot.exists()) {
+        val imageDeleted = if (snapshot.exists()) {
             if (snapshot.getString(Fs.AUTHOR_ID) != local.authorId) throw AppException("Chỉ xoá được bài của bạn")
-            db.deletePostTree(ref)
+            db.deletePostTree(ref, cloudinary)
+        } else {
+            // Bài gửi lỗi sau khi đã tải ảnh/voice lên: dọn file trong thư mục của mình (không có thì thôi)
+            discardUpload(local.id)
+            true
         }
         removeLocal(local)
+        return imageDeleted
     }
 
     private suspend fun retryPendingDeletes(uid: String) {
@@ -695,9 +761,61 @@ class FirestorePostRepository @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 // Mất mạng thì dừng vòng lặp, vẫn cho đọc các bài khác đã lưu trên máy.
-                if (e.isRetryable()) break
+                if (e.isRetryable()) return
             }
         }
+        // Yêu cầu xoá còn dở từ trước lần đăng xuất (Room đã bị dọn, chỉ còn id bài)
+        for (id in localCache.pendingServerDeletes(uid)) {
+            try {
+                mutations.run(id) { finishServerOnlyDeletion(uid, id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Mất mạng, hoặc vừa đăng xuất/đổi tài khoản giữa chừng: giữ yêu cầu xoá cho lần sau
+                if (e.isRetryable() || auth.currentUser.value?.id != uid) return
+                // Lỗi không thử lại được (không còn quyền…): bỏ, không lặp mãi
+                localCache.forgetPendingDelete(uid, id)
+            }
+        }
+    }
+
+    /** Xoá bài chỉ còn id trong hàng chờ của tài khoản (không còn bản trong Room). Gọi dưới khoá của bài. */
+    private suspend fun finishServerOnlyDeletion(uid: String, id: String) {
+        if (requireMe().id != uid) return
+        val ref = posts.document(id)
+        val snapshot = ref.get(Source.SERVER).await()
+        if (snapshot.exists()) {
+            if (snapshot.getString(Fs.AUTHOR_ID) == uid) db.deletePostTree(ref, cloudinary)
+        }
+        localCache.forgetPendingDelete(uid, id)
+        cacheWrites.withLock {
+            removedIds.add(id)
+            dao.deleteById(id)
+        }
+    }
+
+    override suspend fun unsyncedPosts(): UnsyncedPosts {
+        val me = auth.currentUser.value?.id ?: return UnsyncedPosts()
+        return UnsyncedPosts(
+            pendingSends = dao.unsentCount(me),
+            pendingDeletes = dao.pendingDeletes(me).size + localCache.pendingServerDeletes(me).size
+        )
+    }
+
+    override suspend fun flushPendingDeletes() {
+        val me = auth.currentUser.value?.id ?: return
+        // Gọi relay là lệnh chặn luồng (tới ~80 giây khi mạng chập chờn), huỷ coroutine không ngắt được nó.
+        // Chạy tách khỏi người gọi và chỉ chờ tối đa FLUSH_TIMEOUT: đăng xuất không bị treo; phần chưa xong
+        // dừng ở điểm chờ kế tiếp và vẫn nằm trong hàng chờ cho lần đăng nhập sau.
+        val job = flushScope.launch {
+            try {
+                retryPendingDeletes(me)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        if (withTimeoutOrNull(FLUSH_TIMEOUT) { job.join() } == null) job.cancel()
     }
 
     override suspend fun toggleReaction(postId: String, emoji: String): Result<Unit> = appCall {
@@ -811,33 +929,58 @@ class FirestorePostRepository @Inject constructor(
                         existing.reference.update(Fs.CAPTION, latest.caption).await()
                     }
                     dao.markSent(postId, existing.getString(Fs.IMAGE_PUBLIC_ID).orEmpty(),
-                        existing.getString(Fs.IMAGE_URL), existing.getTimestamp(Fs.PUBLIC_VISIBLE_AT)?.toDate()?.time)
+                        existing.getString(Fs.IMAGE_URL), existing.getTimestamp(Fs.PUBLIC_VISIBLE_AT)?.toDate()?.time,
+                        existing.getString(Fs.AUDIO_URL))
                     deleteLocalImage(latest.localImagePath)
+                    deleteLocalImage(latest.localAudioPath)
                 }
                 (existing.get(Fs.VIEWER_IDS) as? List<*>)?.filterIsInstance<String>().orEmpty()
             } else {
                 // Một bài đã gửi và bị xoá trên máy khác không được tạo lại khi thử bù thông báo.
                 if (local.sendState != PostSendState.PENDING.name) return UploadOutcome.DONE
                 val file = local.localImagePath?.let(::File)?.takeIf { it.exists() } ?: return UploadOutcome.FAILED
+                // Voice đã ghi nhưng file chờ gửi mất: dừng (card báo mất ghi âm), không gửi mỗi ảnh như thể thành công
+                if (local.audioDurationMs != null && local.localAudioPath?.let(::File)?.exists() != true) {
+                    dao.markVoiceLost(postId)
+                    return UploadOutcome.FAILED
+                }
                 if (auth.currentUser.value?.id != me.id) return UploadOutcome.DONE
+                val direct = local.audience == Audience.DIRECT.name
+                val recipient = if (direct) {
+                    local.pendingRecipientId?.takeUnless { it.isBlank() || it == me.id } ?: return UploadOutcome.FAILED
+                } else null
+                // Bài riêng: hết là bạn thì dừng TRƯỚC khi tải ảnh lên (không để file mồ côi trên Cloudinary)
+                if (recipient != null && recipient !in graph.currentRelations(me.id).friends.since) return UploadOutcome.FAILED
                 val image = cloudinary.uploadPostImage(file, me.id, postId)
+                // Voice sau ảnh, cùng public_id (overwrite=false: chạy lại trả file cũ).
+                val audio = local.localAudioPath?.let(::File)?.takeIf { it.exists() && local.audioDurationMs != null }
+                    ?.let { cloudinary.uploadPostAudio(it, me.id, postId) }
                 if (auth.currentUser.value?.id != me.id) return UploadOutcome.DONE
                 val current = graph.currentRelations(me.id)
-                val ids = if (local.audience == Audience.DIRECT.name) {
-                    val recipient = local.pendingRecipientId?.takeUnless { it.isBlank() || it == me.id }
-                        ?: return UploadOutcome.FAILED
-                    if (recipient !in current.friends.since) return UploadOutcome.FAILED
+                val ids = if (recipient != null) {
+                    if (recipient !in current.friends.since) {
+                        // Huỷ kết bạn trong lúc đang tải: bài không được tạo nên dọn luôn file vừa tải
+                        discardUpload(postId)
+                        return UploadOutcome.FAILED
+                    }
                     listOf(me.id, recipient)
                 } else {
-                    listOf(me.id) + current.friends.ids
+                    // Chỉ những người đã là bạn lúc bấm Gửi (bài soạn lúc mất mạng không tới bạn kết sau đó)
+                    viewersAtCompose(me.id, current.friends.since.mapValues { it.value?.toDate()?.time }, local.createdAt)
                 }
                 // Tên/ảnh tác giả lấy từ hồ sơ trên server: rules từ chối bản chụp lệch hồ sơ (chống giả danh)
                 val author = graph.serverProfile(me.id)?.toAuthorMap() ?: return UploadOutcome.RETRY
-                val outcome = mutations.run(postId) {
-                    val latest = dao.getById(postId) ?: return@run UploadOutcome.DONE
-                    if (latest.sendState != PostSendState.PENDING.name || latest.authorId != me.id ||
-                        auth.currentUser.value?.id != me.id) return@run UploadOutcome.DONE
-                    commitPost(latest, image, me, author, ids)
+                val outcome = try {
+                    mutations.run(postId) {
+                        val latest = dao.getById(postId) ?: return@run UploadOutcome.DONE
+                        if (latest.sendState != PostSendState.PENDING.name || latest.authorId != me.id ||
+                            auth.currentUser.value?.id != me.id) return@run UploadOutcome.DONE
+                        commitPost(latest, image, audio, me, author, ids)
+                    }
+                } catch (e: Exception) {
+                    // Rules từ chối bài riêng (vừa huỷ kết bạn / chặn giữa lúc kiểm tra và ghi): bài không tồn tại
+                    if (recipient != null && e.isPermissionDenied) discardUpload(postId)
+                    throw e
                 }
                 if (outcome != UploadOutcome.DONE) return outcome
                 ids
@@ -861,6 +1004,7 @@ class FirestorePostRepository @Inject constructor(
     private suspend fun commitPost(
         entity: PostEntity,
         image: UploadedImage,
+        audio: UploadedImage?,
         me: User,
         author: Map<String, Any?>,
         viewers: List<String>
@@ -892,16 +1036,26 @@ class FirestorePostRepository @Inject constructor(
             Fs.DISPLAY_LAT to entity.displayLat,
             Fs.DISPLAY_LNG to entity.displayLng,
             Fs.DELAY_DAYS to entity.pendingDelayDays,
-            Fs.PUBLIC_VISIBLE_AT to visibleAt?.let { Timestamp(Date(it)) },
+            // Đăng ngay dùng cùng dấu thời gian máy chủ với createdAt, kể cả khi đồng hồ máy chạy nhanh.
+            Fs.PUBLIC_VISIBLE_AT to when {
+                visibleAt == null -> null
+                entity.pendingDelayDays == 0 -> FieldValue.serverTimestamp()
+                else -> Timestamp(Date(visibleAt))
+            },
             Fs.TAKEN_AT to Timestamp(Date(entity.takenAt)),
             Fs.CREATED_AT to FieldValue.serverTimestamp(),
             Fs.STATUS to Fs.ACTIVE,
             Fs.REACTIONS to emptyMap<String, String>(),
             Fs.REPORT_COUNT to 0
         )
+        // Rules: audioUrl và audioDurationMs đi cùng nhau; bài không voice thì không có 2 key này
+        val audioDuration = entity.audioDurationMs
+        val payload = if (audio != null && audioDuration != null) {
+            data + mapOf(Fs.AUDIO_URL to audio.url, Fs.AUDIO_DURATION_MS to audioDuration)
+        } else data
         val batch = db.batch()
         val postRef = posts.document(entity.id)
-        batch.set(postRef, data)
+        batch.set(postRef, payload)
         val lat = entity.pendingExactLat
         val lng = entity.pendingExactLng
         if (lat != null && lng != null) {
@@ -915,11 +1069,25 @@ class FirestorePostRepository @Inject constructor(
             batch.commit().await()
             Unit
         } ?: return UploadOutcome.RETRY
-        dao.markSent(entity.id, image.publicId, image.url, visibleAt)
+        dao.markSent(entity.id, image.publicId, image.url, visibleAt, audio?.url.takeIf { audioDuration != null })
         // Ảnh đã lên Cloudinary: bỏ bản tạm trên máy (không để filesDir phình dần theo số bài đã gửi)
         deleteLocalImage(entity.localImagePath)
+        deleteLocalImage(entity.localAudioPath)
         return UploadOutcome.DONE
     }
+
+    /** Dọn ảnh + voice đã tải lên cho một bài không được tạo. Không chặn luồng chính khi relay lỗi. */
+    private suspend fun discardUpload(postId: String) {
+        try {
+            cloudinary.deletePostImage(postId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun PostEntity.isVoiceLost() =
+        audioDurationMs != null && localAudioPath == null && remoteAudioUrl == null && sendState != PostSendState.SENT.name
 
     private suspend fun deleteLocalImage(path: String?) {
         path ?: return
@@ -934,7 +1102,7 @@ class FirestorePostRepository @Inject constructor(
         if (resumedUploadsFor == me) return
         resumedUploadsFor = me
         dao.getPending().filter { it.authorId == me }.forEach { enqueueUpload(it.id, ExistingWorkPolicy.KEEP) }
-        val inUse = dao.localImagePaths().toSet()
+        val inUse = dao.localImagePaths().toSet() + dao.localAudioPaths()
         // Chừa file mới ghi: createPost ghi ảnh trước rồi mới lưu bài vào Room
         val cutoff = System.currentTimeMillis() - ORPHAN_IMAGE_AGE.inWholeMilliseconds
         withContext(Dispatchers.IO) {
@@ -944,21 +1112,144 @@ class FirestorePostRepository @Inject constructor(
         }
     }
 
-    /**
-     * Bài public đã tới giờ hiện. Rules so `publicVisibleAt <= request.time` (giờ server), nên mốc truy vấn
-     * phải không vượt giờ server: lùi 2 phút phòng đồng hồ máy chạy nhanh; vẫn bị từ chối thì lùi 30 phút.
-     */
-    private suspend fun publicVisible(base: Query, limit: Long = FEED_LIMIT): List<DocumentSnapshot> {
-        suspend fun query(margin: Duration) = base
+    private suspend fun viewerPosts(
+        me: String, author: String, since: Timestamp?, limit: Long, after: DocumentSnapshot? = null
+    ): List<DocumentSnapshot> {
+        val query = posts.whereEqualTo(Fs.AUTHOR_ID, author)
+            .whereArrayContains(Fs.VIEWER_IDS, me)
             .whereEqualTo(Fs.STATUS, Fs.ACTIVE)
-            .whereLessThanOrEqualTo(Fs.PUBLIC_VISIBLE_AT, Timestamp(Date(System.currentTimeMillis() - margin.inWholeMilliseconds)))
-            .orderBy(Fs.PUBLIC_VISIBLE_AT, Query.Direction.DESCENDING)
-            .limit(limit)
-            .get().await().documents
+        val scoped = if (since == null) query else query.whereGreaterThanOrEqualTo(Fs.CREATED_AT, since)
+        val ordered = scoped.orderBy(Fs.CREATED_AT, Query.Direction.DESCENDING)
         return try {
-            query(2.minutes)
+            (after?.let { ordered.startAfter(it) } ?: ordered).limit(limit).get(Source.SERVER).await().documents
         } catch (e: Exception) {
-            if (e.isPermissionDenied) query(30.minutes) else throw e
+            // Nếu quan hệ vừa mất giữa hai truy vấn, vẫn hiển thị được bài của các bạn khác.
+            if (!e.isPermissionDenied || author == me || author in graph.currentRelations(me).friends.ids) throw e
+            emptyList()
+        }
+    }
+
+    /** [full] = nguồn (relay hoặc truy vấn) trả đủ [limit] bài: có thể còn bài cũ hơn, chưa được coi bài ngoài trang là đã mất. */
+    private data class PublicPage(val docs: List<DocumentSnapshot>, val cutoff: Long, val full: Boolean)
+
+    /** Gợi ý của relay: tác giả và (relay mới) id các bài public mới nhất theo giờ máy chủ. */
+    private class PublicCandidates(val authors: List<String>, val postIds: List<String>?)
+
+    /** Relay chỉ gợi ý. Mọi bài đều được kiểm tra quyền một lần nữa bằng Firestore Rules. */
+    private suspend fun publicCandidates(field: String?, value: String?, cutoff: Long, limit: Long): PublicCandidates? {
+        val client = relay?.takeIf { it.isEnabled && limit <= 2000 } ?: return null
+        val body = buildJsonObject {
+            if (field != null && value != null) {
+                put("field", field)
+                put("value", value)
+            }
+            put("limit", limit)
+            put("cutoff", cutoff)
+        }
+        // Relay chỉ là lối tắt: cũ (404), quá tải (429), lỗi, mất mạng hay token cũ (403) thì đọc thẳng Firestore,
+        // không để Khám phá kéo theo cả feed bạn bè không làm mới được
+        val result = try {
+            client.post("/api/public-authors", body.toString())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        if (result.code != 200) return null
+        val authors = runCatching {
+            result.body["authors"]?.jsonArray?.map { it.jsonPrimitive.content }?.distinct()
+        }.getOrNull() ?: return null
+        val postIds = runCatching {
+            (result.body["postIds"] as? JsonArray)?.map { it.jsonPrimitive.content }?.distinct()
+        }.getOrNull()
+        return PublicCandidates(authors, postIds)
+    }
+
+    /** Đọc từng bài relay gợi ý (Rules kiểm tra quyền từng bài); bài bị chặn / đã ẩn / không còn thì bỏ. */
+    private suspend fun fetchPublicPosts(
+        ids: List<String>, excluded: Set<String>, field: String?, value: String?
+    ): List<DocumentSnapshot> = coroutineScope {
+        ids.map { id ->
+            async {
+                try {
+                    posts.document(id).get(Source.SERVER).await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e.isPermissionDenied) null else throw e
+                }
+            }
+        }.awaitAll().filterNotNull().filter {
+            it.exists() && it.getString(Fs.AUDIENCE) == AUDIENCE_PUBLIC && it.getString(Fs.STATUS) == Fs.ACTIVE &&
+                it.getString(Fs.AUTHOR_ID) !in excluded && it.getTimestamp(Fs.PUBLIC_VISIBLE_AT) != null &&
+                (field == null || it.get(field) == value)
+        }.sortedByDescending { it.getTimestamp(Fs.PUBLIC_VISIBLE_AT) }
+    }
+
+    private suspend fun publicPage(
+        me: String, excluded: Set<String>, limit: Long, field: String? = null, value: String? = null,
+        author: String? = null,
+        /** Khác null: trang cũ hơn, chỉ bài có publicVisibleAt <= mốc này (ms). */
+        before: Long? = null
+    ): PublicPage {
+        // Mốc đối soát bài đã mất trên máy: giữ lề rộng, không xoá nhầm bài vừa tới giờ hiện
+        val staleCutoff = System.currentTimeMillis() - STALE_PUBLIC_MARGIN.inWholeMilliseconds
+        // Relay so với giờ của chính nó (kẹp mốc gửi lên), nên gửi mốc vượt trước: bài vừa đăng có ngay
+        val candidates = if (author != null) null else
+            publicCandidates(field, value, before ?: (System.currentTimeMillis() + RELAY_CUTOFF_AHEAD.inWholeMilliseconds), limit)
+        candidates?.postIds?.let { ids ->
+            // Bài bị lọc khi đọc lại (vừa ẩn, vừa chặn…) không làm trang trông như đã hết
+            return PublicPage(fetchPublicPosts(ids, excluded, field, value).take(limit.toInt()), staleCutoff, ids.size >= limit)
+        }
+
+        suspend fun query(margin: Duration, blocked: Set<String>): PublicPage {
+            val cutoff = (System.currentTimeMillis() - margin.inWholeMilliseconds).let { now -> before?.coerceAtMost(now) ?: now }
+            val base = (if (field == null) posts else posts.whereEqualTo(field, value))
+                .whereEqualTo(Fs.AUDIENCE, AUDIENCE_PUBLIC)
+                .whereEqualTo(Fs.STATUS, Fs.ACTIVE)
+                .whereLessThanOrEqualTo(Fs.PUBLIC_VISIBLE_AT, Timestamp(Date(cutoff)))
+                .orderBy(Fs.PUBLIC_VISIBLE_AT, Query.Direction.DESCENDING)
+                .limit(limit)
+            var newest = emptyList<DocumentSnapshot>()
+            suspend fun collect(ids: List<String>) {
+                // Hai phép kiểm tra block mỗi tác giả, dưới giới hạn 10 lần đọc của rules.
+                ids.filterNot { it in blocked }.chunked(4).chunked(8).forEach { groups ->
+                    val page = coroutineScope {
+                        groups.map { group ->
+                            async { base.whereIn(Fs.AUTHOR_ID, group).get(Source.SERVER).await().documents }
+                        }.awaitAll().flatten()
+                    }
+                    newest = (newest + page).sortedByDescending { it.getTimestamp(Fs.PUBLIC_VISIBLE_AT) }.take(limit.toInt())
+                }
+            }
+            val ids = author?.let { listOf(it) } ?: candidates?.authors
+            if (ids != null) {
+                collect(ids)
+            } else {
+                // Emulator hoặc chưa có relay: đọc từng trang hồ sơ công khai, không truy vấn bài vô điều kiện.
+                val users = db.collection(Fs.USERS).orderBy(FieldPath.documentId()).limit(30)
+                var cursor: DocumentSnapshot? = null
+                while (true) {
+                    val page = (cursor?.let { users.startAfter(it) } ?: users).get(Source.SERVER).await().documents
+                    collect(page.map { it.id })
+                    if (page.size < 30) break
+                    cursor = page.last()
+                }
+            }
+            return PublicPage(newest, minOf(cutoff, staleCutoff), newest.size >= limit)
+        }
+
+        var blocked = excluded
+        var attempts = 0
+        while (true) {
+            try {
+                return query(publicMargin.current, blocked)
+            } catch (e: Exception) {
+                // Đồng hồ máy chạy nhanh (mốc vượt giờ máy chủ) hoặc có lượt chặn mới trong lúc tải.
+                if (!e.isPermissionDenied || attempts++ >= PUBLIC_QUERY_ATTEMPTS) throw e
+                blocked = graph.blockedIds(me)
+                publicMargin.widen()
+            }
         }
     }
 
@@ -1009,6 +1300,7 @@ class FirestorePostRepository @Inject constructor(
             dao.deleteById(entity.id)
         }
         entity.localImagePath?.let { path -> withContext(Dispatchers.IO) { File(path).delete() } }
+        entity.localAudioPath?.let { path -> withContext(Dispatchers.IO) { File(path).delete() } }
     }
 
     /** Gộp bài từ server với bản trên máy (giữ ảnh local, cờ feed) rồi lưu. */
@@ -1028,7 +1320,11 @@ class FirestorePostRepository @Inject constructor(
             if (auth.currentUser.value?.id == me) {
                 val excluded = graph.live.value?.takeIf { it.uid == me }?.excluded.orEmpty()
                 val reported = reportedPosts.ids(me)
-                dao.cacheServerPosts(entities.filterNot { it.id in removedIds || it.id in reported || it.authorId in excluded })
+                // Bài đang chờ xoá từ trước lần đăng xuất: không hiện lại trong lúc chờ máy chủ xoá
+                val deleting = localCache.pendingServerDeletes(me)
+                dao.cacheServerPosts(entities.filterNot {
+                    it.id in removedIds || it.id in reported || it.id in deleting || it.authorId in excluded
+                })
             }
         }
     }
@@ -1078,7 +1374,10 @@ class FirestorePostRepository @Inject constructor(
             myReaction = reactions[me],
             sendState = PostSendState.SENT.name,
             inFriendFeed = inFriendFeed ?: existing?.inFriendFeed ?: false,
-            inPublicFeed = inPublicFeed ?: existing?.inPublicFeed ?: false
+            inPublicFeed = inPublicFeed ?: existing?.inPublicFeed ?: false,
+            localAudioPath = existing?.localAudioPath,
+            remoteAudioUrl = getString(Fs.AUDIO_URL),
+            audioDurationMs = getLong(Fs.AUDIO_DURATION_MS)
         )
     }
 
@@ -1104,6 +1403,9 @@ class FirestorePostRepository @Inject constructor(
         reactions = decodeReactions(reactionsJson).map { Reaction(it.emoji, it.count) },
         myReaction = myReaction,
         sendState = enumOr(sendState, PostSendState.SENT),
+        audioUrl = localAudioPath ?: remoteAudioUrl,
+        audioDurationMs = audioDurationMs.takeIf { localAudioPath != null || remoteAudioUrl != null },
+        voiceLost = isVoiceLost(),
         createdAt = Instant.ofEpochMilli(createdAt)
     )
 
@@ -1140,11 +1442,21 @@ class FirestorePostRepository @Inject constructor(
         const val AUDIENCE_PUBLIC = "public"
         const val LEVEL_WARD = "WARD"
         const val FEED_LIMIT = 50L
+        /** Số bài đọc trước của mỗi người trong feed Bạn bè; ai còn bài trong trang mới đọc thêm. */
+        const val FEED_FIRST_PAGE = 10
+        const val OWN_HISTORY_MAX_PAGES = 20
         const val USER_POSTS_LIMIT = 100L
         const val LANDMARK_POSTS_LIMIT = 100L
         /** Firestore giới hạn `in` 30 giá trị. */
         const val IN_QUERY_LIMIT = 30
         val COMMIT_TIMEOUT = 30.seconds
+        val FLUSH_TIMEOUT = 8.seconds
+        val STALE_PUBLIC_MARGIN = 2.minutes
+        /** Relay kẹp mốc về giờ của nó; gửi vượt trước để không lùi theo đồng hồ máy chạy chậm. */
+        val RELAY_CUTOFF_AHEAD = 15.minutes
+        const val PUBLIC_QUERY_ATTEMPTS = 3
         val ORPHAN_IMAGE_AGE = 1.hours
+        /** Bài vừa gửi trong lúc đang tải lịch sử không bị coi là đã xoá. */
+        val OWN_HISTORY_GRACE = 10.minutes
     }
 }

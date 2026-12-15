@@ -87,7 +87,7 @@ class LiveFirebaseSignupTest {
         assertEquals("Firebase must contain the requested signed-in account", email, firebase.currentUser?.email)
     }
 
-    /** Run after email verification; pass testPassword to sign in when the device has no session. */
+    /** Pass testPassword without a session. New profiles need testBirthYear and, at 13, testTurnedThirteen. */
     @Test
     fun completeVerifiedTestProfile() = runBlocking {
         val args = InstrumentationRegistry.getArguments()
@@ -117,12 +117,22 @@ class LiveFirebaseSignupTest {
             assertFalse(existing.metadata.isFromCache)
             assertFalse(existing.metadata.hasPendingWrites())
             if (!existing.exists()) {
+                val year = requireNotNull(args.getString("testBirthYear")?.toIntOrNull()) {
+                    "Supply testBirthYear for a new test profile"
+                }
+                require(AuthValidators.validateBirthYear(year) == null)
+                val atBoundary = year == AuthValidators.yearTurningThirteen
+                require(!atBoundary || args.getString("testTurnedThirteen") == "true") {
+                    "Confirm the tester has already turned 13 with testTurnedThirteen=true"
+                }
                 auth.completeProfile(
                     ProfileDraft(
                         username = "crud_${UUID.randomUUID().toString().take(8)}",
                         displayName = "Firebase Test",
                         avatarUrl = null,
-                        bio = "Kiem thu CRUD Firebase"
+                        bio = "Kiem thu CRUD Firebase",
+                        birthYear = year,
+                        turnedThirteen = atBoundary
                     )
                 ).getOrThrow()
             }

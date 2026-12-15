@@ -37,9 +37,13 @@ const publicPost = (id, visibleAt) => ({
   reportCount: 0
 });
 
-/** Đúng truy vấn của FirestorePostRepository.loadOlderPublicPosts. */
+/**
+ * Đúng truy vấn của FirestorePostRepository.loadOlderPublicPosts: từ 14/12 rules không nhận truy vấn bài
+ * public bỏ điều kiện tác giả, nên app hỏi theo từng nhóm tác giả (relay public-authors gợi ý) như trang đầu.
+ */
 const older = (db, beforeMs) => getDocs(query(
   collection(db, 'posts'),
+  where('authorId', 'in', ['alice']),
   where('audience', '==', 'public'),
   where('status', '==', 'active'),
   where('publicVisibleAt', '<', at(beforeMs)),

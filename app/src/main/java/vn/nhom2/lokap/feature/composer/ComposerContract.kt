@@ -52,7 +52,11 @@ data class ComposerUiState(
     /** Mở từ màn Địa danh: ảnh luôn Công khai, vị trí = điểm công khai của địa danh. */
     val isLandmarkMode: Boolean = false,
     /** Địa danh đã tải (null khi đang tải hoặc địa danh không còn). */
-    val landmark: Landmark? = null
+    val landmark: Landmark? = null,
+    /** Voice tự ghi kèm ảnh (file .m4a trong cache) và độ dài; null = chưa ghi. */
+    val voicePath: String? = null,
+    val voiceDurationMs: Long? = null,
+    val isRecordingVoice: Boolean = false
 ) {
     /** Không in vị trí GPS cũ khi chọn Toàn quốc hay địa điểm khác. */
     fun decoration(stamp: PhotoWatermarkStamp = selectedStamp) = PhotoDecoration(
@@ -84,7 +88,7 @@ data class ComposerUiState(
     }
 
     val canSend: Boolean
-        get() = !isSubmitting && when {
+        get() = !isSubmitting && !isRecordingVoice && when {
             directRecipient != null && (directRecipient.id.isBlank() || directRecipient.name.isBlank() ||
                 audience != Audience.DIRECT || isLandmarkMode) -> false
             audience == Audience.DIRECT && directRecipient == null -> false
@@ -112,7 +116,7 @@ data class ComposerUiState(
             locationStatus == LocationAcquisitionState.FETCHING -> "Đang định vị…"
             locationStatus == LocationAcquisitionState.UNAVAILABLE ||
                 locationLevel == LocationLevel.COUNTRY -> "Việt Nam"
-            locationLevel == LocationLevel.PLACE -> selectedPlace?.name ?: currentProvinceName
+            locationLevel == LocationLevel.PLACE -> selectedPlace?.name ?: "Chọn địa điểm"
             locationLevel == LocationLevel.WARD ->
                 listOf(currentWardName, currentProvinceName).filter { it.isNotBlank() }.joinToString(", ")
             else -> currentProvinceName
@@ -136,6 +140,10 @@ sealed interface ComposerAction {
     data class OnSelectPublishDelay(val delay: PublishDelay) : ComposerAction
     /** Vừa cấp quyền vị trí (hoặc bật lại GPS): lấy vị trí lần nữa. */
     data object OnRetryLocation : ComposerAction
+    data class OnRecordingChanged(val recording: Boolean) : ComposerAction
+    /** Ghi âm xong (UI giữ MediaRecorder, ViewModel chỉ nhận kết quả). */
+    data class OnVoiceRecorded(val path: String, val durationMs: Long) : ComposerAction
+    data object OnRemoveVoice : ComposerAction
     data object OnCancelClick : ComposerAction
     data object OnDismissDiscardDialog : ComposerAction
     data object OnConfirmDiscard : ComposerAction

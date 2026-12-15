@@ -108,6 +108,9 @@ private fun QueueCard(item: HistoryItem, busy: Boolean, onAction: (ReviewAction)
         if (item.version > 1) Text("Bản bổ sung lần ${item.version - 1}", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
         if (item.content.story.isNotBlank()) Text(item.content.story, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
         HistoryCredits(item)
+        if (item.content.placeNote.isNotBlank()) {
+            Text("Về nơi này: ${item.content.placeNote}", style = MaterialTheme.typography.bodyMedium, color = colors.accentYellowStrong)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
             GhostButton("Cần bổ sung", onClick = { onAction(ReviewAction.AskInfo(item)) }, enabled = !busy, modifier = Modifier.weight(1f))
             PinkButton("Duyệt", onClick = { onAction(ReviewAction.Approve(item)) }, loading = busy, modifier = Modifier.weight(1f))

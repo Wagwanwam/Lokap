@@ -15,6 +15,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -74,7 +75,7 @@ class CloudinaryUploader @Inject constructor(private val relay: RelayClient) {
         val sig = checkNotNull(reply.body.toSignature())
         check(sig.folder == "lokap/trips/$tripId" && sig.publicId == mediaId &&
             sig.cloudName == BuildConfig.CLOUDINARY_CLOUD_NAME && sessionMatches())
-        val result = signedUpload(file, sig)
+        val result = signedUpload(file, sig, "image", JPEG)
         check(sessionMatches() && result.publicId == "${sig.folder}/$mediaId" &&
             result.url.startsWith("https://res.cloudinary.com/${sig.cloudName}/image/upload/") &&
             result.url.endsWith("/${result.publicId}.jpg"))
@@ -84,19 +85,51 @@ class CloudinaryUploader @Inject constructor(private val relay: RelayClient) {
     suspend fun uploadPostImage(file: File, authorId: String, postId: String): UploadedImage =
         upload(file, kind = "post", folder = "lokap/posts/$authorId", publicId = postId)
 
+    /** False khi không có relay hỗ trợ. Lỗi tạm thời giữ yêu cầu xóa để worker thử lại. */
+    suspend fun deletePostImage(postId: String): Boolean {
+        if (!relay.isEnabled) return BuildConfig.FIREBASE_EMULATOR_HOST.isNotBlank()
+        val payload = buildJsonObject { put("postId", postId) }.toString()
+        val result = relay.post("/api/delete-post-image", payload, refreshToken = true)
+        return when {
+            result.code == 200 && result.body["ok"] == JsonPrimitive(true) -> true
+            result.code == 429 || (result.code >= 500 && result.error != "not_configured") ->
+                throw CloudinaryException("Máy chủ chưa xóa được ảnh, sẽ thử lại", retryable = true)
+            else -> false
+        }
+    }
+
+    /**
+     * Voice kèm ảnh: cùng thư mục + public_id với ảnh của bài nhưng loại "video" (Cloudinary xếp audio vào video),
+     * nên dùng chung chữ ký kind=post. Rules bắt audioUrl = video/upload/<imagePublicId>.
+     */
+    suspend fun uploadPostAudio(file: File, authorId: String, postId: String): UploadedImage =
+        upload(file, kind = "post", folder = "lokap/posts/$authorId", publicId = postId, resourceType = "video", mediaType = M4A)
+
     /** Bản sao tư liệu địa danh (Đợt 4a): public_id = id tư liệu, thư mục riêng của người góp. */
     suspend fun uploadHistoryImage(file: File, uid: String, historyId: String): UploadedImage =
         upload(file, kind = "history", folder = "lokap/history/$uid", publicId = historyId)
 
+    /** Đợt 4c: ảnh trả lời lời nhờ chụp tiếp, chỉ hai người xem (public_id = id lời nhờ). */
+    suspend fun uploadReshootImage(file: File, uid: String, requestId: String): UploadedImage =
+        upload(file, kind = "reshoot", folder = "lokap/reshoot/$uid", publicId = requestId)
+
     suspend fun uploadAvatar(file: File, userId: String): UploadedImage =
         upload(file, kind = "avatar", folder = "lokap/avatars/$userId", publicId = "avatar_${System.currentTimeMillis()}")
 
-    private suspend fun upload(file: File, kind: String, folder: String, publicId: String): UploadedImage {
+    private suspend fun upload(
+        file: File,
+        kind: String,
+        folder: String,
+        publicId: String,
+        resourceType: String = "image",
+        mediaType: MediaType = JPEG
+    ): UploadedImage {
         if (!isConfigured) {
             throw CloudinaryException("Chưa cấu hình Cloudinary (CLOUDINARY_CLOUD_NAME, CLOUDINARY_UPLOAD_PRESET trong .env)", retryable = false)
         }
         val signature = if (relay.isEnabled) requestSignature(kind, publicId) else null
-        return if (signature != null) signedUpload(file, signature) else unsignedUpload(file, folder, publicId)
+        return if (signature != null) signedUpload(file, signature, resourceType, mediaType)
+        else unsignedUpload(file, folder, publicId, resourceType)
     }
 
     /** null = relay chưa ký được vì chưa cấu hình Cloudinary hoặc là bản cũ → dùng preset Unsigned. */
@@ -123,9 +156,14 @@ class CloudinaryUploader @Inject constructor(private val relay: RelayClient) {
         }
     }
 
-    private suspend fun signedUpload(file: File, sig: UploadSignature): UploadedImage = withContext(Dispatchers.IO) {
+    private suspend fun signedUpload(
+        file: File,
+        sig: UploadSignature,
+        resourceType: String,
+        mediaType: MediaType
+    ): UploadedImage = withContext(Dispatchers.IO) {
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("file", file.name, file.asRequestBody(JPEG))
+            .addFormDataPart("file", file.name, file.asRequestBody(mediaType))
             .addFormDataPart("api_key", sig.apiKey)
             .addFormDataPart("timestamp", sig.timestamp.toString())
             .addFormDataPart("signature", sig.signature)
@@ -135,7 +173,7 @@ class CloudinaryUploader @Inject constructor(private val relay: RelayClient) {
             .apply { sig.uploadPreset?.let { addFormDataPart("upload_preset", it) } }
             .build()
         val request = Request.Builder()
-            .url("https://api.cloudinary.com/v1_1/${sig.cloudName}/image/upload")
+            .url("https://api.cloudinary.com/v1_1/${sig.cloudName}/$resourceType/upload")
             .post(form)
             .build()
         val (code, json) = try {
@@ -159,13 +197,13 @@ class CloudinaryUploader @Inject constructor(private val relay: RelayClient) {
         UploadedImage(url = url, publicId = json.string("public_id") ?: "${sig.folder}/${sig.publicId}")
     }
 
-    private suspend fun unsignedUpload(file: File, folder: String, publicId: String): UploadedImage =
+    private suspend fun unsignedUpload(file: File, folder: String, publicId: String, resourceType: String): UploadedImage =
         withContext(Dispatchers.IO) {
             val result = try {
                 cloudinary.uploader().unsignedUpload(
                     file,
                     BuildConfig.CLOUDINARY_UPLOAD_PRESET,
-                    mapOf("folder" to folder, "public_id" to publicId, "resource_type" to "image")
+                    mapOf("folder" to folder, "public_id" to publicId, "resource_type" to resourceType)
                 )
             } catch (e: IOException) {
                 throw CloudinaryException("Mất kết nối khi tải ảnh lên", retryable = true, cause = e)
@@ -181,6 +219,7 @@ class CloudinaryUploader @Inject constructor(private val relay: RelayClient) {
 
     private companion object {
         val JPEG = "image/jpeg".toMediaType()
+        val M4A = "audio/mp4".toMediaType()
         val http: OkHttpClient by lazy {
             OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS).build()

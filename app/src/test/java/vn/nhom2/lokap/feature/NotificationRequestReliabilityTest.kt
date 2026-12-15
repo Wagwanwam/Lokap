@@ -136,6 +136,29 @@ class NotificationRequestReliabilityTest {
         assertEquals(false, model.uiState.value.friendRequestDecision(first))
     }
 
+    @Test fun `reusing one notification after decline refreshes status and lets recipient accept`() = runTest(dispatcher) {
+        val model = model()
+        runCurrent()
+        model.onAction(NotificationsAction.DeclineFriendRequest(first.id))
+        runCurrent()
+        assertEquals(false, model.uiState.value.friendRequestDecision(first))
+
+        val resent = first.copy(createdAt = first.createdAt.plusSeconds(60))
+        social.graph.value = social.graph.value.copy(
+            statuses = mapOf(requester.id to FriendStatus.REQUEST_RECEIVED),
+            pendingRequestCreatedAt = mapOf(requester.id to resent.createdAt)
+        )
+        content.notices.value = Result.success(listOf(resent))
+        runCurrent()
+        assertEquals(2, social.refreshCalls)
+        assertNull(model.uiState.value.friendRequestDecision(resent))
+        assertEquals(false, model.uiState.value.friendRequestDecision(first))
+        model.onAction(NotificationsAction.AcceptFriendRequest(resent.id))
+        runCurrent()
+        assertEquals(1, social.acceptCalls)
+        assertEquals(true, model.uiState.value.friendRequestDecision(resent))
+    }
+
     @Test fun `deleting newest row and retrying never reactivates historical request`() = runTest(dispatcher) {
         val newest = first.copy(id = "request-2", createdAt = first.createdAt.plusSeconds(60))
         content.notices.value = Result.success(listOf(newest, first))

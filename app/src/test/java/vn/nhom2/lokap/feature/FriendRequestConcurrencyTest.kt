@@ -18,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import vn.nhom2.lokap.data.fake.FakeAuthRepository
+import vn.nhom2.lokap.data.fake.FakeLandmarkRepository
 import vn.nhom2.lokap.data.fake.FakeAuthStore
 import vn.nhom2.lokap.data.fake.FakePostRepository
 import vn.nhom2.lokap.data.fake.FakeSocialRepository
@@ -133,7 +134,7 @@ class FriendRequestConcurrencyTest {
         val social = PendingSocial()
         val target = social.users.first().id
         val vm = ProfileViewModel(SavedStateHandle(mapOf("userId" to target)), FakeAuthRepository(),
-            ContentTestRepository(), social, FakePostRepository())
+            ContentTestRepository(), social, FakePostRepository(), FakeLandmarkRepository())
         advanceUntilIdle()
         vm.onAction(ProfileAction.SendFriendRequest)
         vm.onAction(ProfileAction.SendFriendRequest)

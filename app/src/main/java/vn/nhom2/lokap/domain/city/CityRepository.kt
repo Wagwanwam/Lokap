@@ -1,6 +1,7 @@
 package vn.nhom2.lokap.domain.city
 
 import kotlinx.coroutines.flow.Flow
+import vn.nhom2.lokap.domain.model.Landmark
 
 /** Mở một tư liệu: có thể đã bị rút hoặc không còn quyền xem (A06, mở từ thông báo cũ). */
 sealed interface HistoryLoad {
@@ -56,4 +57,43 @@ interface CityRepository {
     suspend fun report(item: HistoryItem, reason: String): Result<Unit>
 
     suspend fun dismissReport(report: HistoryReport): Result<Unit>
+
+    // ---------- Đợt 4b · hồ sơ nơi ----------
+
+    /** Mọi hồ sơ nơi (tối đa 500), theo landmarkId. */
+    fun observeProfiles(): Flow<Map<String, PlaceProfile>>
+
+    fun observeProfile(landmarkId: String): Flow<PlaceProfile?>
+
+    /** Người duyệt lưu hồ sơ kèm một dòng lịch sử. */
+    suspend fun saveProfile(profile: PlaceProfile, note: String?): Result<Unit>
+
+    /**
+     * Tạo địa danh kế tiếp ở cùng địa chỉ (mã VietMap + "#2") rồi nối hai hồ sơ: nơi cũ (đã đóng cửa, phá dỡ
+     * hoặc chuyển đi) trỏ tới nơi mới, nơi mới đang mở và trỏ ngược lại. Trả về id địa danh mới.
+     */
+    suspend fun createSuccessor(old: Landmark, oldProfile: PlaceProfile, newName: String): Result<String>
+
+    // ---------- Đợt 4c · chụp tiếp góc này ----------
+
+    /** Lời nhờ gửi và nhận với bạn bè hiện tại (không lẫn người đã huỷ bạn hoặc chặn), mới nhất trước. */
+    fun observeReshootInbox(): Flow<List<ReshootRequest>>
+
+    fun observeReshoot(requestId: String): Flow<ReshootLoad>
+
+    fun observeReplies(requestId: String): Flow<List<ReshootReply>>
+
+    /** Nhờ bạn [toId] chụp tiếp góc của tư liệu đã duyệt [item] (phải cho phép chụp tiếp). Trả về id lời nhờ. */
+    suspend fun sendReshoot(item: HistoryItem, landmarkName: String, toId: String, message: String): Result<String>
+
+    suspend fun respondReshoot(request: ReshootRequest, status: ReshootStatus): Result<Unit>
+
+    /**
+     * Gửi ảnh vừa chụp ([capturePath], file tạm trong cache) chỉ cho người kia. Người được nhờ chưa nhận thì nhận
+     * luôn trong cùng lệnh ghi. Ảnh được vẽ lại (bỏ EXIF/GPS) trước khi tải lên. Không tạo tư liệu công khai.
+     */
+    suspend fun replyReshoot(request: ReshootRequest, capturePath: String, angle: ReshootAngle, note: String): Result<Unit>
+
+    /** Người nhờ rút lời nhờ. */
+    suspend fun cancelReshoot(request: ReshootRequest): Result<Unit>
 }

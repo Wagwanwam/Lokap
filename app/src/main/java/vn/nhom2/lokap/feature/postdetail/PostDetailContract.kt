@@ -88,6 +88,7 @@ sealed interface PostDetailAction {
 
 sealed interface PostDetailEffect {
     data object NavigateBack : PostDetailEffect
+    data object ImageCleanupUnconfirmed : PostDetailEffect
     data class NavigateToProfile(val userId: String) : PostDetailEffect
     data class NavigateToRegionAlbum(val level: String, val code: String) : PostDetailEffect
     data class ShowSnackbar(val message: String) : PostDetailEffect

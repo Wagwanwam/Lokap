@@ -76,8 +76,8 @@ function fakeCloudinary({ fail = false } = {}) {
       if (fail) throw new Error('Cloudinary delete answered HTTP 500');
       return ids.length;
     },
-    deleteByPrefix: async (prefix) => {
-      calls.push(['prefix', prefix]);
+    deleteByPrefix: async (prefix, resourceType) => {
+      calls.push(resourceType ? ['prefix', prefix, resourceType] : ['prefix', prefix]);
       return 1;
     }
   };
@@ -110,7 +110,7 @@ test('deletes everything the account owns or caused, keeps landmarks and reports
   const result = await deleteAccount('alice');
 
   assert.deepEqual(result, {
-    cloudinary: 'deleted', images: 4, imagesSkipped: 1, posts: 3, comments: 1, reposts: 1, messages: 1,
+    cloudinary: 'deleted', images: 4, imagesSkipped: 1, audio: 1, posts: 3, comments: 1, reposts: 1, messages: 1,
     notifications: 2, reactions: 2, friendships: 3, blocks: 2, feedExclusions: 2
   });
   assert.deepEqual([...documents.keys()].sort(), [...KEPT].sort());
@@ -125,7 +125,9 @@ test('deletes everything the account owns or caused, keeps landmarks and reports
   assert.deepEqual(cloudinary.calls, [
     ['ids', ['lokap/posts/alice/a1', 'lokap/a2']],
     ['prefix', 'lokap/posts/alice/'],
-    ['prefix', 'lokap/avatars/alice/']
+    ['prefix', 'lokap/avatars/alice/'],
+    // Voice kèm ảnh nằm cùng folder bài nhưng ở loại video của Cloudinary
+    ['prefix', 'lokap/posts/alice/', 'video']
   ]);
 });
 
@@ -139,6 +141,7 @@ test('queries only need the indexes listed in the README', async () => {
     { scope: 'collection:posts', filters: ['reactions.<uid> in'], orders: [] },
     { scope: 'collection:conversations', filters: ['members array-contains'], orders: [] },
     { scope: 'collection:conversations/messages', filters: ['senderId =='], orders: [] },
+    { scope: 'collection:conversations/messages', filters: ['replyTo.authorId =='], orders: [] },
     { scope: 'collection:friendships', filters: ['users array-contains'], orders: [] },
     { scope: 'collection:blocks', filters: ['blockerId =='], orders: [] },
     { scope: 'collection:blocks', filters: ['blockedId =='], orders: [] },
@@ -181,8 +184,8 @@ test('a failed step throws, and running again finishes the job', async () => {
 
   // A third call (e.g. the answer was lost) changes nothing, even though the Auth user is gone.
   const third = await deleteAccount('alice');
-  assert.deepEqual({ ...third, images: 0 }, {
-    cloudinary: 'deleted', images: 0, imagesSkipped: 0, posts: 0, comments: 0, reposts: 0, messages: 0,
+  assert.deepEqual({ ...third, images: 0, audio: 0 }, {
+    cloudinary: 'deleted', images: 0, imagesSkipped: 0, audio: 0, posts: 0, comments: 0, reposts: 0, messages: 0,
     notifications: 0, reactions: 0, friendships: 0, blocks: 0, feedExclusions: 0
   });
   assert.equal(documents.get('users/bob').friendCount, 0, 'the friend is not decremented twice');
@@ -234,4 +237,21 @@ test('only images in the user\'s own folders or the old flat layout count as the
   assert.equal(ownedPublicId('alice', 'lokap/posts/alicex/p1'), false);
   assert.equal(ownedPublicId('alice', 'samples/landscape'), false);
   assert.equal(ownedPublicId('alice', null), false);
+});
+
+test('redacts photo snapshots in earlier replies without deleting the other sender’s text', async () => {
+  const data = seed();
+  const path = 'conversations/alice_bob/messages/';
+  for (let i = 0; i <= PAGE_SIZE; ++i) {
+    data[path + 'old' + i] = { senderId: 'bob', body: 'giữ lại',
+      replyTo: { authorId: 'alice', postId: 'gone', caption: 'old', imageUrl: 'https://example.invalid/test' } };
+  }
+  const keep = { senderId: 'bob', body: 'khác', replyTo: { authorId: 'bob', postId: 'b1' } };
+  data[path + 'other'] = keep;
+  const { deleteAccount, documents } = harness({ documents: data });
+  await deleteAccount('alice');
+  for (let i = 0; i <= PAGE_SIZE; ++i) {
+    assert.deepEqual(documents.get(path + 'old' + i), { senderId: 'bob', body: 'giữ lại' });
+  }
+  assert.deepEqual(documents.get(path + 'other'), keep);
 });

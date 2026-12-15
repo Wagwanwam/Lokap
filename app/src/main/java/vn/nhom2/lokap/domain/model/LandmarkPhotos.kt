@@ -55,12 +55,8 @@ fun Landmark.withPhotos(posts: List<Post>, now: Instant): Landmark {
     )
 }
 
-/**
- * Địa danh cho bản đồ: danh mục trên server (kể cả địa danh chưa có ảnh) + địa danh chỉ biết qua bài đã tải
- * (danh mục chưa tải được khi offline). Số ảnh và ảnh bìa đếm từ bài người xem có quyền xem.
- */
+/** Chỉ danh mục xác nhận địa danh đang hoạt động. Ảnh cũ có thể còn tên và tọa độ đã bị ẩn. */
 fun landmarksForMap(catalog: List<Landmark>, posts: List<Post>, now: Instant): List<Landmark> {
-    val byId = catalog.associateBy { it.id }
-    val fromPosts = landmarksFromPosts(posts, now).filter { it.id !in byId }
-    return catalog.map { it.withPhotos(posts, now) } + fromPosts
+    val byLandmark = posts.groupBy { it.location.landmarkId }
+    return catalog.map { it.withPhotos(byLandmark[it.id].orEmpty(), now) }
 }

@@ -1,7 +1,9 @@
 package vn.nhom2.lokap
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +23,7 @@ import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.launch
+import vn.nhom2.lokap.core.designsystem.adaptive.scaledScreen
 import vn.nhom2.lokap.core.designsystem.theme.LokapTheme
 import vn.nhom2.lokap.core.designsystem.theme.ThemeManager
 import vn.nhom2.lokap.core.designsystem.theme.ThemeMode
@@ -48,6 +51,28 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { pushRegistration.refreshRegistration() }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        // Co giãn theo tỉ lệ: máy rộng hơn máy chuẩn thì tăng mật độ cho cả Activity (xem UiScale.kt).
+        // Xoay hoặc đổi cỡ hiển thị thì Activity dựng lại (manifest không khai báo configChanges) và tính lại từ cấu hình thật.
+        val real = newBase.resources.configuration
+        val scaled = scaledScreen(
+            densityDpi = real.densityDpi,
+            widthDp = real.screenWidthDp,
+            heightDp = real.screenHeightDp,
+            smallestWidthDp = real.smallestScreenWidthDp
+        ) ?: return
+        applyOverrideConfiguration(
+            Configuration().apply {
+                fontScale = 0f // chưa xác định: giữ cỡ chữ người dùng chọn
+                densityDpi = scaled.densityDpi
+                screenWidthDp = scaled.widthDp
+                screenHeightDp = scaled.heightDp
+                smallestScreenWidthDp = scaled.smallestWidthDp
+            }
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

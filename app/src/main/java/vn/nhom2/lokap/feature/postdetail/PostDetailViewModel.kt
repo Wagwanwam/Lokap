@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.domain.repository.CommentRepository
 import vn.nhom2.lokap.domain.repository.MessagingRepository
+import vn.nhom2.lokap.domain.model.limitPostCaption
 import vn.nhom2.lokap.domain.model.toRegionAlbumTarget
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.domain.repository.PostRepository
@@ -239,7 +240,7 @@ class PostDetailViewModel @Inject constructor(
             }
 
             is PostDetailAction.OnChangeCaptionInput -> {
-                _uiState.update { it.copy(editCaptionInput = action.text.take(vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH)) }
+                _uiState.update { it.copy(editCaptionInput = action.text.limitPostCaption()) }
             }
 
             PostDetailAction.OnSaveCaption -> {
@@ -274,10 +275,10 @@ class PostDetailViewModel @Inject constructor(
                 _uiState.update { it.copy(isDeleting = true) }
                 viewModelScope.launch {
                     leaving = true
-                    posts.deletePost(id).fold(
-                        onSuccess = {
+                    posts.deletePostAndCheckImage(id).fold(
+                        onSuccess = { imageDeleted ->
                             _uiState.update { it.copy(showDeleteConfirmDialog = false, isDeleting = false) }
-                            sendEffect(PostDetailEffect.NavigateBack)
+                            sendEffect(if (imageDeleted) PostDetailEffect.NavigateBack else PostDetailEffect.ImageCleanupUnconfirmed)
                         },
                         onFailure = { error ->
                             leaving = false

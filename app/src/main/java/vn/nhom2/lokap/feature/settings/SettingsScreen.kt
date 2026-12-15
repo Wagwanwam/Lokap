@@ -2,6 +2,7 @@ package vn.nhom2.lokap.feature.settings
 
 import kotlinx.coroutines.launch
 import androidx.compose.material3.CircularProgressIndicator
+import vn.nhom2.lokap.feature.city.CityPlaceSuggestionSwitch
 import vn.nhom2.lokap.feature.auth.rememberGoogleSignInLauncher
 import vn.nhom2.lokap.feature.auth.GoogleSignInResult
 import vn.nhom2.lokap.domain.repository.ReauthMethod
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -429,6 +431,13 @@ fun SettingsScreen(
                         onClick = { onAction(SettingsAction.OpenLocationLevelDialog) }
                     )
 
+                    // Đợt 4b: thẻ gợi ý địa danh sau khi chụp (lưu trên máy)
+                    SettingsItemRow(
+                        icon = Icons.Rounded.Place,
+                        title = "Gợi ý địa danh",
+                        trailingContent = { CityPlaceSuggestionSwitch() }
+                    )
+
                     // "Hiện Online" đã ẩn: app chưa có trạng thái online ở đâu nên công tắc không có tác dụng
                     // (giữ trường showOnline trong dữ liệu để không vỡ rules/test)
 
@@ -533,9 +542,9 @@ fun SettingsScreen(
                     SettingsItemRow(
                         icon = Icons.AutoMirrored.Rounded.Logout,
                         iconTint = colors.error,
-                        title = "Đăng xuất",
+                        title = if (uiState.isLoggingOut) "Đang đăng xuất…" else "Đăng xuất",
                         titleColor = colors.error,
-                        onClick = { onAction(SettingsAction.OpenLogoutDialog) }
+                        onClick = if (uiState.isLoggingOut) null else ({ onAction(SettingsAction.OpenLogoutDialog) })
                     )
 
                     SettingsItemRow(
@@ -1042,6 +1051,8 @@ fun SettingsScreen(
             )
         } else {
             LogoutConfirmDialog(
+                pendingSends = uiState.logoutPendingSends,
+                pendingDeletes = uiState.logoutPendingDeletes,
                 onDismiss = { onAction(SettingsAction.DismissLogoutDialog) },
                 onConfirm = { onAction(SettingsAction.ConfirmLogout) }
             )
@@ -1288,12 +1299,21 @@ private fun BlockedUserItemRow(
     }
 }
 
+/** Dòng cảnh báo trong hộp thoại Đăng xuất (rỗng khi không còn gì dở). */
+internal fun logoutPendingNotes(pendingSends: Int, pendingDeletes: Int): List<String> = buildList {
+    if (pendingDeletes > 0) add("$pendingDeletes ảnh chưa xoá xong trên máy chủ. Lokap xoá tiếp khi bạn đăng nhập lại tài khoản này.")
+    if (pendingSends > 0) add("$pendingSends ảnh chưa gửi sẽ bị huỷ.")
+}
+
 @Composable
 private fun LogoutConfirmDialog(
+    pendingSends: Int,
+    pendingDeletes: Int,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
     val colors = LokapTheme.colors
+    val notes = logoutPendingNotes(pendingSends, pendingDeletes)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
@@ -1304,6 +1324,9 @@ private fun LogoutConfirmDialog(
                 text = "Đăng xuất khỏi Lokap?",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
+        },
+        text = if (notes.isEmpty()) null else {
+            { Text(notes.joinToString("\n"), style = MaterialTheme.typography.bodyMedium) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {

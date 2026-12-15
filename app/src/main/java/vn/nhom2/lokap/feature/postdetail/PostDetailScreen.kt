@@ -81,11 +81,15 @@ fun PostDetailRoute(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
-                PostDetailEffect.NavigateBack -> {
+                PostDetailEffect.NavigateBack, PostDetailEffect.ImageCleanupUnconfirmed -> {
+                    if (effect == PostDetailEffect.ImageCleanupUnconfirmed) {
+                        android.widget.Toast.makeText(context, "Đã xóa bài. Máy chủ chưa xác nhận xóa tệp ảnh.", android.widget.Toast.LENGTH_LONG).show()
+                    }
                     // Bỏ focus ô nhắn tin trước khi Back: bàn phím ẩn ngay, không che màn trước suốt animation
                     focusManager.clearFocus(force = true)
                     onNavigateBack()
@@ -342,7 +346,7 @@ private fun PostOptionsMenu(
     }
 }
 
-/** Sửa lời nhắn của bài mình đăng: tối đa 60 ký tự, để trống = bỏ lời nhắn. */
+/** Sửa lời nhắn của bài mình đăng: tối đa 45 ký tự, để trống = bỏ lời nhắn. */
 @Composable
 private fun EditCaptionDialog(
     value: String,

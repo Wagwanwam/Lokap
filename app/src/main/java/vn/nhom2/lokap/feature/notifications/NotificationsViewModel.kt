@@ -22,7 +22,7 @@ class NotificationsViewModel @Inject constructor(
     val effects = _effects.receiveAsFlow()
     private var observer: Job? = null
     /** Mỗi vòng lời mời mới phải đối chiếu lại quan hệ; refresh thất bại vẫn cho phép thử lại. */
-    private var checkedRequestIds = emptySet<String>()
+    private var checkedRequests = emptySet<FriendRequestStamp>()
     private var isRefreshingGraph = false
     private var graphRefreshJob: Job? = null
     private var activeAccountId: String? = null
@@ -35,7 +35,7 @@ class NotificationsViewModel @Inject constructor(
                 activeAccountId = accountId
                 observer?.cancel()
                 graphRefreshJob?.cancel()
-                checkedRequestIds = emptySet()
+                checkedRequests = emptySet()
                 isRefreshingGraph = false
                 _uiState.value = NotificationsUiState(isLoading = accountId != null)
                 if (accountId != null) observe()
@@ -57,10 +57,21 @@ class NotificationsViewModel @Inject constructor(
         observer = viewModelScope.launch { notifications.observeNotifications().collect { result ->
             if (generation != accountGeneration) return@collect
             val list = result.getOrDefault(emptyList())
-            _uiState.update { it.copy(isLoading = false, errorMessage = result.exceptionOrNull()?.message,
-                unreadNotifications = list.filter { !it.isRead },
-                earlierNotifications = list.filter { it.isRead },
-                newestSeenFriendRequests = rememberNewestRequests(it.newestSeenFriendRequests, list), now = Instant.now()) }
+            _uiState.update { state ->
+                // Một cặp dùng lại cùng ID. Quyết định từ lần mời trước chỉ áp dụng cho đúng thời điểm cũ.
+                val renewed = list.mapNotNull { n ->
+                    if (n.type != NotificationType.FRIEND_REQUEST) return@mapNotNull null
+                    val actorId = n.actor?.id ?: return@mapNotNull null
+                    val prior = state.newestSeenFriendRequests[actorId] ?: return@mapNotNull null
+                    n.id.takeIf { it == prior.notificationId && n.createdAt > prior.createdAt }
+                }
+                state.copy(isLoading = false, errorMessage = result.exceptionOrNull()?.message,
+                    unreadNotifications = list.filter { !it.isRead },
+                    earlierNotifications = list.filter { it.isRead },
+                    handledFriendRequestIds = state.handledFriendRequestIds - renewed,
+                    newestSeenFriendRequests = rememberNewestRequests(state.newestSeenFriendRequests, list),
+                    now = Instant.now())
+            }
             refreshGraphFor(list)
         } }
     }
@@ -77,8 +88,9 @@ class NotificationsViewModel @Inject constructor(
         }
     }
     private fun refreshGraphFor(list: List<AppNotification>) {
-        val requestIds = list.filter { it.type == NotificationType.FRIEND_REQUEST && it.actor != null }.map { it.id }.toSet()
-        if (checkedRequestIds.containsAll(requestIds) || isRefreshingGraph) return
+        val requests = list.filter { it.type == NotificationType.FRIEND_REQUEST && it.actor != null }
+            .map { FriendRequestStamp(it.id, it.createdAt) }.toSet()
+        if (checkedRequests.containsAll(requests) || isRefreshingGraph) return
         isRefreshingGraph = true
         val generation = accountGeneration
         _uiState.update { it.copy(isGraphChecked = false) }
@@ -88,7 +100,7 @@ class NotificationsViewModel @Inject constructor(
                 val result = social.refresh()
                 if (generation != accountGeneration) return@launch
                 succeeded = result.isSuccess
-                if (succeeded) checkedRequestIds = checkedRequestIds + requestIds
+                if (succeeded) checkedRequests = requests
                 _uiState.update { it.copy(isGraphChecked = succeeded,
                     friendStatuses = if (succeeded) social.graph.value.statuses else it.friendStatuses,
                     pendingRequestCreatedAt = if (succeeded) social.graph.value.pendingRequestCreatedAt else it.pendingRequestCreatedAt) }
@@ -117,7 +129,7 @@ class NotificationsViewModel @Inject constructor(
         is NotificationsAction.DeleteNotification -> perform { notifications.deleteNotification(action.id) }
         is NotificationsAction.AcceptFriendRequest -> handleRequest(action.notificationId, true)
         is NotificationsAction.DeclineFriendRequest -> handleRequest(action.notificationId, false)
-        NotificationsAction.Retry -> { checkedRequestIds = emptySet(); observe() }
+        NotificationsAction.Retry -> { checkedRequests = emptySet(); observe() }
         NotificationsAction.NavigateBack -> _effects.trySend(NotificationsEffect.NavigateBack)
     } }
     private fun handleRequest(id: String, accept: Boolean) {
@@ -134,6 +146,9 @@ class NotificationsViewModel @Inject constructor(
                 if (generation != accountGeneration) return@launch
                 val result = if (accept) social.acceptFriendRequest(actor.id) else social.declineFriendRequest(actor.id)
                 if (generation != accountGeneration) return@launch
+                if (_uiState.value.newestSeenFriendRequests[actor.id]?.createdAt?.isAfter(notification.createdAt) == true) {
+                    return@launch
+                }
                 val completed = if (result.isSuccess) {
                     _uiState.update { it.copy(handledFriendRequestIds = it.handledFriendRequestIds + (id to accept)) }
                     notifications.markNotificationRead(id)

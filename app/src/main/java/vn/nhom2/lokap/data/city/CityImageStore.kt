@@ -39,6 +39,19 @@ class CityImageStore @Inject constructor(@ApplicationContext private val context
         }
     }
 
+    /** Ảnh vừa chụp ở màn chụp tiếp (file tạm trong cache): vẽ lại vào thư mục tư liệu, xoá file tạm. */
+    suspend fun importCapture(uid: String, id: String, capturePath: String): File = withContext(Dispatchers.IO) {
+        val capture = File(capturePath)
+        try {
+            if (!capture.canonicalPath.startsWith(context.cacheDir.canonicalPath) || capture.length() == 0L) {
+                throw AppException("Không đọc được ảnh vừa chụp")
+            }
+            File(dir(uid), "$id.jpg").also { reencode(capture, it) }
+        } finally {
+            capture.delete()
+        }
+    }
+
     fun delete(path: String) {
         val file = File(path)
         // Chỉ xoá trong thư mục tư liệu của app

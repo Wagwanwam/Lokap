@@ -33,6 +33,11 @@ import vn.nhom2.lokap.data.fake.SampleSocialData
 import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.Landmark
 import vn.nhom2.lokap.domain.model.LandmarkPhotoTab
+import vn.nhom2.lokap.domain.model.LocationLevel
+import vn.nhom2.lokap.feature.map.MapAction
+import vn.nhom2.lokap.feature.map.MapCameraState
+import vn.nhom2.lokap.feature.map.MapViewModel
+import vn.nhom2.lokap.feature.profile.ProfileViewModel
 import vn.nhom2.lokap.domain.model.Post
 import vn.nhom2.lokap.domain.model.PostSendState
 import vn.nhom2.lokap.domain.model.Reaction
@@ -341,5 +346,56 @@ class LandmarkLogicTest {
         advanceUntilIdle()
         assertEquals(listOf(landmark.id to "Spam"), catalog.reported)
         assertEquals(LandmarkEffect.NavigateBack, vm.effect.first())
+    }
+
+    @Test fun removedLandmarkIsNotRebuiltFromPhotos() = runTest(dispatcher) {
+        val image = photo("still-public", 0, 2, me)
+        val repo = object : PostRepository by repoWith(listOf(image)) {
+            override val friendFeed = flowOf(emptyList<Post>())
+            override val publicPosts = flowOf(listOf(image))
+            override fun observeUserPosts(userId: String) = publicPosts
+        }
+        val catalog = FakeLandmarkRepository(listOf(landmark))
+        val auth = FakeAuthRepository()
+        val social = FakeSocialRepository()
+        val map = MapViewModel(FakeLocationRepository(), repo, social, catalog, auth)
+        val profile = ProfileViewModel(SavedStateHandle(), auth, ContentTestRepository(), social, repo, catalog)
+        val detail = LandmarkViewModel(SavedStateHandle(mapOf("id" to landmark.id)), repo, catalog,
+            social, auth, FakeImageImporter())
+        map.onAction(MapAction.OnCameraChanged(MapCameraState(landmark.lat, landmark.lng, 14f)))
+        advanceUntilIdle()
+        assertEquals(landmark.id, detail.uiState.value.landmark?.id)
+        assertEquals(landmark.id, map.uiState.value.landmarks.single().id)
+        assertEquals(landmark.id, profile.uiState.value.landmarks.single().id)
+        catalog.store.value = emptyMap()
+        detail.onAction(LandmarkAction.OnRetry)
+        advanceUntilIdle()
+        assertTrue(map.uiState.value.landmarks.isEmpty())
+        assertTrue(map.uiState.value.visibleBubbles.isEmpty())
+        assertTrue(profile.uiState.value.landmarks.isEmpty())
+        assertNull(detail.uiState.value.landmark)
+        assertTrue(detail.uiState.value.posts.isEmpty())
+    }
+
+    @Test fun attachPickerAndFootprintsExcludeIneligiblePosts() = runTest(dispatcher) {
+        val valid = photo("valid", 0, 1, me, landmarkId = "other")
+        val other = valid.copy(id = "wrong", location = valid.location.copy(provinceCode = "ha-noi"))
+        val country = valid.copy(id = "country", location = valid.location.copy(
+            level = LocationLevel.COUNTRY, provinceCode = null, landmarkId = null))
+        val mine = listOf(valid, other, country,
+            other.copy(id = "pending", sendState = PostSendState.PENDING),
+            valid.copy(id = "failed", sendState = PostSendState.FAILED))
+        val repo = object : PostRepository by FakePostRepository() {
+            override fun observeUserPosts(userId: String) = flowOf(mine)
+        }
+        val vm = landmarkVm(repo)
+        val profile = ProfileViewModel(SavedStateHandle(), FakeAuthRepository(), ContentTestRepository(),
+            FakeSocialRepository(), repo, FakeLandmarkRepository())
+        advanceUntilIdle()
+        vm.onAction(LandmarkAction.OnAttachExistingClick)
+        advanceUntilIdle()
+        assertEquals(listOf("valid"), vm.uiState.value.attachablePosts.map { it.id })
+        assertEquals(mapOf("hue" to 1, "ha-noi" to 1),
+            profile.uiState.value.visitedProvinces.associate { it.code to it.postCount })
     }
 }

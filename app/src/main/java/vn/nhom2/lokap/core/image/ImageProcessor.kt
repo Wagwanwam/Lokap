@@ -13,6 +13,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
@@ -184,4 +185,5 @@ internal fun parseExifTime(dateTime: String?, offset: String?, zone: ZoneId = Zo
     return at.toEpochMilli()
 }
 
-private val EXIF_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")
+private val EXIF_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss")
+    .withResolverStyle(ResolverStyle.STRICT)

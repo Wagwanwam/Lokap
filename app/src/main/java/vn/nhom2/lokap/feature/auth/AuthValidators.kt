@@ -81,8 +81,12 @@ object AuthValidators {
         }
     }
 
+    /** Cùng mốc năm Việt Nam với quy tắc máy chủ, kể cả khi đi nước ngoài. */
+    val yearTurningThirteen: Int
+        get() = java.time.LocalDate.now(java.time.ZoneOffset.ofHours(7)).year - 13
+
     fun validateBirthYear(year: Int): String? {
-        val currentYear = java.time.LocalDate.now().year
+        val currentYear = yearTurningThirteen + 13
         return when {
             year < 1920 || year > currentYear -> "Năm sinh không hợp lệ"
             currentYear - year < 13 -> "Bạn phải đủ 13 tuổi trở lên để sử dụng Lokap"

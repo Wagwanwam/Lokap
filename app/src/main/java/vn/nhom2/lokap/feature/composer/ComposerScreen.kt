@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.CropPortrait
 import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Place
@@ -75,6 +76,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -123,6 +125,7 @@ import kotlinx.coroutines.withContext
 import java.time.Instant
 import vn.nhom2.lokap.core.image.ImageProcessor
 import vn.nhom2.lokap.core.image.StampRenderer
+import vn.nhom2.lokap.feature.city.CityPlaceSuggestion
 import vn.nhom2.lokap.domain.model.PhotoDecoration
 import java.io.File
 import vn.nhom2.lokap.core.designsystem.adaptive.FormMaxWidth
@@ -135,7 +138,7 @@ import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.core.navigation.popBackStackSafely
 import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.LocationLevel
-import vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH
+import vn.nhom2.lokap.domain.model.limitPostCaption
 import vn.nhom2.lokap.domain.model.PublishDelay
 
 /**
@@ -203,11 +206,15 @@ fun ComposerRoute(
 
     // Quyền vị trí bị từ chối lúc trước: chạm nhãn vị trí để xin lại. Bị từ chối hẳn ("Không hỏi lại")
     // thì hệ thống không hiện hộp thoại nữa → gợi ý mở Cài đặt ứng dụng.
+    var requestedLevel by rememberSaveable { mutableStateOf<LocationLevel?>(null) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
+        val level = requestedLevel
+        requestedLevel = null
         if (results.values.any { it }) {
-            viewModel.onAction(ComposerAction.OnRetryLocation)
+            if (level != null) viewModel.onAction(ComposerAction.OnSelectLocationLevel(level))
+            else viewModel.onAction(ComposerAction.OnRetryLocation)
         } else {
             val activity = context.findActivity()
             val blocked = activity != null && LocationPermissions.none {
@@ -232,8 +239,20 @@ fun ComposerRoute(
             else locationPermissionLauncher.launch(LocationPermissions)
         }
     } else null
+    // Chọn mức khác Toàn quốc khi chưa có quyền vị trí: xin quyền trước, được thì chọn đúng mức đó
+    val dispatch: (ComposerAction) -> Unit = { action ->
+        if (action is ComposerAction.OnSelectLocationLevel && action.level != LocationLevel.COUNTRY &&
+            !context.hasLocationPermission()) {
+            requestedLevel = action.level
+            viewModel.onAction(ComposerAction.OnDismissLevelMenu)
+            locationPermissionLauncher.launch(LocationPermissions)
+        } else {
+            viewModel.onAction(action)
+        }
+    }
 
     LaunchedEffect(imagePath, directRecipient, landmarkId) {
+        viewModel.initVoiceCache(context.cacheDir)
         directRecipient?.let(viewModel::initDirectRecipient)
         viewModel.initImagePath(imagePath)
         viewModel.initLandmark(landmarkId)
@@ -256,9 +275,18 @@ fun ComposerRoute(
     Box(modifier = modifier.fillMaxSize()) {
         ComposerScreen(
             state = state,
-            onAction = viewModel::onAction,
+            onAction = dispatch,
             onLocationClick = onLocationClick,
-            onAddToTrip = onAddToTrip?.let { addToTrip -> { addToTrip(imagePath) } }
+            onAddToTrip = onAddToTrip?.let { addToTrip -> { addToTrip(imagePath) } },
+            // Đợt 4b: gợi ý địa danh dùng lại vị trí vừa lấy; chọn thì như mở từ màn Địa danh
+            placeSuggestion = {
+                CityPlaceSuggestion(
+                    allowed = state.locationStatus == LocationAcquisitionState.READY &&
+                        state.locationLevel != LocationLevel.COUNTRY && !state.isLandmarkMode &&
+                        state.directRecipient == null && !state.isSubmitting,
+                    onPick = viewModel::initLandmark
+                )
+            }
         )
         // Lỗi gửi bài hiện ở đáy màn; nút Gửi đã mở lại để thử lần nữa
         SnackbarHost(
@@ -284,7 +312,9 @@ fun ComposerScreen(
     /** Khác null khi chưa có vị trí vì quyền/GPS: nhãn vị trí thành nút xin quyền lại. */
     onLocationClick: (() -> Unit)? = null,
     /** Khác null thì có nút "Thêm vào chuyến đi" cạnh Bạn bè / Công khai. */
-    onAddToTrip: (() -> Unit)? = null
+    onAddToTrip: (() -> Unit)? = null,
+    /** Thẻ gợi ý địa danh của feature/city, đặt dưới nhãn vị trí. */
+    placeSuggestion: (@Composable () -> Unit)? = null
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
@@ -371,6 +401,8 @@ fun ComposerScreen(
                     )
                 }
 
+                placeSuggestion?.invoke()
+
                 Spacer(modifier = Modifier.weight(1f))
 
                 // Cạnh ảnh theo cả bề ngang lẫn chiều cao: máy thấp vẫn thấy đủ ảnh, nút Gửi và người xem
@@ -446,8 +478,13 @@ fun ComposerScreen(
                         )
                         ComposerSideButton(
                             icon = Icons.Rounded.AutoAwesome,
-                            description = "Chọn khung ảnh",
-                            onClick = { showStampPicker = true }
+                            description = if (state.voicePath != null) {
+                                "Chọn khung ảnh, ghi âm. Đã có ghi âm"
+                            } else {
+                                "Chọn khung ảnh, ghi âm"
+                            },
+                            onClick = { showStampPicker = true },
+                            badgeIcon = Icons.Rounded.Mic.takeIf { state.voicePath != null }
                         )
                     }
 
@@ -460,7 +497,18 @@ fun ComposerScreen(
                                 scope.launch { pagerState.animateScrollToPage(stamp.ordinal) }
                             },
                             onDismiss = { showStampPicker = false }
-                        )
+                        ) {
+                            // Ghi âm nằm chung bảng ✨; đóng bảng giữa lúc giữ thì huỷ bản ghi (VoiceRecordRow onDispose)
+                            VoiceRecordRow(
+                                voicePath = state.voicePath,
+                                voiceDurationMs = state.voiceDurationMs,
+                                enabled = !state.isSubmitting,
+                                onRecordingChanged = { onAction(ComposerAction.OnRecordingChanged(it)) },
+                                onRecorded = { path, ms -> onAction(ComposerAction.OnVoiceRecorded(path, ms)) },
+                                onRemove = { onAction(ComposerAction.OnRemoveVoice) },
+                                idleLabel = "Giữ để ghi âm"
+                            )
+                        }
                     }
                 }
 
@@ -560,7 +608,7 @@ fun ComposerScreen(
 private fun PlacePickerDialog(state: ComposerUiState, onAction: (ComposerAction) -> Unit) {
     val showProvince = { onAction(ComposerAction.OnSelectLocationLevel(LocationLevel.PROVINCE)) }
     AlertDialog(
-        onDismissRequest = showProvince,
+        onDismissRequest = { onAction(ComposerAction.OnDismissPlaceSheet) },
         title = { Text("Chọn địa điểm") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -835,7 +883,7 @@ private fun ComposerTopBar(
     val chipClick: (() -> Unit)? = onLocationClick ?: levelMenu?.onOpen
     val chipClickLabel = if (onLocationClick != null) "Bật vị trí" else "Chọn mức vị trí"
     // Chip không quá 35% bề ngang màn để chừa chỗ cho tiêu đề
-    val chipMaxWidth = (screenWidth * 0.35f).coerceAtMost(if (isLandmark) 136.dp else 112.dp)
+    val chipMaxWidth = (screenWidth * 0.35f).coerceAtMost(136.dp)
     Layout(
         content = {
             Text(
@@ -949,7 +997,8 @@ private fun StampPickerPopup(
     selected: PhotoWatermarkStamp,
     screenWidth: Dp,
     onSelect: (PhotoWatermarkStamp) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    voiceContent: @Composable () -> Unit
 ) {
     val colors = LokapTheme.colors
     val density = LocalDensity.current
@@ -978,21 +1027,38 @@ private fun StampPickerPopup(
                     .clip(LokapTheme.shapes.cameraFrame)
                     .background(colors.surface)
                     .border(1.dp, colors.outline, LokapTheme.shapes.cameraFrame)
-                    .padding(12.dp)
-                    .selectableGroup(),
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                PhotoWatermarkStamp.entries.chunked(3).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        row.forEach { stamp ->
-                            StampPickerCell(
-                                stamp = stamp,
-                                selected = stamp == selected,
-                                cellWidth = cellWidth,
-                                onClick = { onSelect(stamp) }
-                            )
+                // Nhóm chọn một chỉ gồm các khung; dòng ghi âm bên dưới là nút riêng
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    PhotoWatermarkStamp.entries.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            row.forEach { stamp ->
+                                StampPickerCell(
+                                    stamp = stamp,
+                                    selected = stamp == selected,
+                                    cellWidth = cellWidth,
+                                    onClick = { onSelect(stamp) }
+                                )
+                            }
                         }
                     }
+                }
+                HorizontalDivider(
+                    modifier = Modifier
+                        .width(cellWidth * 3 + 8.dp)
+                        .padding(vertical = 4.dp),
+                    color = colors.outline
+                )
+                Box(
+                    modifier = Modifier.width(cellWidth * 3 + 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    voiceContent()
                 }
             }
         }
@@ -1055,7 +1121,8 @@ private fun StampPickerCell(
 private fun ComposerSideButton(
     icon: ImageVector,
     description: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    badgeIcon: ImageVector? = null
 ) {
     val colors = LokapTheme.colors
     val pill = LokapTheme.shapes.pill
@@ -1074,6 +1141,25 @@ private fun ComposerSideButton(
             tint = colors.textPrimary,
             modifier = Modifier.size(34.dp)
         )
+        if (badgeIcon != null) {
+            // Ảnh đã kèm ghi âm: chấm hồng góc trên phải
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = badgeIcon,
+                    contentDescription = null,
+                    tint = colors.onPrimary,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
     }
 }
 
@@ -1271,7 +1357,7 @@ private fun FramedPhoto(source: StampSource?, style: PhotoDecoration, path: Stri
 
 /**
  * Ô chú thích trên ảnh: viên thuốc nền tối mờ, chữ trắng căn giữa, co giãn theo chữ,
- * tối đa [POST_CAPTION_MAX_LENGTH] ký tự, 2 dòng.
+ * tối đa 45 ký tự, 2 dòng.
  */
 @Composable
 private fun PhotoCaptionField(
@@ -1288,7 +1374,7 @@ private fun PhotoCaptionField(
 
     BasicTextField(
         value = value,
-        onValueChange = { onValueChange(it.take(POST_CAPTION_MAX_LENGTH)) },
+        onValueChange = { onValueChange(it.limitPostCaption()) },
         textStyle = textStyle,
         cursorBrush = SolidColor(Color.White),
         maxLines = 2,
