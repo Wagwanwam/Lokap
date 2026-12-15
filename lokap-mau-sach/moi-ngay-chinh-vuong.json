@@ -1,0 +1,31 @@
+{
+  "mau": "moi-ngay",
+  "trang": "chinh",
+  "kho": "vuong",
+  "nen": "#F0FDF4",
+  "phong_phu": "Grandstander",
+  "luoi": {
+    "x": 0.065,
+    "y": 0.193,
+    "w": 0.87,
+    "h": 0.725,
+    "khe": 0.007,
+    "bo_goc": 0.01,
+    "mau_o_trong": "#DCFCE7"
+  },
+  "chu": [
+    {
+      "ten": "Tên tháng",
+      "x": 0.1505,
+      "y": 0.089,
+      "w": 0.699,
+      "h": 0.0825,
+      "co": 31,
+      "dam": true,
+      "canh": "giua",
+      "phong": "phu",
+      "mau": "#18181B",
+      "xoay": 0
+    }
+  ]
+}

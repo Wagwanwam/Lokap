@@ -51,7 +51,7 @@ fun ShutterButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    size: Dp = 80.dp,
+    size: Dp = 74.dp,
     centerIcon: ImageVector? = null,
     longPressLabel: String? = null,
     onLongPressStart: (() -> Unit)? = null,

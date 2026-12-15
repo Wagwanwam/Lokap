@@ -36,11 +36,13 @@ fun Page.items(): List<Item> =
     photos.toSortedMap().values.map { it.photo }.filter { it.join.isNotEmpty() }.map { Item(ItemKind.PHOTO, it.id, it.join) }.distinct() +
         lines.toSortedMap().values.map { it.word }.filter { it.isNotEmpty() }.map { Item(ItemKind.WORD, it, it) }.distinct()
 
+private fun Book.proof(page: Page) = page.content().copy(proof = template.takeIf { page.design(this) != null })
+
 private fun Book.permit(page: Page, item: Item, purpose: UsagePurpose, to: Set<String>, live: Live, asks: List<Ask>): Permit {
     val owner = live.owner(item) ?: return Permit.GONE
     val answer = asks.filter {
         it.owner == owner && it.kind == item.kind && it.item == item.id && it.join == item.join && it.purpose == purpose &&
-            it.paper == paper && it.page.content() == page.content() && it.recipients.containsAll(to)
+            it.paper == paper && it.page.content() == proof(page) && it.recipients.containsAll(to)
     }.maxByOrNull { it.updatedAt } ?: return Permit.NOT_ASKED
     return when (answer.state) {
         ConsentState.GRANTED -> Permit.OK
@@ -56,7 +58,7 @@ fun Book.verdicts(purpose: UsagePurpose, to: Set<String>, live: Live, asks: List
 /** Chỉ những mục chưa từng hỏi trong đúng phạm vi này. Mục của chính [me] tính là đồng ý vì họ là người gửi. */
 fun Book.missing(book: String, purpose: UsagePurpose, to: Set<String>, live: Live, asks: List<Ask>, me: String): List<Ask> =
     verdicts(purpose, to, live, asks).filter { it.state == Permit.NOT_ASKED }.map { (index, item) ->
-        val page = pages[index].content()
+        val page = proof(pages[index])
         val owner = live.owner(item)!!
         Ask(digest(book, item.kind, item.id, item.join, purpose, paper, page.json(), to.sorted()), book, title, index + 1,
             item.id, item.kind, item.join, owner, purpose, page, paper, to,
@@ -92,8 +94,8 @@ sealed interface Issue {
 fun Book.check(verdicts: List<Verdict>, size: (PhotoRef) -> Pixels?, overflows: (Page, Int) -> Boolean): List<Issue> =
     pages.flatMapIndexed { i, page ->
         val denied = verdicts.filter { it.page == i && it.state != Permit.OK }.map { Issue.Denied(i, it.item.id, it.state) }
-        val text = page.texts().indices.filter { page.lines[it] != null && overflows(page, it) }.map { Issue.Overflow(i, it) }
-        val photos = page.frames().withIndex().mapNotNull { (slot, box) ->
+        val text = page.texts(this).indices.filter { page.lines[it] != null && overflows(page, it) }.map { Issue.Overflow(i, it) }
+        val photos = page.frames(this).withIndex().mapNotNull { (slot, box) ->
             val placed = page.photos[slot]
                 ?: return@mapNotNull if (page.layout == Layout.MONTH) null else Issue.Empty(i, slot)
             val image = size(placed.photo) ?: return@mapNotNull null

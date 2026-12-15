@@ -67,9 +67,11 @@ Dùng hai tài khoản thử, một máy giờ Việt Nam và một máy giờ T
 | C03 | Sửa một lần trong chuỗi, tắt quyền thông báo. Lịch vẫn xem được, các lần khác không đổi. |
 | C04 | Một máy từ chối camera, máy còn lại nhấn sẵn sàng hai lần. Chỉ đếm ngược sau khi cả hai đủ điều kiện, chỉ có một mốc. |
 | C05 · P0 | Trong Bí mật, gửi một lượt. Kiểm ảnh, hình thu nhỏ, thông báo máy còn lại và lúc hết hạn. Không lộ ảnh hoặc tạo bản ghép sớm. |
+| C05 · Phiếu cũ | Trong Bí mật, An đề nghị chuyển sang Tiếp nối. Bình chưa trả lời. An gửi ảnh, rồi Bình thử đồng ý đề nghị cũ. Buổi vẫn ở Bí mật và Bình chưa xem được ảnh hay lời nhắn. Nếu An đề nghị lại, máy An phải cảnh báo ảnh sẽ hiện khi đổi. |
 | C06 | Gửi muộn khi chưa xác minh được giờ chụp. Không gắn nhãn Đồng thời và chỉ chuyển Tiếp nối khi cả hai xác nhận. |
 | C07 | Mất mạng khi xác nhận, gửi lại và thử huỷ lúc đang tải. Mỗi bên tối đa một lượt. Khi đủ hai ảnh chỉ có một mục nhật ký. Hàng huỷ không tự xuất hiện lại. |
 | C08 · P0 | Cùng duyệt PDF nhưng một người từ chối in. Kiểm bản in bị chặn. Thử thu hồi khi dựng và trước lúc lưu PDF. Rút ảnh, huỷ bạn hoặc ngừng liên kết. Xác nhận đóng nhật ký, dừng nhắc và chỉ lưu được ảnh của mình. |
+| C08 · Lưu PDF | Khi cả hai vẫn cho phép xuất PDF, mở hộp chọn chỗ lưu và đợi khoảng một phút rồi bấm Lưu. Kiểm tra tệp có nội dung và mở được. |
 | C09 | Để buổi Tiếp nối hết hạn. Giữ bản nháp trên máy. Chọn “Hẹn lần khác” từ phòng mở qua lịch và qua thông báo. Kiểm ngày giờ mới, không lặp, không gia hạn buổi cũ. |
 
 Push TwinShot vẫn tắt bằng `TwinFlags.PUSH_ENABLED`. Cài đặt chưa có công tắc `notifyMessages`. Chưa thử FCM, chụp ảnh thật, upload Cloudinary, tác vụ nền và lưu PDF trên máy thật. Rút ảnh không thu hồi URL Cloudinary hoặc bản đã lưu ra ngoài. Khi ghép với nhánh xoá tài khoản đợt 4d, cần đối chiếu hai chỗ đếm ảnh của `account-deletion.test.js` theo tài liệu bàn giao.

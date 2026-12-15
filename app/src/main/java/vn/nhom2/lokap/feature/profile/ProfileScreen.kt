@@ -1,5 +1,8 @@
 package vn.nhom2.lokap.feature.profile
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -25,17 +28,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.rounded.Approval
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.Luggage
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -413,14 +413,47 @@ fun ProfileScreen(
                 displayName = uiState.editDisplayNameInput,
                 username = uiState.editUsernameInput,
                 bio = uiState.editBioInput,
+                avatarPath = uiState.editAvatarPath,
+                isImportingAvatar = uiState.isImportingAvatar,
                 displayNameError = uiState.editDisplayNameError,
                 usernameError = uiState.editUsernameError,
                 isSaving = uiState.isSavingProfile,
                 onNameChange = { onAction(ProfileAction.ChangeEditDisplayName(it)) },
                 onUsernameChange = { onAction(ProfileAction.ChangeEditUsername(it)) },
                 onBioChange = { onAction(ProfileAction.ChangeEditBio(it)) },
+                onPickAvatar = { onAction(ProfileAction.PickEditAvatar(it)) },
+                onRemoveAvatar = { onAction(ProfileAction.RemoveEditAvatar) },
                 onCancel = { onAction(ProfileAction.DismissEditProfileSheet) },
                 onSave = { onAction(ProfileAction.SaveEditProfile) }
+            )
+        }
+    }
+
+    if (uiState.isNoteSheetOpen) {
+        val noteSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { onAction(ProfileAction.DismissNoteSheet) },
+            sheetState = noteSheetState,
+            shape = LokapTheme.shapes.sheet,
+            containerColor = LokapTheme.colors.surface,
+            contentColor = LokapTheme.colors.textPrimary
+        ) {
+            ProfileNoteBottomSheetContent(
+                noteText = uiState.noteTextInput,
+                trackTitle = uiState.noteTrackTitleInput,
+                trackArtist = uiState.noteTrackArtistInput,
+                musicApp = uiState.noteMusicAppInput.orEmpty(),
+                hasExistingNote = uiState.user?.note?.isActive() == true,
+                isSaving = uiState.isSavingNote,
+                onNoteTextChange = { onAction(ProfileAction.ChangeNoteText(it)) },
+                onTrackTitleChange = { onAction(ProfileAction.ChangeNoteTrackTitle(it)) },
+                onTrackArtistChange = { onAction(ProfileAction.ChangeNoteTrackArtist(it)) },
+                onApplyDetectedTrack = { title, artist, app ->
+                    onAction(ProfileAction.ApplyDetectedTrack(title, artist, app))
+                },
+                onClearMusic = { onAction(ProfileAction.ClearNoteMusic) },
+                onDeleteNote = { onAction(ProfileAction.DeleteNote) },
+                onSaveNote = { onAction(ProfileAction.SaveNote) }
             )
         }
     }
@@ -540,419 +573,7 @@ private fun SettingsCircleButton(contentDescription: String, onClick: () -> Unit
 }
 
 @Composable
-private fun ProfileHeaderSection(
-    uiState: ProfileUiState,
-    onAction: (ProfileAction) -> Unit,
-    modifier: Modifier = Modifier,
-    onOpenStudio: () -> Unit = {},
-    onOpenTrips: () -> Unit = {}
-) {
-    val user = uiState.user ?: return
-    val colors = LokapTheme.colors
-    val spacing = LokapTheme.spacing
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacing.md, vertical = spacing.sm),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = colors.surfaceHigh.copy(alpha = 0.65f),
-            border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.22f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-
-                AvatarRing(
-                    avatarUrl = user.avatarUrl,
-                    displayName = user.displayName,
-                    size = 76.dp,
-                    hasNewPost = uiState.visiblePosts.isNotEmpty()
-                )
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = user.displayName,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 19.5.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = colors.textPrimary,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "@${user.username}",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = colors.primaryText,
-                        textAlign = TextAlign.Center
-                    )
-                }
-
-                val bioText = user.bio.ifBlank { uiState.bio }
-                if (bioText.isNotBlank()) {
-                    Text(
-                        text = bioText,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 14.sp,
-                            lineHeight = 19.sp
-                        ),
-                        color = colors.textSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 8.dp)
-                    )
-                }
-
-                if (uiState.showFootprints) {
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.surface,
-                        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.28f)),
-                        modifier = Modifier.clip(CircleShape)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.LocationOn,
-                                contentDescription = null,
-                                tint = colors.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Đã check-in ${uiState.visitedProvincesCount}/${uiState.totalProvincesCount} tỉnh thành",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surface.copy(alpha = 0.7f),
-                    border = BorderStroke(0.7.dp, colors.outline.copy(alpha = 0.2f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ProfileStatItem(
-                            value = uiState.postCount.toString(),
-                            label = "Bài viết",
-                            modifier = Modifier.weight(1f)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(22.dp)
-                                .background(colors.outline.copy(alpha = 0.25f))
-                        )
-                        ProfileStatItem(
-                            value = uiState.friendCount.toString(),
-                            label = "Bạn bè",
-                            modifier = Modifier.weight(1f),
-                            onClick = if (uiState.isMe) {
-                                { onAction(ProfileAction.OpenFriends) }
-                            } else {
-                                null
-                            }
-                        )
-                        if (uiState.showFootprints) {
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .height(22.dp)
-                                    .background(colors.outline.copy(alpha = 0.25f))
-                            )
-                            ProfileStatItem(
-                                value = uiState.visitedProvincesCount.toString(),
-                                label = "Dấu chân",
-                                modifier = Modifier.weight(1f),
-                                onClick = if (uiState.isMe) {
-                                    { onAction(ProfileAction.OpenFootprints) }
-                                } else {
-                                    null
-                                }
-                            )
-                        }
-                    }
-                }
-
-                if (uiState.isMe) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.primary,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(CircleShape)
-                                .clickable { onAction(ProfileAction.OpenEditProfileSheet) }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Edit,
-                                    contentDescription = null,
-                                    tint = colors.onPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Chỉnh sửa hồ sơ",
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp
-                                    ),
-                                    color = colors.onPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.primarySoft,
-                            modifier = Modifier
-                                .sizeIn(minWidth = 52.dp, minHeight = 48.dp)
-                                .clip(CircleShape)
-                                .clickable { onAction(ProfileAction.OpenAddFriend) }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.PersonAdd,
-                                    contentDescription = "Thêm bạn",
-                                    tint = colors.onPrimarySoft,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    ProfileShortcutRow(onAction = onAction, onOpenTrips = onOpenTrips)
-
-                    // Studio (của nhóm, đang làm) giữ nút riêng dưới hàng ô
-                    ProfileShortcutButton(
-                        icon = Icons.Rounded.AutoStories,
-                        label = "Studio",
-                        contentDescription = "Mở Studio",
-                        onClick = onOpenStudio,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    OtherUserRelationshipBar(
-                        friendStatus = uiState.friendStatus,
-                        isWorking = uiState.isUpdatingFriendship,
-                        isFriendLimitReached = uiState.isFriendLimitReached,
-                        onAction = onAction
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Lối vào Bạn bè / Dấu chân / Dấu mộc / Album chung trên hồ sơ của mình: 4 ô bằng nhau, icon trên chữ dưới. */
-@Composable
-private fun ProfileShortcutRow(onAction: (ProfileAction) -> Unit, onOpenTrips: () -> Unit) {
-    // Nhãn dài ("Album chung") xuống 2 dòng; 4 ô luôn cao bằng nhau
-    Row(
-        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        ProfileShortcutTile(
-            icon = Icons.Rounded.Group,
-            label = "Bạn bè",
-            onClick = { onAction(ProfileAction.OpenFriends) },
-            modifier = Modifier.weight(1f)
-        )
-        ProfileShortcutTile(
-            icon = Icons.Rounded.LocationOn,
-            label = "Dấu chân",
-            onClick = { onAction(ProfileAction.OpenFootprints) },
-            modifier = Modifier.weight(1f)
-        )
-        ProfileShortcutTile(
-            icon = Icons.Rounded.Approval,
-            label = "Dấu mộc",
-            onClick = { onAction(ProfileAction.OpenStamps) },
-            modifier = Modifier.weight(1f)
-        )
-        // Album chung = Chuyến đi (feature/trip): danh sách album chung với nhóm bạn
-        ProfileShortcutTile(
-            icon = Icons.Rounded.Luggage,
-            label = "Album chung",
-            onClick = onOpenTrips,
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun ProfileShortcutTile(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LokapTheme.colors
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surface.copy(alpha = 0.7f),
-        border = BorderStroke(0.7.dp, colors.outline.copy(alpha = 0.2f)),
-        modifier = modifier
-            .fillMaxHeight()
-            .heightIn(min = 64.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(role = Role.Button, onClickLabel = "Mở $label", onClick = onClick)
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(26.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.textPrimary,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-/** Nút lối vào Studio / Chuyến đi trên hồ sơ của mình, cùng màu nút Thêm bạn. */
-@Composable
-private fun ProfileShortcutButton(
-    icon: ImageVector,
-    label: String,
-    contentDescription: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LokapTheme.colors
-    Surface(
-        shape = CircleShape,
-        color = colors.primarySoft,
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(CircleShape)
-            .clickable(onClickLabel = contentDescription, role = Role.Button, onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.onPrimarySoft,
-                modifier = Modifier.size(24.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 14.sp),
-                color = colors.onPrimarySoft,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun ProfileStatItem(
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null
-) {
-    val colors = LokapTheme.colors
-    Column(
-        modifier = modifier
-            // Bấm được (Bạn bè, Dấu chân của mình): vùng chạm ≥ 48dp
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable(role = Role.Button, onClickLabel = "Mở $label", onClick = onClick)
-                } else {
-                    Modifier
-                }
-            )
-            .padding(horizontal = 10.dp, vertical = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
-    ) {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 17.5.sp,
-                fontWeight = FontWeight.ExtraBold
-            ),
-            color = colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            color = colors.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun OtherUserRelationshipBar(
+internal fun OtherUserRelationshipBar(
     friendStatus: FriendStatus,
     isWorking: Boolean,
     isFriendLimitReached: Boolean,
@@ -1329,15 +950,26 @@ private fun EditProfileBottomSheetContent(
     displayName: String,
     username: String,
     bio: String,
+    avatarPath: String?,
+    isImportingAvatar: Boolean,
     displayNameError: String?,
     usernameError: String?,
     isSaving: Boolean,
     onNameChange: (String) -> Unit,
     onUsernameChange: (String) -> Unit,
     onBioChange: (String) -> Unit,
+    onPickAvatar: (String) -> Unit,
+    onRemoveAvatar: () -> Unit,
     onCancel: () -> Unit,
     onSave: () -> Unit
 ) {
+    val colors = LokapTheme.colors
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        uri?.toString()?.let(onPickAvatar)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1353,11 +985,120 @@ private fun EditProfileBottomSheetContent(
             text = "Chỉnh sửa hồ sơ",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
-            color = LokapTheme.colors.textPrimary
+            color = colors.textPrimary
         )
 
-        Spacer(modifier = Modifier.height(LokapTheme.spacing.xs))
+        Spacer(modifier = Modifier.height(LokapTheme.spacing.md))
 
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(contentAlignment = Alignment.BottomEnd) {
+                AvatarRing(
+                    avatarUrl = avatarPath,
+                    displayName = displayName.ifBlank { username.ifBlank { "L" } },
+                    size = 80.dp,
+                    hasNewPost = false,
+                    onClick = {
+                        if (!isSaving && !isImportingAvatar) {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    }
+                )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary)
+                        .border(2.dp, colors.surface, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isImportingAvatar) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            color = colors.onPrimary,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.CameraAlt,
+                            contentDescription = null,
+                            tint = colors.onPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.primarySoft,
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !isSaving && !isImportingAvatar) {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CameraAlt,
+                            contentDescription = null,
+                            tint = colors.onPrimarySoft,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (avatarPath.isNullOrBlank()) "Chọn ảnh đại diện" else "Đổi ảnh đại diện",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.onPrimarySoft
+                        )
+                    }
+                }
+
+                if (!avatarPath.isNullOrBlank()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceHigh,
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !isSaving && !isImportingAvatar) { onRemoveAvatar() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = colors.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Xoá ảnh",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.error
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(LokapTheme.spacing.md))
 

@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
@@ -69,6 +70,13 @@ class TwinUploadWorker @AssistedInject constructor(
             workManager.enqueueUniqueWork(TwinWork.upload(requestId), ExistingWorkPolicy.KEEP, request)
         }
     }
+}
+
+internal fun submitSessionUpdate(uid: String, second: Boolean): Map<String, Any> = buildMap {
+    put("${Tw.SUBMITTED}.$uid", true)
+    // Phiếu bỏ trước khi gửi không thể dùng để mở ảnh Bí mật vừa gửi.
+    put("${Tw.SWITCH_VOTES}.$uid", FieldValue.delete())
+    if (second) put(Tw.STATUS, TwinSessionStatus.DONE.wire)
 }
 
 /**
@@ -171,11 +179,10 @@ class TwinShotSender @Inject constructor(
                     val s = session!!
                     t.set(shotRef, shotData(imageUrl, publicId, row.capturedAtDeviceMs, row.clockOffsetMs, row.utcOffsetMin,
                         row.message, row.cityLabel))
-                    if (step == TwinRoomPlan.SubmitStep.Second) {
-                        t.update(sessionRef, mapOf("${Tw.SUBMITTED}.$uid" to true, Tw.STATUS to TwinSessionStatus.DONE.wire))
+                    val second = step == TwinRoomPlan.SubmitStep.Second
+                    t.update(sessionRef, submitSessionUpdate(uid, second))
+                    if (second) {
                         t.set(db.twinJournal(row.pairId, row.sessionId), journalData(s, members))
-                    } else {
-                        t.update(sessionRef, mapOf("${Tw.SUBMITTED}.$uid" to true))
                     }
                     Sent(imageUrl)
                 }

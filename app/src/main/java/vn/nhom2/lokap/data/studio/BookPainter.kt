@@ -3,6 +3,8 @@ package vn.nhom2.lokap.data.studio
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.drawable.Drawable
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -15,6 +17,14 @@ import com.google.zxing.qrcode.QRCodeWriter
 import kotlin.math.ceil
 import kotlin.math.max
 import vn.nhom2.lokap.domain.studio.*
+
+internal class PageArt(val bottom: Drawable, val top: Drawable, val body: Typeface, val title: Typeface,
+    val titleBold: Typeface?) {
+    fun paint(layer: Drawable, canvas: Canvas) {
+        layer.setBounds(0, 0, 2000, 2000)
+        layer.draw(canvas)
+    }
+}
 
 /**
  * Vẽ một trang sách, dùng chung cho xem trước và PDF nên hai bên luôn giống nhau.
@@ -42,18 +52,42 @@ object BookPainter {
                 if (bold) Typeface.BOLD else Typeface.NORMAL)
         }
 
-    private fun layout(text: String, page: Page, box: TextBox, paper: Paper, ink: Int): StaticLayout =
-        StaticLayout.Builder.obtain(text, 0, text.length, brush(page, box.size, paper, box.bold, ink), box.box.on(paper).width().toInt())
+    private fun layout(text: String, page: Page, box: TextBox, paper: Paper, ink: Int, art: PageArt?): StaticLayout {
+        val area = box.box.on(paper)
+        val paint = brush(page, box.size, paper, box.bold, ink)
+        if (art != null && !page.serif) {
+            val font = if (box.font == "title") {
+                if (box.bold) art.titleBold ?: art.title else art.title
+            } else art.body
+            paint.typeface = font
+            paint.isFakeBoldText = box.bold && !font.isBold
+        }
+        fun measure() = StaticLayout.Builder.obtain(text, 0, text.length, paint, area.width().toInt())
             .setAlignment(if (box.center) TextLayout.Alignment.ALIGN_CENTER else TextLayout.Alignment.ALIGN_NORMAL)
             .setIncludePad(false).build()
+        var result = measure()
+        if (art != null) {
+            // Chừa giới hạn đọc được. Phần còn tràn sẽ chặn xuất.
+            val minimum = 9f * UNITS_PER_POINT
+            while (result.height > area.height() && paint.textSize > minimum) {
+                paint.textSize = max(minimum, paint.textSize - UNITS_PER_POINT)
+                result = measure()
+            }
+        }
+        return result
+    }
 
     private fun text(page: Page, line: Int, words: Map<String, String>): String =
         page.lines[line]?.let { if (it.word.isEmpty()) it.text else words[it.word].orEmpty() }.orEmpty()
 
-    fun overflows(paper: Paper, page: Page, line: Int, words: Map<String, String>): Boolean {
-        val box = page.texts().getOrNull(line) ?: return false
+    fun overflows(paper: Paper, page: Page, line: Int, words: Map<String, String>) =
+        overflows(Book("", Template.LOVE, templateVersion = 1, paper = paper), page, line, words, null)
+
+    internal fun overflows(book: Book, page: Page, line: Int, words: Map<String, String>, art: PageArt?): Boolean {
+        val paper = book.paper
+        val box = page.texts(book).getOrNull(line) ?: return false
         val text = text(page, line, words)
-        return text.isNotBlank() && layout(text, page, box, paper, INK).height > box.box.on(paper).height()
+        return text.isNotBlank() && layout(text, page, box, paper, INK, art).height > box.box.on(paper).height()
     }
 
     /** Cạnh ảnh cần có để in nét ở khung [box], theo số điểm ảnh của trang rộng [pageWidth]. */
@@ -66,24 +100,41 @@ object BookPainter {
      * [width] là bề rộng trang trên [canvas]. [editing] thì hiện khung trống và câu gợi ý; bản in để trắng.
      * [number] là số trang, 0 thì không ghi.
      */
-    fun draw(
+    internal fun draw(
         canvas: Canvas, width: Float, book: Book, page: Page, number: Int, material: Material, editing: Boolean,
-        bitmap: (Int) -> Bitmap?
+        art: PageArt?, bitmap: (Int) -> Bitmap?
     ) {
         val paper = book.paper
         val scale = width / (paper.width * UNITS)
         canvas.save()
         canvas.scale(scale, scale)
-        canvas.drawRect(0f, 0f, paper.width * UNITS, paper.height * UNITS,
-            Paint().apply { color = tints[page.tint.coerceIn(tints.indices)] })
-        page.frames().forEachIndexed { slot, box ->
+        val design = page.design(book)
+        val background = if (design != null && page.tint == 0) design.paperColor else tints[page.tint.coerceIn(tints.indices)]
+        canvas.drawRect(0f, 0f, paper.width * UNITS, paper.height * UNITS, Paint().apply { color = background })
+        art?.paint(art.bottom, canvas)
+        page.frames(book).forEachIndexed { slot, box ->
             val frame = box.on(paper)
+            if (art != null) {
+                canvas.save()
+                canvas.rotate(box.rotation, frame.centerX(), frame.centerY())
+                val radius = box.radius * 2000f
+                if (box.border > 0f) {
+                    val edge = box.border * 2000f
+                    val outer = RectF(frame).apply { inset(-edge, -edge) }
+                    canvas.drawRoundRect(outer, radius + edge, radius + edge, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.WHITE
+                    })
+                }
+                if (radius > 0f) canvas.clipPath(Path().apply { addRoundRect(frame, radius, radius, Path.Direction.CW) })
+            }
             val image = bitmap(slot)
             if (image != null) photo(canvas, image, frame, page.photos[slot]?.crop ?: Crop())
-            else if (editing || page.layout == Layout.MONTH) canvas.drawRect(frame, Paint().apply { color = EMPTY })
+            else if (editing || page.layout == Layout.MONTH) canvas.drawRect(frame, Paint().apply { color = if (art != null && page.layout == Layout.MONTH) 0xFFDCFCE7.toInt() else EMPTY })
             if (page.layout == Layout.MONTH) day(canvas, page, paper, frame, slot + 1)
+            if (art != null) canvas.restore()
         }
-        page.texts().forEachIndexed { i, box -> words(canvas, page, i, box, paper, material.words, editing) }
+        art?.paint(art.top, canvas)
+        page.texts(book).forEachIndexed { i, box -> words(canvas, page, i, box, paper, material.words, editing, art) }
         if (page.layout == Layout.END && book.qr && material.qr.isNotEmpty()) qr(canvas, material.qr, QR_BOX.on(paper))
         if (number > 0 && page.layout != Layout.COVER) {
             val brush = brush(page, 8f, paper, false, MUTED).apply { textAlign = Paint.Align.CENTER }
@@ -111,21 +162,24 @@ object BookPainter {
         canvas.drawText(label, frame.left + pad, frame.top + pad + brush.textSize * 0.85f, brush)
     }
 
-    private fun words(canvas: Canvas, page: Page, line: Int, box: TextBox, paper: Paper, words: Map<String, String>, editing: Boolean) {
+    private fun words(canvas: Canvas, page: Page, line: Int, box: TextBox, paper: Paper, words: Map<String, String>, editing: Boolean, art: PageArt?) {
         val text = text(page, line, words)
         if (text.isBlank() && !editing) return
         val area = box.box.on(paper)
         val stamped = box.stamp && page.stamp
         val layout = layout(text.ifBlank { box.hint }, page, box, paper,
-            if (text.isBlank()) MUTED else if (stamped) STAMP else INK)
+            if (text.isBlank()) MUTED else if (stamped) STAMP else box.color ?: INK, art)
         canvas.save()
-        if (stamped) {
+        if (art != null) {
+            if (!box.stamp || stamped) canvas.rotate(box.box.rotation, area.centerX(), area.centerY())
+            canvas.clipRect(area)
+        } else if (stamped) {
             canvas.rotate(-6f, area.centerX(), area.centerY())
             canvas.drawRoundRect(area, 20f, 20f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = STAMP; style = Paint.Style.STROKE; strokeWidth = 6f
             })
         }
-        canvas.translate(area.left, if (stamped) area.centerY() - layout.height / 2f else area.top)
+        canvas.translate(area.left, if (stamped || (art != null && box.font == "title")) area.centerY() - layout.height / 2f else area.top)
         layout.draw(canvas)
         canvas.restore()
     }

@@ -15,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.rotate
+import vn.nhom2.lokap.data.studio.pageArt
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -39,16 +41,17 @@ import vn.nhom2.lokap.domain.studio.*
 @Composable
 internal fun PageView(
     book: Book, page: Page, number: Int, material: Material, editing: Boolean, modifier: Modifier = Modifier,
-    onSlot: ((Int) -> Unit)? = null
+    selectedSlot: Int? = null, onSlot: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val art = remember(context, book.template, book.templateVersion, book.paper, page.layout, page.stamp) { context.pageArt(book, page) }
     val label = "Trang $number, ${page.layout.label}"
     BoxWithConstraints(modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))) {
         val width = constraints.maxWidth
         val paths = page.photos.mapNotNull { (slot, placed) -> material.photos[placed.photo]?.let { slot to it } }.toMap()
         val images = remember(paths) { mutableStateMapOf<Int, Bitmap>() }
-        LaunchedEffect(paths, width, book.paper) {
-            val frames = page.frames()
+        LaunchedEffect(paths, width, book.paper, art) {
+            val frames = page.frames(book)
             for ((slot, path) in paths) launch {
                 val need = BookPainter.need(frames.getOrNull(slot) ?: return@launch, book.paper, width, 1.5f)
                 val request = ImageRequest.Builder(context).data(photoData(path)).size(need.width, need.height).scale(Scale.FILL)
@@ -56,19 +59,28 @@ internal fun PageView(
                 (context.imageLoader.execute(request) as? SuccessResult)?.let { images[slot] = it.image.toBitmap() }
             }
         }
+        val accent = LokapTheme.colors.primary
+        val currentTap by rememberUpdatedState(onSlot)
         Canvas(Modifier.fillMaxWidth().aspectRatio(book.paper.width / book.paper.height)
             .semantics { contentDescription = label }
-            .then(if (onSlot == null) Modifier else Modifier.pointerInput(page.layout, page.month) {
+            .then(if (onSlot == null) Modifier else Modifier.pointerInput(page.layout, page.month, art) {
                 detectTapGestures { at ->
                     val x = at.x / size.width
                     val y = at.y / size.height
-                    page.frames().indexOfFirst { x in it.x..it.x + it.w && y in it.y..it.y + it.h }.takeIf { it >= 0 }?.let(onSlot)
+                    page.hit(book, x, y)?.let { currentTap?.invoke(it) }
                 }
             })) {
             // Đọc trạng thái ngoài lệnh vẽ gốc để Compose biết phải vẽ lại khi ảnh về.
             val ready = images.toMap()
             drawIntoCanvas {
-                BookPainter.draw(it.nativeCanvas, size.width, book, page, number, material, editing) { slot -> ready[slot] }
+                BookPainter.draw(it.nativeCanvas, size.width, book, page, number, material, editing, art) { slot -> ready[slot] }
+            }
+            selectedSlot?.let { page.frames(book).getOrNull(it) }?.let { box ->
+                rotate(box.rotation, androidx.compose.ui.geometry.Offset((box.x + box.w/2) * size.width, (box.y + box.h/2) * size.height)) {
+                    drawRect(accent, androidx.compose.ui.geometry.Offset(box.x * size.width, box.y * size.height),
+                    androidx.compose.ui.geometry.Size(box.w * size.width, box.h * size.height),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
+                }
             }
         }
     }
@@ -80,15 +92,24 @@ internal fun StudioFrame(
     title: String, back: () -> Unit, busy: Boolean, notice: String?, actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(Modifier.fillMaxSize().background(LokapTheme.colors.background).windowInsetsPadding(WindowInsets.safeDrawing)
+    val snack = remember { SnackbarHostState() }
+    var lastNotice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(notice, title) {
+        val fresh = lastNotice != notice
+        lastNotice = notice
+        if (fresh && notice != null) snack.showSnackbar(notice)
+    }
+    Box(Modifier.fillMaxSize().background(LokapTheme.colors.background).windowInsetsPadding(WindowInsets.safeDrawing)
         .imePadding().centeredMaxWidth(ListMaxWidth)) {
+      Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Quay lại", Modifier.size(28.dp)) }
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             actions()
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        notice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = LokapTheme.colors.primaryText) }
         content()
+      }
+      SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
     }
 }

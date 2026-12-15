@@ -1,0 +1,68 @@
+{
+  "mau": "parallel-me",
+  "trang": "chinh",
+  "kho": "vuong",
+  "nen": "#EFF6FF",
+  "phong_phu": "Bricolage Grotesque",
+  "anh": [
+    {
+      "x": 0.0725,
+      "y": 0.075,
+      "w": 0.3775,
+      "h": 0.469,
+      "xoay": 0,
+      "bo_goc": 0,
+      "vien_trang": 0
+    },
+    {
+      "x": 0.55,
+      "y": 0.075,
+      "w": 0.3775,
+      "h": 0.469,
+      "xoay": 0,
+      "bo_goc": 0,
+      "vien_trang": 0
+    }
+  ],
+  "chu": [
+    {
+      "ten": "Ngày xưa",
+      "x": 0.153,
+      "y": 0.58,
+      "w": 0.216,
+      "h": 0.0605,
+      "co": 19,
+      "dam": true,
+      "canh": "giua",
+      "phong": "phu",
+      "mau": "#18181B",
+      "xoay": 0
+    },
+    {
+      "ten": "Ngày nay",
+      "x": 0.631,
+      "y": 0.58,
+      "w": 0.216,
+      "h": 0.0605,
+      "co": 19,
+      "dam": true,
+      "canh": "giua",
+      "phong": "phu",
+      "mau": "#18181B",
+      "xoay": 0
+    },
+    {
+      "ten": "Điều đã đổi",
+      "x": 0.09,
+      "y": 0.7215,
+      "w": 0.82,
+      "h": 0.191,
+      "co": 15,
+      "dam": false,
+      "canh": "trai",
+      "phong": "chinh",
+      "mau": "#18181B",
+      "xoay": 0
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+{
+  "mau": "ho-chieu",
+  "trang": "chinh",
+  "kho": "vuong",
+  "nen": "#FFFDF7",
+  "phong_phu": "Space Mono",
+  "anh": [
+    {
+      "x": 0.052,
+      "y": 0.2065,
+      "w": 0.896,
+      "h": 0.394,
+      "xoay": 0,
+      "bo_goc": 0,
+      "vien_trang": 0.006
+    },
+    {
+      "x": 0.06,
+      "y": 0.6385,
+      "w": 0.272,
+      "h": 0.163,
+      "xoay": 0,
+      "bo_goc": 0,
+      "vien_trang": 0
+    },
+    {
+      "x": 0.364,
+      "y": 0.6385,
+      "w": 0.272,
+      "h": 0.163,
+      "xoay": 0,
+      "bo_goc": 0,
+      "vien_trang": 0
+    },
+    {
+      "x": 0.668,
+      "y": 0.6385,
+      "w": 0.272,
+      "h": 0.163,
+      "xoay": 0,
+      "bo_goc": 0,
+      "vien_trang": 0
+    }
+  ],
+  "chu": [
+    {
+      "ten": "Tên chặng",
+      "x": 0.0875,
+      "y": 0.046,
+      "w": 0.225,
+      "h": 0.075,
+      "co": 32,
+      "dam": true,
+      "canh": "trai",
+      "phong": "phu",
+      "mau": "#18181B",
+      "xoay": 0
+    },
+    {
+      "ten": "Địa điểm",
+      "x": 0.0885,
+      "y": 0.122,
+      "w": 0.224,
+      "h": 0.0425,
+      "co": 18,
+      "dam": false,
+      "canh": "trai",
+      "phong": "phu",
+      "mau": "#18181B",
+      "xoay": 0
+    },
+    {
+      "ten": "Ngày trong dấu mộc",
+      "x": 0.7,
+      "y": 0.078,
+      "w": 0.2365,
+      "h": 0.0605,
+      "co": 19,
+      "dam": true,
+      "canh": "giua",
+      "phong": "chinh",
+      "mau": "#BE185D",
+      "xoay": -6
+    },
+    {
+      "ten": "Câu kể",
+      "x": 0.0565,
+      "y": 0.8355,
+      "w": 0.887,
+      "h": 0.1175,
+      "co": 13,
+      "dam": false,
+      "canh": "trai",
+      "phong": "chinh",
+      "mau": "#18181B",
+      "xoay": 0
+    }
+  ]
+}

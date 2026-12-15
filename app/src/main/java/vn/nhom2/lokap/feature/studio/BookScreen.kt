@@ -8,6 +8,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -91,16 +95,17 @@ fun BookDestination(book: String, trip: String?, back: () -> Unit, vm: BookViewM
         panel == Panel.REVIEW -> "Duyệt và xuất"
         else -> ui.book?.title ?: "Sách"
     }
-    StudioFrame(title, ::close, ui.busy, if (noCamera) "Cần quyền máy ảnh" else ui.notice, {
+    StudioFrame(title, ::close, ui.busy, if (ui.missing || ui.book == null) null else if (noCamera) "Cần quyền máy ảnh" else ui.notice, {
         if (page != null) TextButton(onClick = { vm.keepPage(close = true) }) { Text("Xong") }
         else if (ui.canEdit && panel != Panel.CAMERA && ui.trial == null && ui.old == null) {
             IconButton(vm::undo, enabled = ui.undo && !ui.busy) { Icon(Icons.AutoMirrored.Rounded.Undo, "Hoàn tác") }
-            IconButton(vm::save, enabled = ui.dirty && !ui.busy) { Icon(Icons.Rounded.Save, "Lưu", Modifier.size(28.dp)) }
+            IconButton(vm::save, enabled = ui.dirty && !ui.busy) { BadgedBox(badge = { if (ui.dirty) Badge() }) { Icon(Icons.Rounded.Save, "Lưu", Modifier.size(28.dp)) } }
         }
     }) {
         val shown = ui.book
         when {
-            ui.missing -> Text("Không mở được sách này", Modifier.padding(16.dp))
+            ui.missing || (shown == null && ui.notice != null) -> vn.nhom2.lokap.core.designsystem.component.EmptyState(
+                ui.notice ?: "Không mở được sách này", Modifier.fillMaxSize())
             shown == null -> Text("Đang mở…", Modifier.padding(16.dp))
             panel == Panel.CAMERA -> TripCamera({
                 ui.info?.plan?.let { PrivateImage(ui.material.photos[it.anchor].orEmpty(), Modifier.fillMaxSize().alpha(0.35f)) }
@@ -113,16 +118,15 @@ fun BookDestination(book: String, trip: String?, back: () -> Unit, vm: BookViewM
             }
             else -> {
                 Banners(ui, vm)
-                LazyColumn(state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+                LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    item {
-                        Tools(ui, { dialog = it }, {
-                            if (ui.purpose == null) vm.review(UsagePurpose.EXPORT_FILE)
-                            panel = Panel.REVIEW
-                        }, { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, ::shoot)
-                    }
+                    item { Extras(ui, { dialog = it }, ::shoot) }
                     pages(ui, vm) { after = it; dialog = Sheet.ADD }
                 }
+                Tools(ui, { dialog = it }, {
+                    if (ui.purpose == null) vm.review(UsagePurpose.EXPORT_FILE)
+                    panel = Panel.REVIEW
+                }, { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
             }
         }
     }
@@ -155,30 +159,47 @@ private fun Banners(ui: BookUi, vm: BookViewModel) {
 @Composable
 private fun Banner(
     text: String, yes: String, onYes: () -> Unit, no: String, onNo: () -> Unit, enabled: Boolean = true, restore: Boolean = true
-) = Column(Modifier.padding(horizontal = 16.dp)) {
+) = Column(Modifier.fillMaxWidth().background(LokapTheme.colors.primarySoft).heightIn(max = 184.dp).verticalScroll(rememberScrollState()).padding(12.dp)) {
     Text(text, color = LokapTheme.colors.primaryText)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (restore) Button(onYes, enabled = enabled) { Text(yes) }
         OutlinedButton(onNo, enabled = enabled) { Text(no) }
     }
 }
 
 @Composable
-private fun Tools(ui: BookUi, ask: (Sheet) -> Unit, review: () -> Unit, add: () -> Unit, shoot: () -> Unit) {
+private fun Tools(ui: BookUi, ask: (Sheet) -> Unit, review: () -> Unit, add: () -> Unit) {
+    if (ui.trial != null || ui.old != null || ui.clash != null) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        if (ui.canEdit) LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            item { Tool("Đổi mẫu", Icons.Rounded.AutoAwesomeMosaic) { ask(Sheet.TEMPLATE) } }
+            item { Tool("Thiết lập", Icons.Rounded.Tune) { ask(Sheet.SETTINGS) } }
+            item { Tool("Lịch sử", Icons.Rounded.History) { ask(Sheet.HISTORY) } }
+            if (ui.personal) item { Tool("Thêm ảnh", Icons.Rounded.AddPhotoAlternate, !ui.busy, add) }
+        }
+        if (ui.canEdit || (ui.editor && ui.info?.final == ui.base)) Button(review, Modifier.fillMaxWidth()) {
+            Icon(Icons.Rounded.PictureAsPdf, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Duyệt và xuất")
+        }
+    }
+}
+
+@Composable
+private fun Tool(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
+    enabled: Boolean = true, click: () -> Unit) {
+    TextButton(click, enabled = enabled) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, null)
+            Text(label, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+private fun Extras(ui: BookUi, ask: (Sheet) -> Unit, shoot: () -> Unit) {
     if (ui.trial != null || ui.old != null || ui.clash != null) return
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.Center) {
-            if (ui.canEdit) {
-                if (ui.personal) IconButton(add, enabled = !ui.busy) { Icon(Icons.Rounded.AddPhotoAlternate, "Thêm ảnh") }
-                IconButton({ ask(Sheet.TEMPLATE) }) { Icon(Icons.Rounded.AutoAwesomeMosaic, "Đổi mẫu") }
-                IconButton({ ask(Sheet.SETTINGS) }) { Icon(Icons.Rounded.Tune, "Tên, khổ giấy, QR") }
-                IconButton({ ask(Sheet.HISTORY) }) { Icon(Icons.Rounded.History, "Lịch sử") }
-            }
-            // Album đã đóng: chủ và chủ biên vẫn xuất được bản đã chốt. Người nhận thì chỉ xem.
-            if (ui.canEdit || (ui.editor && ui.info?.final == ui.base)) Button(review) {
-                Icon(Icons.Rounded.PictureAsPdf, null); Text("Duyệt và xuất")
-            }
-        }
         if (ui.personal && ui.book?.template == Template.PARALLEL) Parallel(ui, { ask(Sheet.ANCHOR) }, shoot)
         val tray = ui.book?.tray.orEmpty()
         if (ui.canEdit && tray.isNotEmpty()) {
@@ -201,7 +222,7 @@ private fun Parallel(ui: BookUi, choose: () -> Unit, shoot: () -> Unit) {
             Text(if (plan == null) "Chưa chọn ảnh mốc" else plan.every?.label ?: "Không nhắc")
             TextButton(choose, enabled = !ui.busy) { Text(if (plan == null) "Chọn ảnh mốc" else "Đổi") }
         }
-        if (plan != null) Button(shoot, enabled = !ui.busy) { Icon(Icons.Rounded.CameraAlt, null); Text("Chụp tiếp") }
+        if (plan != null) Button(shoot, enabled = !ui.busy) { Icon(Icons.Rounded.CameraAlt, null); Spacer(Modifier.width(8.dp)); Text("Chụp tiếp") }
     }
 }
 
@@ -210,16 +231,29 @@ private fun LazyListScope.pages(ui: BookUi, vm: BookViewModel, add: (String) -> 
     val free = ui.canEdit && ui.trial == null && ui.old == null && ui.clash == null && !ui.busy
     itemsIndexed(book.pages, key = { _, page -> page.id }) { i, page ->
         Column(Modifier.widthIn(max = CardMaxWidth)) {
-            PageView(book, page, i + 1, ui.material, editing = free, onSlot = if (free) ({ vm.edit(page.id) }) else null)
-            if (free) FlowRow(horizontalArrangement = Arrangement.Center) {
-                IconButton({ vm.edit(page.id) }) { Icon(Icons.Rounded.Edit, "Sửa trang ${i + 1}") }
-                IconButton({ vm.change { it.move(page.id, -1) } }, enabled = i > 0) { Icon(Icons.Rounded.ArrowUpward, "Đưa lên") }
-                IconButton({ vm.change { it.move(page.id, 1) } }, enabled = i < book.pages.lastIndex) {
-                    Icon(Icons.Rounded.ArrowDownward, "Đưa xuống")
+            val tap = if (free) Modifier.clickable(onClickLabel = "Sửa trang ${i+1}") { vm.edit(page.id) } else Modifier
+            PageView(book, page, i + 1, ui.material, editing = free, modifier = tap)
+            if (free) {
+                var menu by remember { mutableStateOf(false) }
+                var remove by remember { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Trang ${i+1}", Modifier.weight(1f), color = LokapTheme.colors.textSecondary)
+                    Box {
+                        IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "Tuỳ chọn trang ${i+1}") }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem({ Text("Đưa lên") }, { menu = false; vm.change { it.move(page.id, -1) } }, enabled = i > 0)
+                            DropdownMenuItem({ Text("Đưa xuống") }, { menu = false; vm.change { it.move(page.id, 1) } }, enabled = i < book.pages.lastIndex)
+                            DropdownMenuItem({ Text("Nhân bản") }, { menu = false; vm.change { it.duplicate(page.id) } })
+                            DropdownMenuItem({ Text("Thêm trang sau") }, { menu = false; add(page.id) })
+                            DropdownMenuItem({ Text("Xoá", color = LokapTheme.colors.error) },
+                                { menu = false; remove = true }, enabled = book.pages.size > 1)
+                        }
+                    }
                 }
-                IconButton({ vm.change { it.duplicate(page.id) } }) { Icon(Icons.Rounded.ContentCopy, "Nhân bản trang") }
-                IconButton({ add(page.id) }) { Icon(Icons.Rounded.Add, "Thêm trang sau trang ${i + 1}") }
-                IconButton({ vm.change { it.remove(page.id) } }, enabled = book.pages.size > 1) { Icon(Icons.Rounded.Delete, "Xoá trang") }
+                if (remove) Form("Xoá trang ${i+1}?", { remove = false }, {
+                    remove = false
+                    vm.change { it.remove(page.id) }
+                }, book.pages.size > 1, "Xoá", true) { Text("Ảnh gốc vẫn còn trong thư viện.") }
             }
         }
     }
@@ -228,8 +262,8 @@ private fun LazyListScope.pages(ui: BookUi, vm: BookViewModel, add: (String) -> 
 @Composable
 private fun TemplateForm(ui: BookUi, close: () -> Unit, choose: (Template) -> Unit) {
     var template by rememberSaveable { mutableStateOf(ui.book?.template ?: Template.LOVE) }
-    Form("Thử mẫu khác", close, { close(); choose(template) }, true) {
-        TemplateGrid(Template.entries.filter { ui.personal || it.forGroup }, template) { template = it }
+    Form("Thử mẫu khác", close, { close(); choose(template) }, true, "Đổi mẫu") {
+        TemplateList(Template.entries.filter { ui.personal || it.forGroup }, template) { template = it }
         Text("Chữ ở các trang hiện tại không chuyển theo, vẫn còn trong Lịch sử.", style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -251,7 +285,7 @@ private fun Settings(ui: BookUi, close: () -> Unit, change: ((Book) -> Book) -> 
     var title by rememberSaveable { mutableStateOf(book.title) }
     var paper by rememberSaveable { mutableStateOf(book.paper) }
     var qr by rememberSaveable { mutableStateOf(book.qr) }
-    Form("Sách", close, { close(); change { it.copy(title = title.trim(), paper = paper, qr = qr) } }, title.isNotBlank()) {
+    Form("Sách", close, { close(); change { it.copy(title = title.trim(), paper = paper, qr = qr) } }, title.isNotBlank(), "Lưu") {
         Field("Tên sách", title) { title = it.take(80) }
         PaperChips(paper) { paper = it }
         if (!ui.personal) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -270,7 +304,7 @@ private fun AnchorForm(ui: BookUi, close: () -> Unit, choose: (PhotoRef, Every?)
     val plan = ui.info?.plan
     var anchor by remember { mutableStateOf(plan?.anchor ?: photos.firstOrNull()) }
     var every by rememberSaveable { mutableStateOf(if (plan == null) Every.YEAR else plan.every) }
-    Form("Ảnh mốc", close, { close(); anchor?.let { choose(it, every) } }, anchor != null) {
+    Form("Ảnh mốc", close, { close(); anchor?.let { choose(it, every) } }, anchor != null, "Chọn") {
         if (photos.isEmpty()) Text("Thêm ảnh vào sách trước")
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(photos, key = { _, ref -> ref.id }) { i, ref ->

@@ -30,7 +30,7 @@ fun LokapCircleIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
-    iconSize: Dp = 26.dp,
+    iconSize: Dp = 22.dp,
     containerColor: Color = LokapTheme.colors.surfaceHigh,
     contentColor: Color = LokapTheme.colors.textPrimary,
     enabled: Boolean = true
@@ -48,7 +48,7 @@ fun LokapCircleIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = contentColor,
-            modifier = Modifier.size(iconSize.coerceAtLeast(24.dp))
+            modifier = Modifier.size(iconSize.coerceAtLeast(20.dp))
         )
     }
 }

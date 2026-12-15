@@ -67,14 +67,26 @@ service cloud.firestore {
         && url.matches('^https://res[.]cloudinary[.]com/[A-Za-z0-9_-]+/image/upload/.+'));
     }
 
+    function validProfileNote(n) {
+      return n == null
+        || (n is map
+          && n.keys().hasOnly(['text', 'trackTitle', 'trackArtist', 'musicApp', 'updatedAt'])
+          && n.get('text', '') is string && n.get('text', '').size() <= 60
+          && (n.get('trackTitle', null) == null || (n.trackTitle is string && n.trackTitle.size() <= 80))
+          && (n.get('trackArtist', null) == null || (n.trackArtist is string && n.trackArtist.size() <= 80))
+          && (n.get('musicApp', null) == null || (n.musicApp is string && n.musicApp.size() <= 40))
+          && n.get('updatedAt', null) is timestamp);
+    }
+
     function validPublicProfile(d) {
-      return d.keys().hasOnly(['username', 'displayName', 'searchName', 'avatarUrl', 'bio', 'friendCount', 'createdAt'])
+      return d.keys().hasOnly(['username', 'displayName', 'searchName', 'avatarUrl', 'bio', 'friendCount', 'createdAt', 'note'])
         && d.username is string && d.username.matches('^[a-z0-9._]{3,20}$')
         && d.displayName is string && d.displayName.size() >= 2 && d.displayName.size() <= 30
         && d.searchName is string && d.searchName.size() <= 60
         && (d.avatarUrl == null || (d.avatarUrl is string && d.avatarUrl.size() <= 500))
         && d.bio is string && d.bio.size() <= 60
-        && d.friendCount is int && d.friendCount >= 0;
+        && d.friendCount is int && d.friendCount >= 0
+        && (!('note' in d) || validProfileNote(d.note));
     }
 
     function validPrivateProfile(d) {
@@ -1987,7 +1999,10 @@ service cloud.firestore {
         function submit() {
           let otherDone = resource.data.submitted.get(twinOther(p), false) == true;
           let mine = twinShotPath(p, sid, uid());
-          return changedKeys().hasOnly(['submitted', 'status']) && twinOnlyMine('submitted')
+          return changedKeys().hasOnly(['submitted', 'status', 'switchVotes']) && twinOnlyMine('submitted')
+            // Chỉ rút phiếu của mình. Ngoài Bí mật, cho phép app cũ giữ nguyên phiếu.
+            && twinOnlyMine('switchVotes') && (!(uid() in request.resource.data.switchVotes)
+              || (resource.data.mode != 'secret' && request.resource.data.switchVotes == resource.data.switchVotes))
             && !(uid() in resource.data.submitted) && request.resource.data.submitted.get(uid(), false) == true
             && live() && !exists(mine) && existsAfter(mine)
             && request.resource.data.status == (otherDone ? 'done' : resource.data.status)
@@ -2064,8 +2079,8 @@ service cloud.firestore {
             (twinOpen(p) && getAfter(twinSessionPath(p, sid)).data.withdrawn.get(uid(), false) == true
               && getAfter(twinSessionPath(p, sid)).data.status == 'withdrawn'
               && !existsAfter(twinJournalPath(p, sid)))
-            // dọn khi xoá tài khoản: liên kết đã đóng
-            || !twinOpen(p));
+            // dọn khi xoá tài khoản: liên kết đã đóng; hoặc ảnh của lần liên kết trước
+            || !twinOpen(p) || sess().generation != twinPair(p).generation);
           // không có update, không có list
         }
       }

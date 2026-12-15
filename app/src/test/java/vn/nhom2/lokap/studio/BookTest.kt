@@ -34,6 +34,14 @@ class BookTest {
         }
     }
 
+    @Test fun datesInTheBookReadTheVietnameseWay() {
+        val text = draft(Template.PASSPORT).pages.flatMap { it.lines.values }.map { it.text }
+        assertTrue("bìa", "15/12/2026 – 18/12/2026" in text)
+        assertTrue("tem chặng", "15/12/2026" in text)
+        assertEquals("ngày lạ thì giữ nguyên", "hè 2016",
+            draft(Template.PASSPORT, Source(start = "hè 2016")).pages[0].lines[1]?.text)
+    }
+
     @Test fun passportGivesSixPagesForTwelvePhotosInThreeStages() {
         val book = draft(Template.PASSPORT)
         assertEquals(listOf(Layout.COVER, Layout.STAGE, Layout.STAGE, Layout.STAGE, Layout.WORDS, Layout.END), book.layouts)

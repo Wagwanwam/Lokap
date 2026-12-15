@@ -1,6 +1,7 @@
 package vn.nhom2.lokap.domain.repository
 
 import kotlinx.coroutines.flow.StateFlow
+import vn.nhom2.lokap.domain.model.ProfileNote
 import vn.nhom2.lokap.domain.model.User
 
 /** Trạng thái phiên đăng nhập, dùng để chọn màn đầu tiên khi mở app. */
@@ -79,7 +80,18 @@ interface AuthRepository {
     suspend fun retryProfile(): Result<Unit> = Result.success(Unit)
 
     /** Sửa hồ sơ (màn Hồ sơ / Cài đặt). Username trùng → AuthStoreException.UsernameAlreadyTaken. */
-    suspend fun updateProfile(displayName: String, username: String, bio: String): Result<User>
+    suspend fun updateProfile(
+        displayName: String,
+        username: String,
+        bio: String,
+        avatarUrl: String? = null,
+        updateAvatar: Boolean = false
+    ): Result<User>
+
+    /** Cập nhật hoặc xoá ghi chú (Note + nhạc đang nghe) trên hồ sơ công khai (tự ẩn sau 24h). */
+    suspend fun updateNote(note: ProfileNote?): Result<User> =
+        currentUser.value?.let { Result.success(it.copy(note = note)) }
+            ?: Result.failure(AuthStoreException.Unknown("Chưa đăng nhập"))
 
     /** Xác thực lại mật khẩu hiện tại trước khi đổi; không tự thêm mật khẩu cho tài khoản Google. */
     suspend fun changePassword(currentPassword: String, newPassword: String): Result<Unit>

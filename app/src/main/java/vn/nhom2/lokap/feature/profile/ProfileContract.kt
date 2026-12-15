@@ -53,9 +53,18 @@ data class ProfileUiState(
     val editDisplayNameInput: String = "",
     val editUsernameInput: String = "",
     val editBioInput: String = "",
+    val editAvatarPath: String? = null,
+    val editAvatarChanged: Boolean = false,
+    val isImportingAvatar: Boolean = false,
     val editDisplayNameError: String? = null,
     val editUsernameError: String? = null,
     val isSavingProfile: Boolean = false,
+    val isNoteSheetOpen: Boolean = false,
+    val noteTextInput: String = "",
+    val noteTrackTitleInput: String = "",
+    val noteTrackArtistInput: String = "",
+    val noteMusicAppInput: String? = null,
+    val isSavingNote: Boolean = false,
     val isBlockDialogOpen: Boolean = false
 )
 
@@ -78,7 +87,19 @@ sealed interface ProfileAction {
     data class ChangeEditDisplayName(val value: String) : ProfileAction
     data class ChangeEditUsername(val value: String) : ProfileAction
     data class ChangeEditBio(val value: String) : ProfileAction
+    data class PickEditAvatar(val uri: String) : ProfileAction
+    data object RemoveEditAvatar : ProfileAction
     data object SaveEditProfile : ProfileAction
+
+    data object OpenNoteSheet : ProfileAction
+    data object DismissNoteSheet : ProfileAction
+    data class ChangeNoteText(val value: String) : ProfileAction
+    data class ChangeNoteTrackTitle(val value: String) : ProfileAction
+    data class ChangeNoteTrackArtist(val value: String) : ProfileAction
+    data class ApplyDetectedTrack(val title: String, val artist: String?, val appName: String) : ProfileAction
+    data object ClearNoteMusic : ProfileAction
+    data object SaveNote : ProfileAction
+    data object DeleteNote : ProfileAction
 
     data object SendFriendRequest : ProfileAction
     data object CancelFriendRequest : ProfileAction

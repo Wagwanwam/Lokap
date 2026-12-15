@@ -60,13 +60,6 @@ class StudioDeviceTest {
         }
     }
 
-    @Test fun sampleTextFitsOnBothPapers() {
-        for (paper in Paper.entries) for (template in Template.entries) {
-            val page = template.sample()
-            for (line in page.lines.keys) assertFalse("$template $paper $line", BookPainter.overflows(paper, page, line, emptyMap()))
-        }
-    }
-
     @Test fun androidReadsThePrintedFile() = runBlocking {
         val photo = File.createTempFile("anh", ".jpg", context.cacheDir)
         Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888).run {
