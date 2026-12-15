@@ -70,6 +70,9 @@ class CloudinaryUploader @Inject constructor(private val relay: RelayClient) {
         val path = "/api/sign-trip-upload"
         val first = relay.post(path, body)
         val reply = if (first.code == 401 && sessionMatches()) relay.post(path, body, refreshToken = true) else first
+        if (reply.code in listOf(408,420,429) || reply.code >= 500) {
+            throw IOException("Chưa thể ký ảnh chuyến đi")
+        }
         check(reply.code == 200) { if (reply.code == 403) "Bạn không còn quyền góp ảnh" else "Chưa thể ký ảnh chuyến đi" }
         val sig = checkNotNull(reply.body.toSignature())
         check(sig.folder == "lokap/trips/$tripId" && sig.publicId == mediaId &&

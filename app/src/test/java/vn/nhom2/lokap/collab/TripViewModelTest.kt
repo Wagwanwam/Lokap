@@ -1,6 +1,7 @@
 package vn.nhom2.lokap.collab
 
 import java.time.Instant
+import vn.nhom2.lokap.domain.collab.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,68 +50,75 @@ class TripViewModelTest {
     @Before fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
     @After fun tearDown() = Dispatchers.resetMain()
 
-    private fun opened(vararg paths: String) = TripViewModel(repo, auth).apply {
+    private fun opened(vararg paths: String) = TripViewModel(repo, auth, repo).apply {
         load("trip")
         onAction(TripAction.Choose(paths.map { SelectedImage(it) }))
     }
 
-    @Test
-    fun changingStageAfterFailureStillSends() {
+    private fun TripViewModel.retry(key: String, stage: String) {
+        onAction(TripAction.Stop(key,false))
+        onAction(TripAction.Retry(repo.row(key),album.target(),stage))
+    }
+
+    @Test fun changingStageAfterFailureStillSends() = runTest {
         val vm = opened("a.jpg")
         repo.failures += Failure.BEFORE_SAVE
-        vm.onAction(TripAction.Send("hue", ""))
-        assertEquals(1, vm.ui.value.selection.size)
-
-        vm.onAction(TripAction.Send("hoian", ""))
-
-        assertEquals(listOf("hoian"), repo.stored.values.toList())
-        assertTrue(vm.ui.value.notice.orEmpty(), vm.ui.value.selection.isEmpty())
-    }
-
-    @Test
-    fun lostResponseThenNewStageDoesNotDuplicatePhoto() {
-        val vm = opened("a.jpg", "b.jpg")
-        repo.failures += Failure.AFTER_SAVE
-        vm.onAction(TripAction.Send("hue", ""))
-
-        vm.onAction(TripAction.Send("hoian", ""))
-
-        assertEquals("a.jpg đã ở chặng cũ, không gửi lại", listOf("hue", "hoian"), repo.stored.values.toList())
-        assertEquals(listOf("a.jpg", "b.jpg"), repo.paths)
+        vm.onAction(TripAction.Send("hue",""))
+        val id = repo.outbox.value.single().key
+        repo.deliver(id)
+        assertEquals(DraftStatus.QUEUED,repo.row(id).status)
+        vm.retry(id,"hoian")
+        repo.deliver(id)
+        assertEquals(listOf("hoian"),repo.stored.values.toList())
         assertTrue(vm.ui.value.selection.isEmpty())
-        assertTrue(vm.ui.value.notice.orEmpty(), "1 ảnh đã ở chặng chọn lần trước" in vm.ui.value.notice.orEmpty())
     }
 
-    @Test
-    fun sameStageRetryKeepsIdAndSendsOnce() {
+    @Test fun lostResponseThenNewStageDoesNotDuplicatePhoto() = runTest {
+        val vm = opened("a.jpg","b.jpg")
+        repo.failures += Failure.AFTER_SAVE
+        vm.onAction(TripAction.Send("hue",""))
+        val keys = repo.outbox.value.map { it.key }
+        repo.deliver(keys.first())
+        keys.forEach { vm.retry(it,"hoian"); repo.deliver(it) }
+        assertEquals(listOf("hue","hoian"),repo.stored.values.toList())
+        assertEquals(listOf("a.jpg","b.jpg"),repo.paths)
+        assertTrue(vm.ui.value.drafts.isEmpty())
+    }
+
+    @Test fun sameStageRetryKeepsIdAndSendsOnce() = runTest {
         val vm = opened("a.jpg")
         val id = vm.ui.value.selection.single().id
         repo.failures += Failure.AFTER_SAVE
-        vm.onAction(TripAction.Send("hue", ""))
-        vm.onAction(TripAction.Send("hue", ""))
+        vm.onAction(TripAction.Send("hue",""))
+        repeat(2) { repo.deliver(id) }
         assertEquals(mapOf(id to "hue"), repo.stored)
-        assertTrue(vm.ui.value.selection.isEmpty())
+        assertTrue(vm.ui.value.drafts.isEmpty())
     }
 
-    @Test
-    fun partialFailureKeepsOnlyUnsentPhotos() {
-        val vm = opened("a.jpg", "b.jpg", "c.jpg")
-        repo.failures += listOf(null, Failure.BEFORE_SAVE)
-        vm.onAction(TripAction.Send("hue", ""))
-        assertEquals(listOf("a.jpg"), repo.paths)
-        assertEquals(listOf("b.jpg", "c.jpg"), vm.ui.value.selection.map { it.path })
+    @Test fun partialFailureKeepsOnlyUnsentPhotos() = runTest {
+        val vm = opened("a.jpg","b.jpg","c.jpg")
+        repo.failures += listOf(null,Failure.BEFORE_SAVE)
+        vm.onAction(TripAction.Send("hue",""))
+        val rows = repo.outbox.value
+        assertEquals(listOf(0,1,2),rows.map { it.position })
+        rows.take(2).forEach { repo.deliver(it.key) }
+        assertEquals(listOf("a.jpg"),repo.paths)
+        assertEquals(setOf("b.jpg","c.jpg"),vm.ui.value.drafts.map { it.path }.toSet())
         assertFalse(vm.ui.value.busy)
     }
 
-    @Test
-    fun switchingAccountStopsSending() {
+    @Test fun switchingAccountStopsSending() = runTest {
         val vm = opened("a.jpg")
         repo.gate = CompletableDeferred()
-        vm.onAction(TripAction.Send("hue", ""))
-        user.value = User("chi", "chi", "Chi", null)
+        vm.onAction(TripAction.Send("hue",""))
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            repo.deliver(repo.outbox.value.single().key) { user.value?.id == "binh" }
+        }
+        user.value = User("chi","chi","Chi",null)
         repo.gate!!.complete(Unit)
+        job.join()
         assertTrue(repo.stored.isEmpty())
-        assertEquals(TripUi(), vm.ui.value)
+        assertEquals(TripUi(),vm.ui.value)
     }
 
     @Test
@@ -142,5 +150,40 @@ class TripViewModelTest {
         val vm = opened()
         repo.albums.value = null
         assertNull(vm.ui.value.album)
+    }
+
+    @Test fun B3_rotationDoesNotImportComposerTwice() {
+        val vm = opened()
+        vm.receiveComposer("a.jpg")
+        assertEquals(1, vm.ui.value.selection.size)
+        vm.onAction(TripAction.Send("hue", ""))
+        vm.pause()
+        vm.load("trip")
+        vm.receiveComposer("a.jpg")
+        assertTrue(vm.ui.value.selection.isEmpty())
+    }
+
+    @Test fun B6_offlineHidesContentAndExplainsWhy() {
+        val vm = opened()
+        repo.albums.value = null
+        vm.network(false)
+        assertNull(vm.ui.value.album)
+        assertTrue(vm.ui.value.offline)
+        vm.network(true)
+        repo.albums.value = album
+        assertFalse(vm.ui.value.offline)
+        assertNotNull(vm.ui.value.album)
+    }
+
+    @Test fun D03_offlineSelectionAndManualQueueSurviveNewScreen() {
+        val vm = opened()
+        vm.network(false)
+        vm.onAction(TripAction.Choose(listOf(SelectedImage("test.jpg"))))
+        val item = vm.ui.value.drafts.single()
+        assertEquals(DraftStatus.LOCAL,item.status)
+        vm.onAction(TripAction.Retry(item,album.target(),"hue"))
+        val reopened = TripViewModel(repo,auth,repo)
+        assertEquals(DraftStatus.QUEUED,reopened.ui.value.drafts.single().status)
+        assertTrue(repo.stored.isEmpty())
     }
 }

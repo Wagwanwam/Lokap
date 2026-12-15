@@ -14,8 +14,7 @@ import kotlinx.coroutines.flow.*
 import vn.nhom2.lokap.domain.collab.*
 import vn.nhom2.lokap.domain.repository.AuthRepository
 
-/** [stage]: chặng của lần gửi gần nhất. Máy chủ đã giữ chỗ [id] cho chặng đó nên đổi chặng phải đổi mã. */
-data class SelectedImage(val path: String, val id: String = tripId(), val stage: String? = null)
+data class SelectedImage(val path: String, val id: String = tripId())
 data class TripUi(
     val home: TripHome? = null,
     val album: TripAlbum? = null,
@@ -23,6 +22,9 @@ data class TripUi(
     val busy: Boolean = false,
     val notice: String? = null,
     val qr: String? = null,
+    val offline: Boolean = false,
+    val drafts: List<TripDraft> = emptyList(),
+    val targets: List<TripTarget> = emptyList(),
     val selection: List<SelectedImage> = emptyList()
 )
 
@@ -38,6 +40,10 @@ sealed interface TripAction {
     data class Photo(val item: TripPhoto, val keep: Boolean?) : TripAction
     data class Choose(val files: List<SelectedImage>) : TripAction
     data class Send(val stage: String, val date: String) : TripAction
+    data class Retry(val draft: TripDraft, val target: TripTarget, val stage: String) : TripAction
+    data class Stop(val key: String, val discard: Boolean) : TripAction
+    data class Withdraw(val item: KeptPhoto) : TripAction
+    data object Toggle : TripAction
     data object HideQr : TripAction
     data object Join : TripAction
     data object More : TripAction
@@ -50,7 +56,8 @@ sealed interface TripEffect {
 
 @HiltViewModel
 class TripViewModel @Inject constructor(
-    private val repository: TripRepository, private val auth: AuthRepository
+    private val repository: TripRepository, private val auth: AuthRepository,
+    private val queue: TripQueue
 ) : ViewModel() {
     private val uid = auth.currentUser.value?.id
     private val state = MutableStateFlow(TripUi())
@@ -62,11 +69,45 @@ class TripViewModel @Inject constructor(
     private val pages = MutableStateFlow(1)
     private var current: String? = null
 
+    private var received: String? = null
+    private var local: Job? = null
+    private var ticketKey: String? = null
+    private var resumed = false
+
+    fun receiveComposer(path: String) {
+        if (received == path || state.value.busy) return
+        received = path
+        onAction(TripAction.Choose(listOf(SelectedImage(path))))
+    }
+
+    fun network(online: Boolean) {
+        if (auth.currentUser.value?.id != uid) return
+        val wasOffline = state.value.offline
+        if (!online) {
+            watch?.cancel()
+            state.update { it.copy(offline=true,album=null,home=null,invite=null,qr=null) }
+        } else if (wasOffline) {
+            state.update { it.copy(offline=false) }
+            if (resumed) load(current,ticketKey)
+        }
+    }
+
     init {
+        if (uid != null) local = viewModelScope.launch {
+            combine(queue.drafts(uid),queue.targets(uid),::Pair)
+                .catch { state.update { it.copy(notice="Chưa đọc được nháp trên máy") } }
+                .collect { (rows,targets) ->
+                    if (auth.currentUser.value?.id != uid) return@collect
+                    val sent = rows.any { it.status == DraftStatus.SENT }
+                    state.update { it.copy(drafts=rows.filter { row -> row.status != DraftStatus.SENT },
+                        targets=targets,notice=if (sent) "Đã gửi ảnh" else it.notice) }
+                }
+        }
         viewModelScope.launch {
             auth.currentUser.first { uid == null || it?.id != uid }
             watch?.cancel()
             work?.cancel()
+            local?.cancel()
             state.value = TripUi()
             events.send(TripEffect.Back)
         }
@@ -87,12 +128,19 @@ class TripViewModel @Inject constructor(
         watch?.cancel()
         if (current != id) pages.value = 1
         current = id
+        ticketKey = key
+        resumed = true
         state.update { it.copy(album=null,invite=null,home=null,notice=null,qr=null) }
+        if (state.value.offline) return
         watch = viewModelScope.launch {
             try {
                 when {
                     id != null -> repository.observe(user,id,pages).collect { album ->
                         state.update { it.copy(album=album) }
+                        if (album != null) {
+                            val target = album.takeIf { it.me.canSend && !it.info.locked }?.target()
+                            if (state.value.targets.find { it.trip == id } != target) queue.remember(user,target,id)
+                        }
                     }
                     key != null -> {
                         val ticket = repository.invitation(user,key)
@@ -108,12 +156,16 @@ class TripViewModel @Inject constructor(
             } catch (e: Exception) {
                 state.update { it.copy(album=null,notice=error(e)) }
                 if (id != null && e is FirebaseFirestoreException &&
-                    e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) events.send(TripEffect.Back)
+                    e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    queue.remember(user,null,id)
+                    state.update { it.copy(notice="Bạn không còn trong chuyến đi này.") }
+                }
             }
         }
     }
 
     fun pause() {
+        resumed = false
         watch?.cancel()
         state.update { it.copy(album=null,home=null,invite=null,qr=null) }
     }
@@ -132,7 +184,6 @@ class TripViewModel @Inject constructor(
                 return
             }
             TripAction.HideQr -> { state.update { it.copy(qr=null) }; return }
-            is TripAction.Choose -> { state.update { it.copy(selection=action.files) }; return }
             else -> Unit
         }
         state.update { it.copy(busy=true, notice=null) }
@@ -160,9 +211,10 @@ class TripViewModel @Inject constructor(
                         "Đã thu hồi"
                     }
                     TripAction.Join -> {
-                        repository.apply(user,checkNotNull(state.value.invite))
+                        val ticket = checkNotNull(state.value.invite)
+                        repository.apply(user,ticket)
                         events.send(TripEffect.Back)
-                        "Đang chờ duyệt"
+                        if (ticket.target == user) "Đã tham gia" else "Đang chờ duyệt"
                     }
                     is TripAction.Decide -> {
                         repository.decide(user,t,action.applicant,action.allow)
@@ -174,7 +226,7 @@ class TripViewModel @Inject constructor(
                     }
                     is TripAction.History -> {
                         repository.history(user,t,action.item,action.recipient,action.dismiss)
-                        if (action.dismiss) "Đã đóng yêu cầu" else "Đã hỏi tác giả"
+                        if (action.dismiss) "Đã đóng yêu cầu" else "Đã hỏi, đang chờ"
                     }
                     is TripAction.Share -> {
                         repository.grant(user,t,action.photo,action.recipient,action.allow)
@@ -184,32 +236,53 @@ class TripViewModel @Inject constructor(
                         repository.updatePhoto(user,t,action.item,action.keep)
                         if (action.keep == null) "Đã rút ảnh" else "Đã cập nhật ảnh"
                     }
+                    is TripAction.Choose -> {
+                        val target = album?.target() ?: state.value.targets.find { it.trip == current }
+                        val ready = action.files.map { image ->
+                            val local = queue.prepare(user,image.id,image.path,target)
+                            SelectedImage(local.path,local.key)
+                        }
+                        state.update { it.copy(selection=ready) }
+                        "Chỉ lưu trên máy này."
+                    }
                     is TripAction.Send -> {
                         val group = checkNotNull(album)
+                        val target = group.target()
+                        require(group.me.canSend && !group.info.locked)
                         val taken = action.date.takeIf { it.isNotBlank() }?.let {
-                            LocalDate.parse(it).atStartOfDay(ZoneId.of(group.info.zone)).toInstant()
+                            LocalDate.parse(it).atStartOfDay(ZoneId.of(target.zone)).toInstant().toEpochMilli()
                         }
                         val files = state.value.selection
-                        require(files.isNotEmpty() && group.me.canSend)
-                        var earlier = 0
+                        require(files.isNotEmpty())
+                        val batch = tripId()
                         for ((index,image) in files.withIndex()) {
-                            state.update { it.copy(notice="Đang gửi ${index + 1}/${files.size}") }
-                            val moved = image.stage != null && image.stage != action.stage
-                            // Lần trước có thể đã ghi xong mà chỉ mất phản hồi, đổi mã rồi gửi nữa là trùng ảnh
-                            if (moved && repository.contributed(user,group,image.id)) {
-                                earlier++
-                                state.update { it.copy(selection=it.selection - image) }
-                                continue
-                            }
-                            val item = image.copy(id=if (moved) tripId() else image.id,stage=action.stage)
-                            state.update { ui -> ui.copy(selection=ui.selection.map { if (it == image) item else it }) }
-                            repository.contribute(user,group,action.stage,item.path,item.id,taken)
-                            state.update { it.copy(selection=it.selection - item) }
+                            queue.enqueue(user,image.id,target,action.stage,taken,batch,index)
+                            state.update { it.copy(selection=it.selection - image) }
                         }
-                        listOfNotNull(
-                            (files.size - earlier).takeIf { it > 0 }?.let { "Đã gửi $it ảnh" },
-                            earlier.takeIf { it > 0 }?.let { "$it ảnh đã ở chặng chọn lần trước" }
-                        ).joinToString(" · ")
+                        "Sẽ gửi khi có mạng."
+                    }
+                    is TripAction.Retry -> {
+                        val draft = action.draft
+                        require(draft.uid == user)
+                        queue.enqueue(user,draft.key,action.target,action.stage,null,draft.batch,draft.position)
+                        state.update { it.copy(selection=it.selection.filterNot { img -> img.id == draft.key }) }
+                        "Sẽ gửi khi có mạng."
+                    }
+                    is TripAction.Stop -> {
+                        queue.stop(user,action.key,action.discard)
+                        state.update { it.copy(selection=it.selection.filterNot { img -> img.id == action.key }) }
+                        if (action.discard) "Đã xoá bản trên máy" else "Chỉ lưu trên máy này."
+                    }
+                    is TripAction.Withdraw -> {
+                        val kept = action.item
+                        repository.updatePhoto(user,kept.trip,kept.photo,null)
+                        state.update { it.copy(home=it.home?.copy(kept=it.home.kept - kept)) }
+                        "Đã rút ảnh"
+                    }
+                    TripAction.Toggle -> {
+                        val info = checkNotNull(album).info
+                        repository.toggle(user,info)
+                        if (info.locked) "Đã mở đợt nhận mới" else "Đã dừng nhận ảnh"
                     }
                     else -> return@launch
                 }

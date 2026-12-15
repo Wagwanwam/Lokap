@@ -24,12 +24,14 @@ object TripQr {
     }
 }
 
-data class TripInvite(val key: String, val tripId: String, val target: String, val created: Instant, val revoked: Boolean) {
+data class TripInvite(val key: String, val tripId: String, val target: String, val created: Instant, val revoked: Boolean,
+    val ownerName: String = "", val targetName: String = "") {
     fun validAt(now: Instant) = !revoked && now < created.plusSeconds(86400)
 }
 
 data class TripInfo(
-    val id: String, val title: String, val start: String, val end: String, val zone: String, val intake: String = id
+    val id: String, val title: String, val start: String, val end: String, val zone: String, val intake: String = id,
+    val locked: Boolean = false, val revision: Long = 1
 ) {
     fun validate() {
         require(title.isNotBlank() && title.length <= 80 && ZoneId.of(zone).id == zone &&
@@ -49,7 +51,8 @@ data class TripStage(val id: String, val name: String, val day: String, val posi
 data class Application(val uid: String, val joinId: String, val name: String, val invite: TripInvite?)
 data class TripPhoto(
     val id: String, val author: String, val authorJoin: String, val stage: String, val submittedAt: Instant,
-    val url: String, val keep: Boolean = false, val takenAt: Instant? = null
+    val url: String, val keep: Boolean = false, val takenAt: Instant? = null,
+    val batch: String = id, val position: Int = 0
 )
 data class TripGrant(val recipientJoin: String, val authorJoin: String, val mediaId: String)
 data class OnlineTripUpload(val uid: String, val joinId: String, val intake: String) {
@@ -61,10 +64,12 @@ fun visibleTripPhotos(me: TripMember, photos: List<TripPhoto>, grants: Set<TripG
     photos.filter { me.active && (it.submittedAt >= me.approved ||
         TripGrant(me.joinId, it.authorJoin, it.id) in grants) }
         .distinctBy { it.id }.sortedByDescending { it.submittedAt }
+        .groupBy { it.authorJoin to it.batch }.values.flatMap { batch -> batch.sortedBy { it.position } }
 
+data class KeptPhoto(val trip: String, val photo: TripPhoto)
 data class TripHome(
     val albums: List<TripInfo> = emptyList(), val invites: List<TripInvite> = emptyList(),
-    val notices: List<String> = emptyList()
+    val notices: List<String> = emptyList(), val kept: List<KeptPhoto> = emptyList()
 )
 data class HistoryRequest(val authorJoin: String, val recipientJoin: String, val stageId: String) {
     val key get() = "${recipientJoin}_$stageId"
@@ -72,7 +77,8 @@ data class HistoryRequest(val authorJoin: String, val recipientJoin: String, val
 data class TripAlbum(
     val info: TripInfo, val me: TripMember, val members: List<TripMember>, val stages: List<TripStage>,
     val photos: List<TripPhoto>, val invites: List<TripInvite>, val requests: List<Application>,
-    val more: Boolean = false, val history: List<HistoryRequest> = emptyList()
+    val more: Boolean = false, val history: List<HistoryRequest> = emptyList(),
+    val asked: Set<HistoryRequest> = emptySet(), val shared: Set<TripGrant> = emptySet()
 )
 
 /** Thành viên vừa đổi mà ảnh chưa tải lại: bỏ ngay ảnh của người đã rời. null khi người xem đã sang lần vào khác. */
@@ -80,7 +86,9 @@ fun TripAlbum.withMembers(viewer: TripMember, all: List<TripMember>): TripAlbum?
     if (viewer.joinId != me.joinId) return null
     val active = all.filter { it.active }
     val joins = active.map { it.joinId }.toSet()
-    return copy(me = viewer, members = active, photos = photos.filter { it.keep || it.authorJoin in joins })
+    return copy(me = viewer, members = active, photos = photos.filter { it.keep || it.authorJoin in joins },
+        shared = shared.filterTo(mutableSetOf()) { it.recipientJoin in joins },
+        asked = asked.filterTo(mutableSetOf()) { it.authorJoin in joins && it.recipientJoin in joins })
 }
 
 interface TripRepository {
@@ -97,7 +105,5 @@ interface TripRepository {
     suspend fun history(uid: String, t: String, request: HistoryRequest, recipient: String, dismiss: Boolean)
     suspend fun grant(uid: String, t: String, photo: TripPhoto, recipient: TripMember, allow: Boolean)
     suspend fun updatePhoto(uid: String, t: String, photo: TripPhoto, keep: Boolean?)
-    suspend fun contribute(uid: String, album: TripAlbum, stage: String, path: String, media: String, taken: Instant?)
-    /** Máy chủ đã nhận ảnh này chưa, dù ở chặng nào. Dùng khi lần gửi trước mất phản hồi. */
-    suspend fun contributed(uid: String, album: TripAlbum, media: String): Boolean
+    suspend fun toggle(uid: String, info: TripInfo)
 }

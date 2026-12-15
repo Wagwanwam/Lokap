@@ -35,6 +35,8 @@ class LokapApp : Application(), Configuration.Provider, SingletonImageLoader.Fac
     @Inject
     lateinit var deviceSettingsRepository: DeviceSettingsRepository
 
+    @Inject lateinit var tripQueue: javax.inject.Provider<vn.nhom2.lokap.data.collab.RoomTripQueue>
+
     override fun newImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
         .components { add(DataSaverImageInterceptor(deviceSettingsRepository)) }
         .build()
@@ -48,6 +50,7 @@ class LokapApp : Application(), Configuration.Provider, SingletonImageLoader.Fac
         super.onCreate()
         ThemeManager.initialize(devicePreferenceStore)
         initFirebase()
+        tripQueue.get().start()
         PushNotifications.createChannels(this)
         // MapView của VietMap cần khởi tạo trước khi tạo view đầu tiên
         if (BuildConfig.VIETMAP_TILE_KEY.isNotBlank()) Vietmap.getInstance(this)

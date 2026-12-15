@@ -1034,9 +1034,10 @@ fun SettingsScreen(
     }
 
     if (uiState.showLogoutDialog) {
-        if (uiState.unsentCount != 0) {
+        if (uiState.unsentCount != 0 || uiState.tripCount != 0) {
             LogoutUnsentDialog(
                 unsentCount = uiState.unsentCount,
+                tripCount = uiState.tripCount,
                 onWait = { onAction(SettingsAction.WaitForUnsent) },
                 onDropAndLogout = { onAction(SettingsAction.ConfirmLogout) }
             )
@@ -1326,6 +1327,7 @@ private fun LogoutConfirmDialog(
 @Composable
 private fun LogoutUnsentDialog(
     unsentCount: Int?,
+    tripCount: Int?,
     onWait: () -> Unit,
     onDropAndLogout: () -> Unit
 ) {
@@ -1337,18 +1339,19 @@ private fun LogoutUnsentDialog(
         textContentColor = colors.textSecondary,
         title = {
             Text(
-                text = if (unsentCount == null) "Có thể còn ảnh chưa gửi" else "Còn $unsentCount ảnh chưa gửi",
+                text = "Đăng xuất?",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         },
+        text = { Text(logoutWarning(unsentCount, tripCount)) },
         dismissButton = {
             TextButton(onClick = onDropAndLogout) {
-                Text(text = "Bỏ ảnh và đăng xuất", color = colors.error)
+                Text(text = "Đăng xuất", color = colors.error)
             }
         },
         confirmButton = {
             TextButton(onClick = onWait) {
-                Text(text = "Đợi gửi xong", color = colors.primary, fontWeight = FontWeight.Bold)
+                Text(text = "Quay lại", color = colors.primary, fontWeight = FontWeight.Bold)
             }
         }
     )

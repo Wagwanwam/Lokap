@@ -34,6 +34,7 @@ data class SettingsUiState(
     val showLogoutDialog: Boolean = false,
     /** Số ảnh chưa gửi khi mở hộp thoại đăng xuất; khác 0 thì hỏi "Đợi gửi xong" hay bỏ. null = không đếm được. */
     val unsentCount: Int? = 0,
+    val tripCount: Int? = 0,
     val showDeleteAccountDialog: Boolean = false,
     val deleteConfirmTextInput: String = "",
     /** Xoá tài khoản phải xác thực lại ngay trước đó: mật khẩu, hoặc chọn lại tài khoản Google. */
@@ -139,3 +140,16 @@ sealed interface SettingsEffect {
     /** Mở hộp chọn tài khoản Google (cần Activity nên làm ở màn hình) để xác thực lại trước khi xoá. */
     data object LaunchGoogleReauth : SettingsEffect
 }
+
+internal fun logoutWarning(posts: Int?, trips: Int?): String = listOfNotNull(
+    when (posts) {
+        0 -> null
+        null -> "Có thể còn bài chưa gửi. Khi đăng xuất, các bài này sẽ bị xoá."
+        else -> "$posts bài chưa gửi sẽ bị xoá."
+    },
+    when (trips) {
+        0 -> null
+        null -> "Có thể còn ảnh chuyến đi. Máy giữ nháp riêng cho tài khoản này."
+        else -> "$trips ảnh chuyến đi được giữ trên máy. Đăng nhập lại cùng tài khoản để tiếp tục."
+    }
+).joinToString("\n")

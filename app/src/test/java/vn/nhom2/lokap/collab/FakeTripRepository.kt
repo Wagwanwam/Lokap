@@ -1,7 +1,7 @@
 package vn.nhom2.lokap.collab
 
 import java.io.IOException
-import java.time.Instant
+import vn.nhom2.lokap.domain.collab.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,7 +18,7 @@ import vn.nhom2.lokap.domain.collab.TripRepository
 import vn.nhom2.lokap.domain.collab.TripStage
 
 /** Máy chủ giả: giữ chỗ mã ảnh theo chặng như relay thật, và lỗi mạng trước hoặc sau khi đã ghi. */
-class FakeTripRepository(album: TripAlbum?) : TripRepository {
+class FakeTripRepository(album: TripAlbum?) : TripRepository, TripQueue, TripTransfer {
     enum class Failure { BEFORE_SAVE, AFTER_SAVE }
 
     val albums = MutableStateFlow(album)
@@ -36,20 +36,52 @@ class FakeTripRepository(album: TripAlbum?) : TripRepository {
         return albums
     }
 
-    override suspend fun contribute(
-        uid: String, album: TripAlbum, stage: String, path: String, media: String, taken: Instant?
-    ) {
+    val outbox = MutableStateFlow<List<TripDraft>>(emptyList())
+    private val targets = MutableStateFlow<List<TripTarget>>(emptyList())
+    private var failure: Failure? = null
+    fun row(key: String) = outbox.value.first { it.key == key }
+    private fun save(row: TripDraft) {
+        outbox.value = outbox.value.filterNot { it.key == row.key } + row
+    }
+    override fun drafts(uid: String) = outbox
+    override fun targets(uid: String) = targets
+    override suspend fun remember(uid: String, target: TripTarget?, trip: String) {
+        targets.value = listOfNotNull(target)
+    }
+    override suspend fun count() = outbox.value.count { it.status != DraftStatus.SENT }
+    override suspend fun prepare(uid: String, key: String, path: String, target: TripTarget?): TripDraft =
+        outbox.value.find { it.key == key } ?: TripDraft(uid,key,"","","","",path).also(::save)
+
+    override suspend fun enqueue(uid: String, key: String, target: TripTarget, stage: String, taken: Long?,
+        batch: String, position: Int) {
+        val old = row(key)
+        save(old.copy(trip=target.trip,joinId=target.joinId,intake=target.intake,stage=stage,
+            batch=batch,position=position,status=DraftStatus.QUEUED))
+    }
+    override suspend fun stop(uid: String, key: String, discard: Boolean) {
+        if (discard) outbox.value = outbox.value.filterNot { it.key == key }
+        else save(row(key).copy(status=DraftStatus.LOCAL))
+    }
+    override suspend fun toggle(uid: String, info: TripInfo) {
+        albums.value = albums.value?.copy(info=info.copy(locked=!info.locked))
+    }
+    suspend fun deliver(key: String, valid: () -> Boolean = { true }) =
+        TripDelivery(this).run(row(key),valid) { save(it) }
+
+    override suspend fun gate(d: TripDraft) = TripGate.OPEN
+    override suspend fun contributed(d: TripDraft) = d.media in stored
+    override suspend fun upload(d: TripDraft, valid: () -> Boolean): String {
         gate?.await()
-        if (stored[media] == stage) return
-        check(reserved.getOrPut(media) { stage } == stage) { "Bạn không còn quyền góp ảnh" }
-        val failure = failures.removeFirstOrNull()
+        check(reserved.getOrPut(d.media) { d.stage } == d.stage)
+        failure = failures.removeFirstOrNull()
         if (failure == Failure.BEFORE_SAVE) throw IOException("mất mạng")
-        stored[media] = stage
-        paths += path
+        return "url"
+    }
+    override suspend fun publish(d: TripDraft) {
+        stored[d.media] = d.stage
+        paths += d.path
         if (failure == Failure.AFTER_SAVE) throw IOException("mất phản hồi")
     }
-
-    override suspend fun contributed(uid: String, album: TripAlbum, media: String) = media in stored
 
     override suspend fun home(uid: String) = TripHome()
     override suspend fun save(uid: String, trip: TripInfo, create: Boolean) = Unit

@@ -40,7 +40,8 @@ class SettingsViewModel @Inject constructor(
     private val deviceSettings: DeviceSettingsRepository,
     private val appCache: AppCacheRepository,
     private val accountContacts: AccountContactRepository,
-    private val posts: PostRepository
+    private val posts: PostRepository,
+    private val tripPending: vn.nhom2.lokap.domain.collab.TripPending = vn.nhom2.lokap.domain.collab.TripPending { 0 }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -290,8 +291,12 @@ class SettingsViewModel @Inject constructor(
             SettingsAction.OpenLogoutDialog -> {
                 viewModelScope.launch {
                     // Đếm lỗi (Room hỏng): vẫn cho đăng xuất nhưng phải cảnh báo, vì đăng xuất xoá ảnh chờ gửi
+                    val owner = auth.currentUser.value?.id
                     val unsent = runCatching { posts.unsentCount() }.getOrNull()
-                    _uiState.update { it.copy(showLogoutDialog = true, unsentCount = unsent) }
+                    val trips = runCatching { tripPending.count() }.getOrNull()
+                    if (owner == auth.currentUser.value?.id) {
+                        _uiState.update { it.copy(showLogoutDialog = true, unsentCount = unsent, tripCount = trips) }
+                    }
                 }
             }
 
