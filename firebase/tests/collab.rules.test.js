@@ -205,6 +205,12 @@ test('D04 góp đúng lần vào, chữ ký, chặng, UID và phiên nhận. Rú
   await deny(setDoc(R(b,path),data));
 });
 
+test('D04 hỏi lại ảnh vừa gửi: đã ghi thì tác giả đọc được, chưa ghi thì bị từ chối',async()=>{
+  await group();
+  const db=as('binh');
+  await ok(getDoc(R(db,photo)));
+  await deny(getDoc(R(db,photos+'/'+k)));
+});
 test('D02 chủ xin ảnh cũ theo chặng, riêng tác giả đọc yêu cầu. Không tự mở ảnh',async()=>{
   await group();
   const path = 'tenures/'+j+'/historyRequests/'+k+'_'+stage;

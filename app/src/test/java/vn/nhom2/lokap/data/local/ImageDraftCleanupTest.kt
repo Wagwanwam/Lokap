@@ -44,6 +44,15 @@ class ImageDraftCleanupTest {
         assertFalse(widget.exists())
     }
 
+    @Test fun logoutDeletesCopyLeftByInterruptedTripUpload() {
+        val cache = temporaryFolder.newFolder("cache")
+        val copy = newImageDraft(cache).apply { writeText("exif gps") }
+
+        deleteImageDrafts(cache)
+
+        assertFalse(copy.exists())
+    }
+
     @Test fun `thu muc rong hoac chua co van chay`() {
         deleteImageDrafts(temporaryFolder.newFolder("empty"))
         deleteImageDrafts(temporaryFolder.root.resolve("missing"))

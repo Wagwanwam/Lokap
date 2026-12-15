@@ -8,6 +8,7 @@ import java.time.ZoneId
 import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 
 fun tripId() = UUID.randomUUID().toString()
 
@@ -74,9 +75,17 @@ data class TripAlbum(
     val more: Boolean = false, val history: List<HistoryRequest> = emptyList()
 )
 
+/** Thành viên vừa đổi mà ảnh chưa tải lại: bỏ ngay ảnh của người đã rời. null khi người xem đã sang lần vào khác. */
+fun TripAlbum.withMembers(viewer: TripMember, all: List<TripMember>): TripAlbum? {
+    if (viewer.joinId != me.joinId) return null
+    val active = all.filter { it.active }
+    val joins = active.map { it.joinId }.toSet()
+    return copy(me = viewer, members = active, photos = photos.filter { it.keep || it.authorJoin in joins })
+}
+
 interface TripRepository {
     suspend fun home(uid: String): TripHome
-    fun observe(uid: String, tripId: String, page: Int): Flow<TripAlbum?>
+    fun observe(uid: String, tripId: String, pages: StateFlow<Int>): Flow<TripAlbum?>
     suspend fun save(uid: String, trip: TripInfo, create: Boolean)
     suspend fun saveStage(uid: String, t: String, stage: TripStage, create: Boolean)
     suspend fun invite(uid: String, t: String, key: String, username: String)
@@ -89,4 +98,6 @@ interface TripRepository {
     suspend fun grant(uid: String, t: String, photo: TripPhoto, recipient: TripMember, allow: Boolean)
     suspend fun updatePhoto(uid: String, t: String, photo: TripPhoto, keep: Boolean?)
     suspend fun contribute(uid: String, album: TripAlbum, stage: String, path: String, media: String, taken: Instant?)
+    /** Máy chủ đã nhận ảnh này chưa, dù ở chặng nào. Dùng khi lần gửi trước mất phản hồi. */
+    suspend fun contributed(uid: String, album: TripAlbum, media: String): Boolean
 }

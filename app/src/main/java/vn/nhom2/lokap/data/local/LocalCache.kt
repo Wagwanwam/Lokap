@@ -62,3 +62,6 @@ internal fun deleteImageDrafts(cacheDir: File) {
     File(cacheDir, "gallery").deleteRecursively()
     File(cacheDir, WIDGET_CACHE_DIR).deleteRecursively()
 }
+
+/** File ảnh tạm có tên mà [deleteImageDrafts] nhận ra: app bị tắt giữa chừng thì đăng xuất vẫn dọn được. */
+internal fun newImageDraft(cacheDir: File): File = File.createTempFile("lokap_draft_", ".jpg", cacheDir)

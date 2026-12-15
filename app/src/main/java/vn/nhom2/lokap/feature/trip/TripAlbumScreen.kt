@@ -35,9 +35,9 @@ internal fun AlbumContent(
     group: TripAlbum, ui: TripUi, choosing: Boolean, camera: () -> Unit, pick: () -> Unit, action: (TripAction) -> Unit
 ) {
     var people by rememberSaveable { mutableStateOf(false) }
-    var editing by remember { mutableStateOf(false) }
-    var stage by remember { mutableStateOf<String?>(null) }
-    var photo by remember { mutableStateOf<String?>(null) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var stage by rememberSaveable { mutableStateOf<String?>(null) }
+    var photo by rememberSaveable { mutableStateOf<String?>(null) }
     if (people) {
         BackHandler { people=false }
         Members(group,ui,{ people=false },action)
@@ -146,7 +146,7 @@ private fun Contribution(group: TripAlbum, ui: TripUi, action: (TripAction) -> U
 
 @Composable
 private fun Members(group: TripAlbum, ui: TripUi, close: () -> Unit, action: (TripAction) -> Unit) {
-    var username by remember { mutableStateOf("") }
+    var username by rememberSaveable { mutableStateOf("") }
     var remove by remember { mutableStateOf<TripMember?>(null) }
     LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         item { TextButton(onClick=close) { Text("Về album") } }

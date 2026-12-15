@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -52,6 +53,7 @@ fun TripDestination(
     var scanner by remember { mutableStateOf(false) }
     var invalid by remember { mutableStateOf(false) }
     var camera by remember { mutableStateOf(false) }
+    val albumState = rememberSaveableStateHolder()
     val context = LocalContext.current
     var permissionError by remember { mutableStateOf(false) }
     var wantScan by remember { mutableStateOf(false) }
@@ -140,7 +142,7 @@ fun TripDestination(
                 }
             }
             selected != null -> state.album?.let {
-                key(it.me.joinId) { AlbumContent(it,state,image != null,{ activate(false) },{
+                albumState.SaveableStateProvider(it.me.joinId) { AlbumContent(it,state,image != null,{ activate(false) },{
                     picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },vm::onAction) }
             } ?: Text("Đang kiểm tra quyền xem…",Modifier.padding(16.dp))

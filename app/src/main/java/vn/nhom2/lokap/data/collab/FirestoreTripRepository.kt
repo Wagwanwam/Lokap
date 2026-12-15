@@ -11,9 +11,11 @@ import java.time.Instant
 import java.time.LocalDate
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import vn.nhom2.lokap.core.image.ImageProcessor
+import vn.nhom2.lokap.data.local.newImageDraft
 import vn.nhom2.lokap.data.remote.CloudinaryUploader
 import vn.nhom2.lokap.domain.collab.*
 import vn.nhom2.lokap.domain.repository.SocialRepository
@@ -87,8 +89,8 @@ class FirestoreTripRepository @Inject constructor(
         return TripHome(albums, incoming, notices)
     }
 
-    override fun observe(uid: String, tripId: String, page: Int) =
-        TripReader(db, trip(tripId), uid).observe(page)
+    override fun observe(uid: String, tripId: String, pages: StateFlow<Int>) =
+        TripReader(db, trip(tripId), uid).observe(pages)
 
     override suspend fun save(uid: String, trip: TripInfo, create: Boolean) {
         trip.validate()
@@ -196,13 +198,24 @@ class FirestoreTripRepository @Inject constructor(
         else update(ref,"keepOnLeave",keep)
     }
 
+    private fun photo(t: String, joinId: String, media: String) =
+        trip(t).collection("tenures").document(joinId).collection("photos").document(media)
+
+    // Rules từ chối đọc ảnh chưa tồn tại, nên bị từ chối cũng có nghĩa là chưa nhận.
+    override suspend fun contributed(uid: String, album: TripAlbum, media: String): Boolean {
+        requireSession(uid)
+        val doc = ifAllowed { photo(album.info.id,album.me.joinId,media).get(Source.SERVER).await() }
+        requireSession(uid)
+        return doc?.exists() == true && doc.text("authorId") == uid
+    }
+
     override suspend fun contribute(uid: String, album: TripAlbum, stage: String, path: String, media: String, taken: Instant?) =
         withContext(Dispatchers.IO) {
             val slot = OnlineTripUpload(uid,album.me.joinId,album.info.intake)
             val t = album.info.id
             fun valid() = slot.permitted(auth.currentUser?.uid,album.me,album.info.intake)
             check(valid() && album.stages.any { it.id == stage })
-            val ref = trip(t).collection("tenures").document(slot.joinId).collection("photos").document(media)
+            val ref = photo(t,slot.joinId,media)
             // Mất phản hồi lần trước. Chỉ nhận lại đúng ảnh, chặng và phiên đã gửi.
             val prior = ifAllowed { ref.get(Source.SERVER).await() }
             if (prior?.exists() == true) {
@@ -210,9 +223,9 @@ class FirestoreTripRepository @Inject constructor(
                     prior.text("stageId") == stage && prior.text("mediaId") == media && prior.text("state") == "active")
                 return@withContext
             }
-            val temp = File.createTempFile("trip-", ".jpg",context.cacheDir)
+            val temp = newImageDraft(context.cacheDir)
             val imported = path.startsWith("content://")
-            val source = if (imported) File.createTempFile("source-", ".jpg",context.cacheDir) else File(path).canonicalFile
+            val source = if (imported) newImageDraft(context.cacheDir) else File(path).canonicalFile
             try {
                 if (imported) {
                     checkNotNull(context.contentResolver.openInputStream(Uri.parse(path))).use { input ->

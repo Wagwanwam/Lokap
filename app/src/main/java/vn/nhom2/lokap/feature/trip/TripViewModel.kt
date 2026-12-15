@@ -14,7 +14,8 @@ import kotlinx.coroutines.flow.*
 import vn.nhom2.lokap.domain.collab.*
 import vn.nhom2.lokap.domain.repository.AuthRepository
 
-data class SelectedImage(val path: String, val id: String = tripId())
+/** [stage]: chặng của lần gửi gần nhất. Máy chủ đã giữ chỗ [id] cho chặng đó nên đổi chặng phải đổi mã. */
+data class SelectedImage(val path: String, val id: String = tripId(), val stage: String? = null)
 data class TripUi(
     val home: TripHome? = null,
     val album: TripAlbum? = null,
@@ -58,7 +59,7 @@ class TripViewModel @Inject constructor(
     val effects = events.receiveAsFlow()
     private var watch: Job? = null
     private var work: Job? = null
-    private var pages = 1
+    private val pages = MutableStateFlow(1)
     private var current: String? = null
 
     init {
@@ -84,7 +85,7 @@ class TripViewModel @Inject constructor(
         val user = uid ?: return
         if (auth.currentUser.value?.id != user) return
         watch?.cancel()
-        if (current != id) pages = 1
+        if (current != id) pages.value = 1
         current = id
         state.update { it.copy(album=null,invite=null,home=null,notice=null,qr=null) }
         watch = viewModelScope.launch {
@@ -123,7 +124,13 @@ class TripViewModel @Inject constructor(
         val album = state.value.album
         val t = album?.info?.id.orEmpty()
         when (action) {
-            TripAction.More -> { pages++; load(t); return }
+            TripAction.More -> {
+                if (album?.more != true) return
+                // Ẩn nút tới khi trang mới về, bấm liền tay không tải dư trang
+                state.update { it.copy(album=it.album?.copy(more=false)) }
+                pages.value++
+                return
+            }
             TripAction.HideQr -> { state.update { it.copy(qr=null) }; return }
             is TripAction.Choose -> { state.update { it.copy(selection=action.files) }; return }
             else -> Unit
@@ -184,12 +191,25 @@ class TripViewModel @Inject constructor(
                         }
                         val files = state.value.selection
                         require(files.isNotEmpty() && group.me.canSend)
+                        var earlier = 0
                         for ((index,image) in files.withIndex()) {
                             state.update { it.copy(notice="Đang gửi ${index + 1}/${files.size}") }
-                            repository.contribute(user,group,action.stage,image.path,image.id,taken)
-                            state.update { it.copy(selection=it.selection - image) }
+                            val moved = image.stage != null && image.stage != action.stage
+                            // Lần trước có thể đã ghi xong mà chỉ mất phản hồi, đổi mã rồi gửi nữa là trùng ảnh
+                            if (moved && repository.contributed(user,group,image.id)) {
+                                earlier++
+                                state.update { it.copy(selection=it.selection - image) }
+                                continue
+                            }
+                            val item = image.copy(id=if (moved) tripId() else image.id,stage=action.stage)
+                            state.update { ui -> ui.copy(selection=ui.selection.map { if (it == image) item else it }) }
+                            repository.contribute(user,group,action.stage,item.path,item.id,taken)
+                            state.update { it.copy(selection=it.selection - item) }
                         }
-                        "Đã gửi ${files.size} ảnh"
+                        listOfNotNull(
+                            (files.size - earlier).takeIf { it > 0 }?.let { "Đã gửi $it ảnh" },
+                            earlier.takeIf { it > 0 }?.let { "$it ảnh đã ở chặng chọn lần trước" }
+                        ).joinToString(" · ")
                     }
                     else -> return@launch
                 }
