@@ -39,4 +39,4 @@ APK đã ký có mã phiên bản 3. SHA-256 của tệp cài trên Samsung kh�
 
 Hai thiết bị chạy cùng bộ kiểm thử giao diện tạm thời với dữ liệu mẫu. Các ca bao gồm chọn người nhận và hẹn giờ, mở ảnh riêng trong chat, kéo làm mới bảng tin, trạng thái hồ sơ, nhãn riêng tư, ảnh bìa, mã mời, quyền thành viên, lịch chuyến đi và loại tọa độ khỏi ảnh xem trước. Bài thử ảnh riêng tìm theo tên tác giả, kiểm tra chú thích chỉ hiện một lần và xác nhận đúng mã bài khi chạm ảnh.
 
-Các bộ kiểm thử có phạm vi giao nhau với 56 phát hiện. Không cộng số ca vào số phát hiện. Luật Firestore mới chỉ được chạy trên trình giả lập trong đợt này. Cần đồng bộ luật khi phát hành tính năng Đã lưu.
+Các bộ kiểm thử có phạm vi giao nhau với 56 phát hiện. Không cộng số ca vào số phát hiện. Đợt này chỉ kiểm thử luật trên trình giả lập. Xem [kết quả nâng cấp 1.0.4](lokap-1.0.4.md) để đối chiếu với luật đang chạy trên máy chủ.
