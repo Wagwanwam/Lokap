@@ -40,10 +40,11 @@ import vn.nhom2.lokap.domain.city.HistoryStatus
 fun HistoryDetailRoute(
     onBack: () -> Unit,
     onResubmit: (HistoryItem) -> Unit,
+    onReshoot: (HistoryItem) -> Unit = {},
     vm: HistoryDetailViewModel = hiltViewModel()
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
-    HistoryDetailScreen(state, vm::onAction, onBack, onResubmit)
+    HistoryDetailScreen(state, vm::onAction, onBack, onResubmit, onReshoot)
 }
 
 @Composable
@@ -51,7 +52,8 @@ internal fun HistoryDetailScreen(
     state: HistoryDetailUiState,
     onAction: (HistoryDetailAction) -> Unit,
     onBack: () -> Unit,
-    onResubmit: (HistoryItem) -> Unit
+    onResubmit: (HistoryItem) -> Unit,
+    onReshoot: (HistoryItem) -> Unit = {}
 ) {
     val colors = LokapTheme.colors
     val spacing = LokapTheme.spacing
@@ -83,6 +85,10 @@ internal fun HistoryDetailScreen(
                 }
                 state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary) }
                 if (state.canResubmit) PinkButton("Bổ sung", onClick = { onResubmit(item) }, modifier = Modifier.fillMaxWidth())
+                // Đợt 4c: Tự chụp / Nhờ bạn; ảnh không cho chụp tiếp thì màn sau chỉ hiện nguồn
+                if (item.status == HistoryStatus.APPROVED) {
+                    PinkButton("Chụp tiếp góc này", onClick = { onReshoot(item) }, modifier = Modifier.fillMaxWidth())
+                }
                 if (state.canReport) {
                     GhostButton("Báo sai", onClick = { onAction(HistoryDetailAction.Open(DetailDialog.REPORT)) },
                         modifier = Modifier.fillMaxWidth())

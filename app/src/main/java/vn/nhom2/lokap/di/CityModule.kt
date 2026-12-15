@@ -9,6 +9,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import java.time.Instant
 import javax.inject.Singleton
 import vn.nhom2.lokap.data.city.CityDatabase
 import vn.nhom2.lokap.data.city.CityPrefs
@@ -17,6 +18,7 @@ import vn.nhom2.lokap.data.city.CityDraftDao
 import vn.nhom2.lokap.data.city.FirestoreCityRepository
 import vn.nhom2.lokap.domain.city.CityRepository
 import vn.nhom2.lokap.domain.city.ElapsedClock
+import vn.nhom2.lokap.domain.city.WallClock
 
 /** Đợt 4 · Thành phố đổi thay. Room riêng `city.db`, không đổi LokapDatabase. */
 @Module
@@ -39,5 +41,8 @@ abstract class CityModule {
 
         @Provides
         fun elapsedClock(): ElapsedClock = ElapsedClock { SystemClock.elapsedRealtime() }
+
+        @Provides
+        fun wallClock(): WallClock = WallClock { Instant.now() }
     }
 }

@@ -1014,7 +1014,7 @@ service cloud.firestore {
     }
     // ===== HẾT KHU COLLAB =====
 
-    // ===== BẮT ĐẦU KHU THÀNH PHỐ (Claude: history, reviewers, historyReports, cityQuota) =====
+    // ===== BẮT ĐẦU KHU THÀNH PHỐ (Claude: history, reviewers, historyReports, cityQuota, placeProfiles, reshootRequests) =====
     // Test: tests/city.rules.test.js. Tên subcollection `history` dành riêng cho tư liệu địa danh:
     // luật nhóm /{path=**}/history bên dưới áp cho mọi `history` trong database.
 
@@ -1215,6 +1215,88 @@ service cloud.firestore {
           && request.resource.data.status == getAfter(/databases/$(database)/documents/placeProfiles/$(landmarkId)).data.status
           && cityOptional(request.resource.data.note, 300)
           && getAfter(/databases/$(database)/documents/placeProfiles/$(landmarkId)).data.lastChangeId == changeId;
+      }
+    }
+    // ---------- 4c · Chụp tiếp góc này: lời nhờ bạn chụp và ảnh trả lời ----------
+    // Chỉ hai người đọc, và chỉ khi còn là bạn. Chặn nhau thì phải xoá quan hệ bạn trong cùng lệnh ghi (match /blocks)
+    // và không kết bạn lại được khi còn chặn, nên "đang là bạn" đã kéo theo "không chặn nhau". Lần mở từng lời nhờ
+    // vẫn kiểm chặn thêm một lần. Không có trường vị trí nào. Hết hạn sau 7 ngày, tính bằng giờ server.
+    function reshootPair(a, b) {
+      let pair = sortedPair(a, b);
+      return pair[0] + '_' + pair[1];
+    }
+    function reshootFriends(pairId) {
+      let f = get(docPath('friendships', pairId)).data;
+      return f.status == 'accepted' && uid() in f.users;
+    }
+    function reshootOpen(r) {
+      return request.time < r.createdAt + duration.value(7, 'd');
+    }
+    function reshootMember(r) {
+      return signedIn() && (r.fromId == uid() || r.toId == uid())
+        && reshootFriends(r.pairId) && !blockedEitherWay(r.fromId, r.toId);
+    }
+
+    match /reshootRequests/{requestId} {
+      function reshootKeys() {
+        return ['fromId', 'toId', 'pairId', 'fromName', 'landmarkId', 'landmarkName', 'historyId', 'message',
+                'status', 'createdAt', 'respondedAt'];
+      }
+      // get: kiểm bạn và chặn; list: app lọc theo pairId (tối đa 10 cặp mỗi truy vấn), rules đọc quan hệ bạn của từng cặp.
+      allow get: if reshootMember(resource.data);
+      allow list: if signedIn() && reshootFriends(resource.data.pairId);
+      allow create: if verified() && hasProfile() && requestId.matches('^[0-9a-f]{32}$')
+        && request.resource.data.keys().hasOnly(reshootKeys()) && request.resource.data.keys().hasAll(reshootKeys())
+        && request.resource.data.fromId == uid()
+        && request.resource.data.toId is string && request.resource.data.toId != uid()
+        && request.resource.data.pairId == reshootPair(uid(), request.resource.data.toId)
+        && reshootFriends(request.resource.data.pairId) && !blockedEitherWay(uid(), request.resource.data.toId)
+        && request.resource.data.fromName == get(docPath('users', uid())).data.displayName
+        && cityFilled(request.resource.data.landmarkName, 60)
+        && cityText(request.resource.data.message, 120)
+        && exists(historyPath(request.resource.data.landmarkId, request.resource.data.historyId))
+        && get(historyPath(request.resource.data.landmarkId, request.resource.data.historyId)).data.status == 'approved'
+        && get(historyPath(request.resource.data.landmarkId, request.resource.data.historyId)).data.allowReshoot == true
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time && request.resource.data.respondedAt == null;
+      // Người được nhờ: nhận, để sau, từ chối. Hết hạn thì không đổi gì được nữa.
+      allow update: if verified() && resource.data.toId == uid() && reshootMember(resource.data)
+        && reshootOpen(resource.data)
+        && changedKeys().hasOnly(['status', 'respondedAt'])
+        && resource.data.status in ['pending', 'later']
+        && request.resource.data.status in ['accepted', 'later', 'declined']
+        && request.resource.data.respondedAt == request.time;
+      // Người nhờ rút lời nhờ bất cứ lúc nào (ảnh trả lời không còn ai đọc được vì không còn lời nhờ).
+      allow delete: if signedIn() && resource.data.fromId == uid();
+
+      // Ảnh trả lời: mỗi người một ảnh (id = uid). Người được nhờ trả lời sau khi nhận; người nhờ nối ảnh thứ ba
+      // khi đã có ảnh trả lời. Không tạo tư liệu công khai nào.
+      match /replies/{replyUid} {
+        function parent() {
+          return get(/databases/$(database)/documents/reshootRequests/$(requestId)).data;
+        }
+        function replyKeys() {
+          return ['authorId', 'imageUrl', 'imagePublicId', 'angle', 'note', 'createdAt'];
+        }
+        allow read: if exists(/databases/$(database)/documents/reshootRequests/$(requestId))
+          && reshootMember(parent());
+        allow create: if verified() && replyUid == uid()
+          && exists(/databases/$(database)/documents/reshootRequests/$(requestId))
+          && reshootMember(parent()) && reshootOpen(parent())
+          && request.resource.data.keys().hasOnly(replyKeys()) && request.resource.data.keys().hasAll(replyKeys())
+          && request.resource.data.authorId == uid()
+          && request.resource.data.imagePublicId == 'lokap/reshoot/' + uid() + '/' + requestId
+          && request.resource.data.imageUrl is string
+          && request.resource.data.imageUrl.matches('^https://res[.]cloudinary[.]com/[A-Za-z0-9_-]+/image/upload/(v[0-9]+/)?'
+               + request.resource.data.imagePublicId + '[.]jpg$')
+          && request.resource.data.angle in ['same', 'other']
+          && cityText(request.resource.data.note, 120)
+          && request.resource.data.createdAt == request.time
+          && ((uid() == parent().toId
+                && getAfter(/databases/$(database)/documents/reshootRequests/$(requestId)).data.status == 'accepted')
+            || (uid() == parent().fromId
+                && exists(/databases/$(database)/documents/reshootRequests/$(requestId)/replies/$(parent().toId))));
+        allow delete: if signedIn() && replyUid == uid();
       }
     }
     // ===== HẾT KHU THÀNH PHỐ =====

@@ -14,6 +14,9 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -39,6 +42,13 @@ import vn.nhom2.lokap.domain.city.HistoryLoad
 import vn.nhom2.lokap.domain.city.HistoryReport
 import vn.nhom2.lokap.domain.city.HistoryStatus
 import vn.nhom2.lokap.domain.city.YearKind
+import vn.nhom2.lokap.domain.city.Reshoot
+import vn.nhom2.lokap.domain.city.ReshootAngle
+import vn.nhom2.lokap.domain.city.ReshootLoad
+import vn.nhom2.lokap.domain.city.ReshootReply
+import vn.nhom2.lokap.domain.city.ReshootRequest
+import vn.nhom2.lokap.domain.city.ReshootStatus
+import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.city.YearSpan
 import vn.nhom2.lokap.domain.repository.AppException
 import vn.nhom2.lokap.domain.repository.SocialRepository
@@ -334,6 +344,112 @@ class FirestoreCityRepository @Inject constructor(
         ))
     }
 
+    // ---------- Đợt 4c · chụp tiếp góc này ----------
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeReshootInbox(): Flow<List<ReshootRequest>> {
+        val uid = uidOrNull() ?: return flowOf(emptyList())
+        // Rules chỉ cho liệt kê theo cặp bạn đang còn (pairId in [...], tối đa 10 cặp mỗi truy vấn)
+        return social.graph
+            .map { graph ->
+                graph.statuses.filter { (id, status) -> status == FriendStatus.FRIENDS && id !in graph.excludedUserIds }
+                    .keys.map { Reshoot.pairId(uid, it) }.sorted()
+            }
+            .distinctUntilChanged()
+            .flatMapLatest { pairs ->
+                if (pairs.isEmpty()) flowOf(emptyList())
+                else combine(pairs.chunked(Reshoot.PAIRS_PER_QUERY).map { chunk ->
+                    db.collection(RESHOOTS).whereIn(PAIR_ID, chunk).limit(RESHOOT_LIMIT).watch()
+                        .map { docs -> docs.mapNotNull { it.toReshoot() } }
+                        .retryListen(emptyList())
+                }) { lists -> lists.flatMap { it }.sortedByDescending { it.createdAt } }
+            }
+    }
+
+    override fun observeReshoot(requestId: String): Flow<ReshootLoad> =
+        db.collection(RESHOOTS).document(requestId).watch()
+            .map { snap -> snap.toReshoot()?.let { ReshootLoad.Loaded(it) } ?: ReshootLoad.Gone }
+            .onStart { emit(ReshootLoad.Loading) }
+            .catch { error ->
+                if (error is FirebaseFirestoreException && error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    emit(ReshootLoad.Gone)
+                } else throw error
+            }
+
+    override fun observeReplies(requestId: String): Flow<List<ReshootReply>> =
+        db.collection(RESHOOTS).document(requestId).collection(REPLIES).watch()
+            .map { docs -> docs.mapNotNull { it.toReply() }.sortedBy { it.createdAt } }
+            .catch { error -> if (error is CancellationException) throw error else emit(emptyList()) }
+
+    override suspend fun sendReshoot(item: HistoryItem, landmarkName: String, toId: String, message: String): Result<String> =
+        attempt("Chỉ nhờ được bạn bè, với ảnh cho phép chụp tiếp") {
+            val uid = uid()
+            if (item.status != HistoryStatus.APPROVED || !item.content.allowReshoot) throw AppException("Ảnh này không cho chụp tiếp")
+            if (toId == uid) throw AppException("Hãy chọn một người bạn")
+            val text = message.trim()
+            if (text.length > Reshoot.MESSAGE_MAX) throw AppException("Lời nhờ tối đa ${Reshoot.MESSAGE_MAX} ký tự")
+            val me = db.collection(USERS).document(uid).get(Source.SERVER).await().toUser()
+                ?: throw AppException("Chưa tải được hồ sơ của bạn")
+            val id = newId()
+            db.collection(RESHOOTS).document(id).set(mapOf(
+                "fromId" to uid,
+                "toId" to toId,
+                PAIR_ID to Reshoot.pairId(uid, toId),
+                "fromName" to me.displayName,
+                "landmarkId" to item.landmarkId,
+                "landmarkName" to landmarkName.trim().take(60),
+                "historyId" to item.id,
+                "message" to text,
+                STATUS to ReshootStatus.PENDING.wire,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "respondedAt" to null
+            )).await()
+            id
+        }
+
+    override suspend fun respondReshoot(request: ReshootRequest, status: ReshootStatus): Result<Unit> =
+        attempt("Lời nhờ đã hết hạn hoặc không còn") {
+            db.collection(RESHOOTS).document(request.id)
+                .update(mapOf(STATUS to status.wire, "respondedAt" to FieldValue.serverTimestamp())).await()
+        }
+
+    override suspend fun replyReshoot(request: ReshootRequest, capturePath: String, angle: ReshootAngle, note: String): Result<Unit> =
+        attempt("Lời nhờ đã hết hạn hoặc hai bạn không còn là bạn") {
+            val uid = uid()
+            if (uid != request.toId && uid != request.fromId) throw AppException("Lời nhờ này không dành cho bạn")
+            // Gửi lại sau lỗi mạng: file tạm đã được vẽ lại vào thư mục tư liệu thì dùng tiếp
+            val name = "reshoot-${request.id}"
+            val file = if (File(capturePath).exists()) images.importCapture(uid, name, capturePath)
+                else File(images.dir(uid), "$name.jpg").takeIf { it.exists() }
+                    ?: throw AppException("Ảnh vừa chụp không còn, hãy chụp lại")
+            val uploaded = cloud.uploadReshootImage(file, uid, request.id)
+            val expected = "lokap/reshoot/$uid/${request.id}"
+            if (uploaded.publicId != expected || !uploaded.url.endsWith("/$expected.jpg")) {
+                throw AppException("Ảnh tải lên không đúng thư mục, thử lại sau")
+            }
+            val ref = db.collection(RESHOOTS).document(request.id)
+            val current = ref.get(Source.SERVER).await().toReshoot() ?: throw AppException("Lời nhờ không còn")
+            val batch = db.batch()
+            if (uid == current.toId && current.status != ReshootStatus.ACCEPTED) {
+                batch.update(ref, mapOf(STATUS to ReshootStatus.ACCEPTED.wire, "respondedAt" to FieldValue.serverTimestamp()))
+            }
+            batch.set(ref.collection(REPLIES).document(uid), mapOf(
+                "authorId" to uid,
+                "imageUrl" to uploaded.url,
+                "imagePublicId" to expected,
+                "angle" to angle.wire,
+                "note" to note.trim().take(Reshoot.NOTE_MAX),
+                "createdAt" to FieldValue.serverTimestamp()
+            ))
+            batch.commit().await()
+            images.delete(file.absolutePath)
+        }
+
+    override suspend fun cancelReshoot(request: ReshootRequest): Result<Unit> =
+        attempt("Chỉ người nhờ mới rút được lời nhờ") {
+            db.collection(RESHOOTS).document(request.id).delete().await()
+        }
+
     private suspend fun <T> attempt(denied: String, block: suspend () -> T): Result<T> = try {
         Result.success(block())
     } catch (e: CancellationException) {
@@ -363,6 +479,10 @@ class FirestoreCityRepository @Inject constructor(
         private const val REVIEWERS = "reviewers"
         private const val QUOTA = "cityQuota"
         private const val PROFILES = "placeProfiles"
+        private const val RESHOOTS = "reshootRequests"
+        private const val REPLIES = "replies"
+        private const val PAIR_ID = "pairId"
+        private const val RESHOOT_LIMIT = 50L
         private const val PROFILE_LIMIT = 500L
         private const val USERS = "users"
         private const val STATUS = "status"
@@ -459,6 +579,37 @@ class FirestoreCityRepository @Inject constructor(
                 predecessorId = getString("predecessorId"),
                 source = getString("source").orEmpty(),
                 radiusM = getLong("radiusM")?.toInt() ?: PlaceProfile.DEFAULT_RADIUS_M
+            )
+        }
+
+        private fun DocumentSnapshot.instant(field: String) =
+            getTimestamp(field, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.toInstant()
+
+        internal fun DocumentSnapshot.toReshoot(): ReshootRequest? {
+            if (!exists()) return null
+            return ReshootRequest(
+                id = id,
+                fromId = getString("fromId") ?: return null,
+                toId = getString("toId") ?: return null,
+                fromName = getString("fromName").orEmpty(),
+                landmarkId = getString("landmarkId") ?: return null,
+                landmarkName = getString("landmarkName").orEmpty(),
+                historyId = getString("historyId") ?: return null,
+                message = getString("message").orEmpty(),
+                status = ReshootStatus.of(getString(STATUS)),
+                createdAt = instant("createdAt"),
+                respondedAt = instant("respondedAt")
+            )
+        }
+
+        private fun DocumentSnapshot.toReply(): ReshootReply? {
+            if (!exists()) return null
+            return ReshootReply(
+                authorId = getString("authorId") ?: return null,
+                imageUrl = getString("imageUrl") ?: return null,
+                angle = ReshootAngle.of(getString("angle")),
+                note = getString("note").orEmpty(),
+                createdAt = instant("createdAt")
             )
         }
 

@@ -351,3 +351,144 @@ describe('4b · Hồ sơ nơi (tên cũ, đóng cửa, nơi kế tiếp)', () =>
     await assertFails(submit('alice', H2, { placeNote: 'x'.repeat(201) }));
   });
 });
+
+describe('4c · Chụp tiếp góc này: nhờ bạn chụp, chỉ gửi cho người nhờ (A09)', () => {
+  const R1 = 'e'.repeat(32);
+  const R2 = 'f'.repeat(32);
+  const H3 = '3'.repeat(32);
+  const reqPath = (id = R1) => `reshootRequests/${id}`;
+  const request = (over = {}) => ({
+    fromId: 'an', toId: 'binh', pairId: 'an_binh', fromName: 'AN',
+    landmarkId: LM, landmarkName: 'Cầu Rồng', historyId: H1, message: 'Cây bên bờ sông còn không?',
+    status: 'pending', createdAt: serverTimestamp(), respondedAt: null, ...over
+  });
+  const reply = (uid, id = R1, over = {}) => ({
+    authorId: uid,
+    imageUrl: `https://res.cloudinary.com/demo/image/upload/v1765700000/lokap/reshoot/${uid}/${id}.jpg`,
+    imagePublicId: `lokap/reshoot/${uid}/${id}`,
+    angle: 'other', note: 'Góc cũ bị rào', createdAt: serverTimestamp(), ...over
+  });
+  /** Như app: nhận lời nhờ và gửi ảnh trong cùng một lệnh ghi. */
+  const answer = (uid = 'binh', over = {}, accept = true) => {
+    const db = as(uid);
+    const batch = writeBatch(db);
+    if (accept) batch.update(doc(db, reqPath()), { status: 'accepted', respondedAt: serverTimestamp() });
+    batch.set(doc(db, `${reqPath()}/replies/${uid}`), reply(uid, R1, over));
+    return batch.commit();
+  };
+  const inbox = (uid, pairs = ['an_binh']) =>
+    getDocs(query(collection(as(uid), 'reshootRequests'), where('pairId', 'in', pairs)));
+
+  beforeEach(async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      for (const u of ['an', 'binh']) await setDoc(doc(db, `users/${u}`), profile(u));
+      await setDoc(doc(db, 'friendships/an_binh'), {
+        users: ['an', 'binh'], requesterId: 'an', addresseeId: 'binh', status: 'accepted',
+        createdAt: ago(DAY), acceptedAt: ago(DAY)
+      });
+      const approved = { status: 'approved', version: 1, reviewedVersion: 1, submittedAt: ago(DAY), updatedAt: ago(DAY) };
+      await setDoc(doc(db, path(H1)), history('alice', H1, approved));
+      await setDoc(doc(db, path(H2)), history('alice', H2, { ...approved, allowReshoot: false }));
+      await setDoc(doc(db, path(H3)), history('alice', H3));
+    });
+  });
+
+  test('An nhờ Bình; chỉ hai người đọc, lọc theo cặp bạn', async () => {
+    await assertSucceeds(setDoc(doc(as('an'), reqPath()), request()));
+    await assertSucceeds(getDoc(doc(as('binh'), reqPath())));
+    await assertSucceeds(getDoc(doc(as('an'), reqPath())));
+    await assertFails(getDoc(doc(as('dung'), reqPath())));
+    assert.equal((await inbox('binh')).size, 1);
+    await assertFails(inbox('dung'));
+    await assertFails(getDocs(query(collection(as('binh'), 'reshootRequests'), where('toId', '==', 'binh'))));
+  });
+
+  test('không phải bạn, có trường vị trí, sai tên, ảnh không cho chụp tiếp hoặc chưa duyệt bị từ chối', async () => {
+    await assertFails(setDoc(doc(as('an'), reqPath()), request({ toId: 'dung', pairId: 'an_dung' })));
+    await assertFails(setDoc(doc(as('an'), reqPath()), request({ lat: 16.06, lng: 108.22 })));
+    await assertFails(setDoc(doc(as('an'), reqPath()), request({ fromName: 'Người khác' })));
+    await assertFails(setDoc(doc(as('an'), reqPath()), request({ historyId: H2 })));
+    await assertFails(setDoc(doc(as('an'), reqPath()), request({ historyId: H3 })));
+    await assertFails(setDoc(doc(as('an'), reqPath()), request({ status: 'accepted' })));
+    await assertFails(setDoc(doc(as('an'), reqPath()), request({ pairId: 'binh_an' })));
+    await assertFails(setDoc(doc(as('an'), reqPath()), request({ createdAt: ago(DAY) })));
+    await assertFails(setDoc(doc(as('an'), reqPath()), request({ message: 'x'.repeat(121) })));
+    await assertFails(setDoc(doc(as('an'), 'reshootRequests/not-hex'), request()));
+    await assertFails(setDoc(doc(as('binh'), reqPath()), request()));
+  });
+
+  test('Bình để sau rồi nhận hoặc từ chối; An không tự đổi trạng thái; đã từ chối thì thôi', async () => {
+    await assertSucceeds(setDoc(doc(as('an'), reqPath()), request()));
+    const respond = (uid, status, over = {}) =>
+      updateDoc(doc(as(uid), reqPath()), { status, respondedAt: serverTimestamp(), ...over });
+    await assertFails(respond('an', 'accepted'));
+    await assertFails(respond('binh', 'accepted', { message: 'sửa lời nhờ' }));
+    await assertSucceeds(respond('binh', 'later'));
+    await assertSucceeds(respond('binh', 'declined'));
+    await assertFails(respond('binh', 'accepted'));
+    await assertFails(answer('binh'));
+  });
+
+  test('A09: Bình chọn Góc khác, chỉ gửi cho An; không tạo tư liệu công khai; An nối ảnh thứ ba', async () => {
+    await assertSucceeds(setDoc(doc(as('an'), reqPath()), request()));
+    await assertFails(answer('an', {}, false));
+    await assertFails(answer('binh', {}, false));
+    await assertFails(answer('binh', { lat: 16.06 }));
+    await assertFails(answer('binh', { imagePublicId: `lokap/history/binh/${R1}` }));
+    await assertFails(answer('binh', { status: 'approved' }));
+    await assertSucceeds(answer('binh', { angle: 'other' }));
+    const replies = await getDocs(collection(as('an'), `${reqPath()}/replies`));
+    assert.deepEqual(replies.docs.map((d) => [d.id, d.data().angle]), [['binh', 'other']]);
+    await assertFails(getDocs(collection(as('dung'), `${reqPath()}/replies`)));
+    await assertFails(getDoc(doc(as('dung'), `${reqPath()}/replies/binh`)));
+    // Không có tư liệu mới: vẫn chỉ hai tư liệu đã duyệt ban đầu
+    assert.equal((await approvedOf(as('dung'))).size, 2);
+    // Ảnh thứ ba của An sau khi đã có ảnh trả lời
+    await assertSucceeds(answer('an', { angle: 'same', note: '' }, false));
+    await assertFails(setDoc(doc(as('an'), `${reqPath()}/replies/binh`), reply('binh')));
+  });
+
+  test('hết hạn 7 ngày theo giờ server: không nhận, không trả lời được, vẫn đọc được', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), reqPath(R2)), request({ createdAt: ago(8 * DAY) }));
+    });
+    await assertFails(updateDoc(doc(as('binh'), reqPath(R2)), { status: 'accepted', respondedAt: serverTimestamp() }));
+    await assertFails(setDoc(doc(as('binh'), `${reqPath(R2)}/replies/binh`), reply('binh', R2)));
+    await assertSucceeds(getDoc(doc(as('binh'), reqPath(R2))));
+  });
+
+  test('huỷ bạn hoặc chặn: không đọc tiếp lời nhờ và ảnh trả lời; An rút lời nhờ', async () => {
+    await assertSucceeds(setDoc(doc(as('an'), reqPath()), request()));
+    await assertSucceeds(answer('binh'));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await deleteDoc(doc(ctx.firestore(), 'friendships/an_binh'));
+    });
+    await assertFails(getDoc(doc(as('binh'), reqPath())));
+    await assertFails(inbox('binh'));
+    await assertFails(getDocs(collection(as('an'), `${reqPath()}/replies`)));
+    // Còn quan hệ bạn mà có chặn (dữ liệu lệch): mở từng lời nhờ vẫn bị từ chối
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'friendships/an_binh'), { users: ['an', 'binh'], status: 'accepted' });
+      await setDoc(doc(db, 'blocks/binh_an'), { blockerId: 'binh', blockedId: 'an', createdAt: ago(1000) });
+    });
+    await assertFails(getDoc(doc(as('an'), reqPath())));
+    await assertFails(getDoc(doc(as('an'), `${reqPath()}/replies/binh`)));
+    await assertFails(deleteDoc(doc(as('binh'), reqPath())));
+    await assertSucceeds(deleteDoc(doc(as('an'), reqPath())));
+  });
+
+  test('hộp thư lọc được 10 cặp bạn mỗi truy vấn', async () => {
+    const friends = Array.from({ length: 10 }, (_, i) => `f${i}`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      for (const [i, f] of friends.entries()) {
+        await setDoc(doc(db, `friendships/an_${f}`), { users: ['an', f], status: 'accepted' });
+        await setDoc(doc(db, `reshootRequests/${String(i).repeat(32)}`),
+          request({ toId: f, pairId: `an_${f}`, createdAt: ago(1000) }));
+      }
+    });
+    assert.equal((await inbox('an', friends.map((f) => `an_${f}`))).size, 10);
+  });
+});
