@@ -43,6 +43,16 @@ class TripPresentationTest {
         assertTrue(group.copy(me = album.me.copy(joinId = "rejoined")).shareRecipients(photo).isEmpty())
     }
 
+    @Test fun openHistoryAlbumHasNobodyToGrant() {
+        val group = album.copy(info = album.info.copy(openHistory = true), members = album.members + late)
+        assertTrue(group.shareRecipients(photo).isEmpty())
+    }
+
+    @Test fun oldViewerIsShownAsContributor() {
+        assertEquals("Người góp", roleLabel("viewer"))
+        assertFalse("viewer" in roles)
+    }
+
     @Test fun closedAlbumOnlyAllowsRevokingExistingAccess() {
         val closed = album.copy(info = album.info.copy(closed = true, locked = true), members = album.members + late)
         assertTrue(closed.shareRecipients(photo).isEmpty())

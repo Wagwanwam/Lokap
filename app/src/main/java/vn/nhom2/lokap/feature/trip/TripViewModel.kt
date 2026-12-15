@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.firestore.FirebaseFirestoreException
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeParseException
@@ -23,6 +24,7 @@ data class TripUi(
     val busy: Boolean = false,
     val notice: String? = null,
     val qr: String? = null,
+    val qrUntil: Instant? = null,
     val offline: Boolean = false,
     val drafts: List<TripDraft> = emptyList(),
     val targets: List<TripTarget> = emptyList(),
@@ -36,7 +38,8 @@ data class TripUi(
 sealed interface TripAction {
     data class Save(val info: TripInfo, val create: Boolean) : TripAction
     data class Stage(val item: TripStage, val create: Boolean) : TripAction
-    data class Invite(val name: String?) : TripAction
+    /** [name] null là tạo mã QR. */
+    data class Invite(val name: String?, val term: InviteTerm) : TripAction
     data class Revoke(val key: String) : TripAction
     data class Decide(val applicant: Application, val allow: Boolean) : TripAction
     data class Role(val member: TripMember, val role: String?) : TripAction
@@ -199,6 +202,14 @@ class TripViewModel @Inject constructor(
                     else -> {
                         val result = repository.home(user)
                         state.update { it.copy(home=result) }
+                        val covers = try {
+                            repository.covers(user,result.albums)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            return@launch
+                        }
+                        state.update { it.copy(home=it.home?.copy(covers=covers)) }
                     }
                 }
             } catch (e: CancellationException) {
@@ -250,9 +261,12 @@ class TripViewModel @Inject constructor(
                         "Đã lưu chặng"
                     }
                     is TripAction.Invite -> {
+                        val until = checkNotNull(checkNotNull(album).info.inviteUntil(action.term,Instant.now())) {
+                            "Chuyến đi đã kết thúc, hãy chọn hạn khác"
+                        }
                         val raw = TripQr.create()
-                        repository.invite(user,t,checkNotNull(TripQr.digest(raw)),action.name.orEmpty())
-                        if (action.name == null) state.update { it.copy(qr=raw) }
+                        repository.invite(user,t,checkNotNull(TripQr.digest(raw)),action.name.orEmpty(),until)
+                        if (action.name == null) state.update { it.copy(qr=raw,qrUntil=until) }
                         "Đã tạo lời mời"
                     }
                     is TripAction.Revoke -> {
@@ -262,9 +276,9 @@ class TripViewModel @Inject constructor(
                     }
                     TripAction.Join -> {
                         val ticket = checkNotNull(state.value.invite)
-                        repository.apply(user,ticket)
-                        events.send(TripEffect.Back)
-                        if (ticket.target == user) "Đã tham gia" else "Đang chờ duyệt"
+                        repository.join(user,ticket)
+                        events.send(TripEffect.Open(ticket.tripId))
+                        "Đã vào album"
                     }
                     is TripAction.Decide -> {
                         repository.decide(user,t,action.applicant,action.allow)
@@ -296,14 +310,19 @@ class TripViewModel @Inject constructor(
                         "Chỉ lưu trên máy này."
                     }
                     is TripAction.Send -> {
-                        val group = checkNotNull(album)
-                        val target = group.target()
-                        require(group.me.canSend && !group.info.locked)
+                        val opened = checkNotNull(album)
+                        require(opened.me.canSend && !opened.info.locked)
                         val taken = action.date.takeIf { it.isNotBlank() }?.let {
-                            LocalDate.parse(it).atStartOfDay(ZoneId.of(target.zone)).toInstant().toEpochMilli()
+                            LocalDate.parse(it).atStartOfDay(ZoneId.of(opened.info.zone)).toInstant().toEpochMilli()
                         }
                         val files = state.value.selection
                         require(files.isNotEmpty())
+                        val common = opened.info.defaultStage
+                        val group = if (opened.stages.isEmpty() && action.stage == common.id) {
+                            repository.ensureDefaultStage(user,opened.info)
+                            opened.copy(stages=listOf(common))
+                        } else opened
+                        val target = group.target()
                         val batch = tripId()
                         for ((index,image) in files.withIndex()) {
                             queue.enqueue(user,image.id,target,action.stage,taken,batch,index)

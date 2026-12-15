@@ -31,6 +31,7 @@ import vn.nhom2.lokap.domain.model.User
 import vn.nhom2.lokap.domain.repository.AuthRepository
 import vn.nhom2.lokap.feature.trip.SelectedImage
 import vn.nhom2.lokap.feature.trip.TripAction
+import vn.nhom2.lokap.feature.trip.TripEffect
 import vn.nhom2.lokap.feature.trip.TripUi
 import vn.nhom2.lokap.feature.trip.TripViewModel
 
@@ -154,6 +155,77 @@ class TripViewModelTest {
         val vm = opened()
         repo.albums.value = null
         assertNull(vm.ui.value.album)
+    }
+
+    @Test fun albumWithoutStagesSendsToCommonStage() {
+        repo.albums.value = album.copy(stages = emptyList())
+        val vm = opened("a.jpg")
+        vm.onAction(TripAction.Send("trip", ""))
+        assertEquals(listOf("trip"), repo.defaultStages)
+        assertEquals(listOf("trip"), repo.outbox.value.map { it.stage })
+        assertTrue(vm.ui.value.selection.isEmpty())
+    }
+
+    @Test fun oldViewerRoleCanSend() {
+        repo.albums.value = album.copy(me = me.copy(role = "viewer"))
+        val vm = opened("a.jpg")
+        vm.onAction(TripAction.Send("hue", ""))
+        assertEquals(listOf("hue"), repo.outbox.value.map { it.stage })
+        assertTrue(repo.defaultStages.isEmpty())
+    }
+
+    @Test fun joiningOpensAlbumAtOnce() = runTest {
+        repo.invite = TripInvite("a".repeat(64), "trip", "", Instant.EPOCH, false)
+        val vm = TripViewModel(repo, auth, repo)
+        val effects = mutableListOf<TripEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.effects.collect { effects += it } }
+        vm.load(key = "a".repeat(64))
+        vm.onAction(TripAction.Join)
+        assertEquals(listOf("trip"), repo.joined)
+        assertEquals(listOf<TripEffect>(TripEffect.Open("trip")), effects)
+    }
+
+    @Test fun inviteCarriesTheChosenTermAndQrShowsIt() {
+        val vm = opened()
+        val before = Instant.now()
+        vm.onAction(TripAction.Invite(null, InviteTerm.WEEK))
+        val until = repo.invitesUntil.single()
+        assertTrue(until >= before.plusSeconds(7 * 86400) && until <= Instant.now().plusSeconds(7 * 86400))
+        assertNotNull(vm.ui.value.qr)
+        assertEquals(until, vm.ui.value.qrUntil)
+    }
+
+    @Test fun endedTripCannotUseTripTerm() {
+        repo.albums.value = album.copy(info = album.info.copy(start = "2020-01-01", end = "2020-01-02"))
+        val vm = opened()
+        vm.onAction(TripAction.Invite(null, InviteTerm.TRIP))
+        assertTrue(repo.invitesUntil.isEmpty())
+        assertNull(vm.ui.value.qr)
+        assertEquals("Chuyến đi đã kết thúc, hãy chọn hạn khác", vm.ui.value.notice)
+    }
+
+    private val twoAlbums = TripHome(albums = listOf(
+        TripInfo("a", "Đà Lạt", "2026-12-20", "2026-12-22", "Asia/Ho_Chi_Minh"),
+        TripInfo("b", "Huế", "2026-12-24", "2026-12-25", "Asia/Ho_Chi_Minh")
+    ))
+
+    @Test fun listShowsCoversAfterLoading() {
+        repo.homeResult = twoAlbums
+        repo.coverResult = mapOf("a" to "https://res.cloudinary.com/x/a.jpg")
+        val vm = TripViewModel(repo, auth, repo)
+        vm.load()
+        assertEquals(2, vm.ui.value.home?.albums?.size)
+        assertEquals(repo.coverResult, vm.ui.value.home?.covers)
+    }
+
+    @Test fun coverFailureKeepsList() {
+        repo.homeResult = twoAlbums
+        repo.coverError = java.io.IOException("mất mạng")
+        val vm = TripViewModel(repo, auth, repo)
+        vm.load()
+        assertEquals(2, vm.ui.value.home?.albums?.size)
+        assertEquals(emptyMap<String, String>(), vm.ui.value.home?.covers)
+        assertNull(vm.ui.value.notice)
     }
 
     @Test fun B3_rotationDoesNotImportComposerTwice() {

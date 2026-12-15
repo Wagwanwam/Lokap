@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,7 +21,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import vn.nhom2.lokap.core.designsystem.adaptive.isLargeFont
+import vn.nhom2.lokap.domain.collab.TripDateRules
 import vn.nhom2.lokap.domain.collab.TripInfo
+import vn.nhom2.lokap.domain.collab.tripThumbnail
 
 internal val AlbumPaper = Color(0xFFFFFDF7)
 internal val AlbumInk = Color(0xFF18181B)
@@ -28,7 +31,7 @@ internal val AlbumStamp = Color(0xFFBE185D)
 private val spines = listOf(Color(0xFF9D174D), Color(0xFF166534), Color(0xFF7C2D12), Color(0xFF312E81))
 
 @Composable
-internal fun BookCover(info: TripInfo, open: () -> Unit) {
+internal fun BookCover(info: TripInfo, photo: String?, open: () -> Unit) {
     val shape = RoundedCornerShape(4.dp, 14.dp, 14.dp, 4.dp)
     val spine = spines[coverIndex(info.id)]
     val large = isLargeFont()
@@ -40,6 +43,9 @@ internal fun BookCover(info: TripInfo, open: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Box(if (large) Modifier.fillMaxWidth().aspectRatio(1.4f) else Modifier.fillMaxWidth().weight(1f)) {
                 Landscape(info.id, Modifier.matchParentSize())
+                if (photo != null) PrivateImage(tripThumbnail(photo), Modifier.matchParentSize())
+                val status = remember(info) { runCatching { TripDateRules.status(info, info.today()) }.getOrNull() }
+                if (status != null && !info.closed) StatusPill(status, Modifier.align(Alignment.TopStart).padding(8.dp))
                 if (info.closed) Icon(Icons.Rounded.Lock, "Đã đóng", tint = AlbumPaper,
                     modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
                         .background(spine, RoundedCornerShape(12.dp)).padding(4.dp).size(24.dp))

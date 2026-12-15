@@ -33,7 +33,14 @@ fun NavGraphBuilder.collabGraph(navController: NavController) {
     val join: (String) -> Unit = { navController.navigateSingleTop(TripJoinRoute(it)) }
     composable<TripsRoute> { TripDestination(back,open,join,scanBook={ trip, id -> book(id,trip) }) }
     composable<TripRoute> { TripDestination(back,open,join,id=it.toRoute<TripRoute>().tripId,studio=studio) }
-    composable<TripJoinRoute> { TripDestination(back,open,join,token=it.toRoute<TripJoinRoute>().token) }
+    // Vào xong thì mở thẳng album, Back không quay lại màn lời mời đã dùng.
+    val entered: (String) -> Unit = { id ->
+        navController.navigate(TripRoute(id)) {
+            popUpTo<TripJoinRoute> { inclusive = true }
+            launchSingleTop = true
+        }
+    }
+    composable<TripJoinRoute> { TripDestination(back,entered,join,token=it.toRoute<TripJoinRoute>().token) }
     composable<TripAddPhotoRoute> { TripDestination(back,open,join,image=it.toRoute<TripAddPhotoRoute>().imagePath) }
     composable<TwinShotRoute> { entry ->
         TwinShotDestination(back, { navController.navigateSingleTop(TwinShotSessionRoute(it)) },

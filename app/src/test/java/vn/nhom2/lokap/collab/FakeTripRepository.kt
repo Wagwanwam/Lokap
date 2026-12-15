@@ -1,6 +1,7 @@
 package vn.nhom2.lokap.collab
 
 import java.io.IOException
+import java.time.Instant
 import vn.nhom2.lokap.domain.collab.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
@@ -122,13 +123,25 @@ class FakeTripRepository(album: TripAlbum?) : TripRepository, TripQueue, TripTra
         if (failure == Failure.AFTER_SAVE) throw IOException("mất phản hồi")
     }
 
-    override suspend fun home(uid: String) = TripHome()
+    var homeResult = TripHome()
+    var coverResult = emptyMap<String, String>()
+    var coverError: Exception? = null
+    override suspend fun home(uid: String) = homeResult
+    override suspend fun covers(uid: String, albums: List<TripInfo>): Map<String, String> {
+        coverError?.let { throw it }
+        return coverResult.filterKeys { id -> albums.any { it.id == id } }
+    }
     override suspend fun save(uid: String, trip: TripInfo, create: Boolean) = Unit
     override suspend fun saveStage(uid: String, t: String, stage: TripStage, create: Boolean) = Unit
-    override suspend fun invite(uid: String, t: String, key: String, username: String) = Unit
-    override suspend fun invitation(uid: String, key: String): TripInvite = error("không dùng")
+    val defaultStages = mutableListOf<String>()
+    override suspend fun ensureDefaultStage(uid: String, info: TripInfo) { defaultStages += info.id }
+    val invitesUntil = mutableListOf<Instant>()
+    override suspend fun invite(uid: String, t: String, key: String, username: String, expires: Instant) { invitesUntil += expires }
+    var invite: TripInvite? = null
+    override suspend fun invitation(uid: String, key: String): TripInvite = checkNotNull(invite)
     override suspend fun revoke(uid: String, key: String) = Unit
-    override suspend fun apply(uid: String, invite: TripInvite) = Unit
+    val joined = mutableListOf<String>()
+    override suspend fun join(uid: String, invite: TripInvite) { joined += invite.tripId }
     override suspend fun decide(uid: String, t: String, applicant: Application, approve: Boolean) = Unit
     override suspend fun change(uid: String, t: String, member: TripMember, role: String?) = Unit
     override suspend fun history(uid: String, t: String, request: HistoryRequest, recipient: String, dismiss: Boolean) = Unit

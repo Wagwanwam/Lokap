@@ -18,9 +18,13 @@ test('D04 signed folder fixed, no overwrite or secret', async()=>{
   assert.equal(r.body.signature,signParams({folder:'lokap/trips/'+tripId,public_id:mediaId,overwrite:'false',timestamp:100},cfg.apiSecret));
   assert.equal(r.body.apiSecret,undefined);
 });
-test('D04 stale membership, role, reservation, missing stage or locked intake',async()=>{
+test('D04 every active member signs, old viewer role included',async()=>{
+  for(const role of ['owner','editor','contributor','viewer'])
+    assert.equal((await run({member:{active:true,role,joinId:tripId}})).status,200);
+});
+test('D04 stale membership, reservation, missing stage or locked intake',async()=>{
   for(const state of [{profile:false},{blocked:true},{stage:false},{member:{...body,active:false,role:'editor'}},
-    {member:{active:true,role:'viewer',joinId:tripId}},{member:{active:true,role:'editor',joinId:mediaId}},
+    {member:{active:true,role:'editor',joinId:mediaId}},
     {trip:{state:'OPEN',intakeId:mediaId}},{trip:{state:'CLOSED',intakeId:tripId}},
     {existing:{uid:'other'}},{used:true}]) assert.equal((await run(state)).status,403);
 });

@@ -67,6 +67,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
@@ -149,6 +155,9 @@ fun FeedRoute(
             }
         }
     }
+
+    // Feed bạn bè không có listener: mỗi lần quay lại màn (mở lại app, về từ màn khác) thì tải lại có giới hạn
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.onAction(FeedAction.OnScreenResumed) }
 
     FeedScreen(
         state = state,
@@ -259,14 +268,31 @@ fun FeedScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             if (visiblePosts.isEmpty()) {
-                                if (state.selectedFriendId == null) {
-                                    EmptyState(
-                                        title = "Chưa có bài",
-                                        actionLabel = "Mở máy ảnh",
-                                        onActionClick = { onAction(FeedAction.OnSwipeDownToCamera) }
-                                    )
-                                } else {
-                                    EmptyState(title = "Chưa có bài")
+                                // PullToRefreshBox chỉ nhận cử chỉ kéo từ nội dung cuộn được: khối trống cũng phải cuộn
+                                BoxWithConstraints(Modifier.fillMaxSize()) {
+                                    val viewportHeight = maxHeight
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = viewportHeight),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (state.selectedFriendId == null) {
+                                                EmptyState(
+                                                    title = "Chưa có bài",
+                                                    actionLabel = "Mở máy ảnh",
+                                                    onActionClick = { onAction(FeedAction.OnSwipeDownToCamera) }
+                                                )
+                                            } else {
+                                                EmptyState(title = "Chưa có bài")
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
                                 // Đổi người xem thì về ảnh đầu tiên
