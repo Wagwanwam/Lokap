@@ -3,6 +3,7 @@ package vn.nhom2.lokap.feature.composer
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.File
 import javax.inject.Inject
 import kotlin.math.floor
 import kotlinx.coroutines.Job
@@ -17,11 +18,14 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import vn.nhom2.lokap.core.audio.VoiceRecorder
 import vn.nhom2.lokap.data.location.ProvinceCatalog
 import vn.nhom2.lokap.data.location.PublicPlaceSearch
 import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.LocationLevel
-import vn.nhom2.lokap.domain.model.POST_CAPTION_MAX_LENGTH
+import vn.nhom2.lokap.domain.model.POST_VOICE_MAX_MS
+import vn.nhom2.lokap.domain.model.POST_VOICE_MIN_MS
+import vn.nhom2.lokap.domain.model.limitPostCaption
 import vn.nhom2.lokap.domain.model.Place
 import vn.nhom2.lokap.domain.model.PostLocation
 import vn.nhom2.lokap.domain.model.PublishDelay
@@ -62,6 +66,26 @@ class ComposerViewModel @Inject constructor(
     private var locationJob: Job? = null
     /** Mức vị trí mặc định đã đọc ở lần đầu; thử lại vị trí không hỏi server lần nữa. */
     private var preferredLevel: LocationLevel? = null
+    private var voiceCache: File? = null
+
+    internal fun initVoiceCache(cacheDir: File) {
+        voiceCache = cacheDir
+    }
+
+    private fun discardClip(path: String?) {
+        val cache = voiceCache ?: return
+        if (path != null) VoiceRecorder.discardClip(cache, path)
+    }
+
+    private fun removeVoice() {
+        discardClip(_uiState.value.voicePath)
+        _uiState.update { it.copy(voicePath = null, voiceDurationMs = null) }
+    }
+
+    override fun onCleared() {
+        discardClip(_uiState.value.voicePath)
+        super.onCleared()
+    }
 
     init {
         loadLocation()
@@ -124,6 +148,9 @@ class ComposerViewModel @Inject constructor(
                 )
             }
             if (level == LocationLevel.PLACE) searchPlaces("")
+            if (userInitiated && preferred == LocationLevel.WARD && level != preferred) {
+                sendEffect(ComposerEffect.ShowMessage("Chưa xác định được phường, xã. Ảnh chỉ hiện tỉnh, thành phố."))
+            }
         }
     }
 
@@ -168,7 +195,7 @@ class ComposerViewModel @Inject constructor(
     fun onAction(action: ComposerAction) {
         when (action) {
             is ComposerAction.OnCaptionChange -> {
-                val trimmed = action.text.take(POST_CAPTION_MAX_LENGTH)
+                val trimmed = action.text.limitPostCaption()
                 _uiState.update { it.copy(caption = trimmed) }
             }
 
@@ -193,22 +220,35 @@ class ComposerViewModel @Inject constructor(
 
             is ComposerAction.OnSelectLocationLevel -> {
                 val current = _uiState.value
-                if (current.isLandmarkMode) return
-                if (current.locationStatus != LocationAcquisitionState.READY &&
-                    action.level != LocationLevel.COUNTRY
-                ) {
-                    return
-                }
-                if (action.level == LocationLevel.WARD && current.currentWardCode.isBlank()) return
+                if (current.isLandmarkMode || current.isSubmitting) return
                 placeDetailJob?.cancel()
                 placeSearchJob?.cancel()
-                val openSheet = action.level == LocationLevel.PLACE && current.selectedPlace == null
-                _uiState.update {
-                    it.copy(
-                        locationLevel = action.level,
-                        isPlaceSheetOpen = openSheet
-                    )
+                // Chỉ đổi mức của ảnh này, giữ nguyên cài đặt mặc định cho ảnh tiếp theo.
+                preferredLevel = action.level
+                if (action.level == LocationLevel.COUNTRY) {
+                    locationJob?.cancel()
+                    deviceLocation = null
+                    _uiState.update {
+                        it.copy(locationStatus = LocationAcquisitionState.UNAVAILABLE,
+                            locationLevel = LocationLevel.COUNTRY, canRetryLocation = false,
+                            currentProvinceCode = "", currentProvinceName = "",
+                            currentWardCode = "", currentWardName = "",
+                            selectedPlace = null, selectedPlaceRegion = null, isPlaceSheetOpen = false,
+                            placeSearchQuery = "", filteredPlaces = emptyList())
+                    }
+                    return
                 }
+                if (current.locationStatus != LocationAcquisitionState.READY ||
+                    (action.level == LocationLevel.WARD && current.currentWardCode.isBlank())) {
+                    _uiState.update {
+                        it.copy(locationStatus = LocationAcquisitionState.FETCHING,
+                            canRetryLocation = false, isPlaceSheetOpen = false)
+                    }
+                    loadLocation(userInitiated = true)
+                    return
+                }
+                val openSheet = action.level == LocationLevel.PLACE
+                _uiState.update { it.copy(locationLevel = action.level, isPlaceSheetOpen = openSheet) }
                 if (openSheet) searchPlaces(current.placeSearchQuery)
             }
 
@@ -245,7 +285,8 @@ class ComposerViewModel @Inject constructor(
             }
 
             ComposerAction.OnCancelClick -> {
-                if (_uiState.value.caption.isNotBlank()) {
+                if (_uiState.value.isSubmitting) return
+                if (_uiState.value.caption.isNotBlank() || _uiState.value.voicePath != null) {
                     _uiState.update { it.copy(showDiscardDialog = true) }
                 } else {
                     sendEffect(ComposerEffect.NavigateBackToCamera)
@@ -257,11 +298,43 @@ class ComposerViewModel @Inject constructor(
             }
 
             ComposerAction.OnConfirmDiscard -> {
+                if (_uiState.value.isSubmitting) return
+                removeVoice()
                 _uiState.update { it.copy(showDiscardDialog = false) }
                 sendEffect(ComposerEffect.NavigateBackToCamera)
             }
 
             ComposerAction.OnSendClick -> send()
+
+            is ComposerAction.OnSendStamped -> {
+                val rendered = action.imagePath
+                if (rendered == null) {
+                    // Không gửi lặng lẽ ảnh gốc khi người dùng đã chọn khung
+                    sendEffect(ComposerEffect.ShowMessage("Chưa vẽ được khung lên ảnh, thử lại"))
+                } else {
+                    send(renderedPath = rendered)
+                }
+            }
+
+            is ComposerAction.OnRecordingChanged -> {
+                _uiState.update { it.copy(isRecordingVoice = action.recording) }
+            }
+
+            is ComposerAction.OnVoiceRecorded -> {
+                val state = _uiState.value
+                val duration = action.durationMs.coerceAtMost(POST_VOICE_MAX_MS)
+                if (state.isSubmitting || duration < POST_VOICE_MIN_MS) {
+                    if (state.voicePath != action.path) discardClip(action.path)
+                    return
+                }
+                if (state.voicePath != action.path) discardClip(state.voicePath)
+                _uiState.update { it.copy(voicePath = action.path, voiceDurationMs = duration) }
+            }
+
+            ComposerAction.OnRemoveVoice -> {
+                if (_uiState.value.isSubmitting) return
+                removeVoice()
+            }
         }
     }
 
@@ -307,13 +380,18 @@ class ComposerViewModel @Inject constructor(
         }
     }
 
-    private fun send() {
+    private fun send(renderedPath: String? = null) {
         val state = _uiState.value
-        if (!state.canSend) return
+        if (!state.canSend) {
+            renderedPath?.let { File(it).delete() }
+            return
+        }
         _uiState.update { it.copy(isSubmitting = true) }
 
         val draft = PostDraft(
-            imagePath = state.imagePath,
+            // Có khung/dấu: gửi ảnh đã vẽ; giờ chụp vẫn đọc từ ảnh gốc
+            imagePath = renderedPath ?: state.imagePath,
+            captureSourcePath = state.imagePath.takeIf { renderedPath != null },
             caption = state.caption.trim().ifEmpty { null },
             audience = state.audience,
             recipientId = state.directRecipient?.id,
@@ -322,12 +400,21 @@ class ComposerViewModel @Inject constructor(
             // Hẹn giờ chỉ có nghĩa với bài public
             publishDelay = if (state.audience == Audience.PUBLIC) state.publishDelay else PublishDelay.NOW,
             // Chọn "Việt Nam" thì không lưu cả toạ độ gốc
-            exactLocation = deviceLocation.takeIf { !state.isLandmarkMode && state.locationLevel != LocationLevel.COUNTRY }
+            exactLocation = deviceLocation.takeIf { !state.isLandmarkMode && state.locationLevel != LocationLevel.COUNTRY },
+            audioPath = state.voicePath?.takeIf { state.voiceDurationMs != null },
+            audioDurationMs = state.voiceDurationMs.takeIf { state.voicePath != null }
         )
 
         viewModelScope.launch {
-            posts.createPost(draft).fold(
-                onSuccess = { sendEffect(ComposerEffect.PostSent) },
+            val result = posts.createPost(draft)
+            // createPost đã chép ảnh vào hàng đợi riêng; bản vẽ tạm không cần nữa (lỗi thì lần gửi sau vẽ lại)
+            renderedPath?.let { File(it).delete() }
+            result.fold(
+                onSuccess = {
+                    // Hàng đợi đã có bản sao riêng. Nếu lưu thất bại thì giữ bản gốc để thử lại.
+                    removeVoice()
+                    sendEffect(ComposerEffect.PostSent)
+                },
                 onFailure = { error ->
                     _uiState.update { it.copy(isSubmitting = false) }
                     sendEffect(ComposerEffect.ShowMessage(error.message ?: "Không gửi được bài, thử lại sau"))

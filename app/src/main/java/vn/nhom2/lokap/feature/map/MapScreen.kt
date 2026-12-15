@@ -158,7 +158,13 @@ sealed interface MapAction {
 }
 
 sealed interface MapEffect {
-    data class NavigateToRegionAlbum(val level: String, val code: String) : MapEffect
+    /** Mở album với đúng bộ lọc đang chọn trên bản đồ (null = Tất cả / mọi bạn bè). */
+    data class NavigateToRegionAlbum(
+        val level: String,
+        val code: String,
+        val filter: String? = null,
+        val friendId: String? = null
+    ) : MapEffect
     data class NavigateToLandmark(val landmarkId: String) : MapEffect
     data class NavigateToPostDetail(val postId: String) : MapEffect
 }
@@ -286,9 +292,18 @@ class MapViewModel @Inject constructor(
             }
 
             is MapAction.OnOpenRegionAlbumClick -> {
+                val state = _uiState.value
                 _uiState.update { it.copy(selectedRegionPreview = null) }
                 viewModelScope.launch {
-                    _effect.send(MapEffect.NavigateToRegionAlbum(action.level, action.code))
+                    // Album giữ bộ lọc của bản đồ: đang xem ảnh của riêng B thì album cũng chỉ có ảnh của B
+                    _effect.send(
+                        MapEffect.NavigateToRegionAlbum(
+                            level = action.level,
+                            code = action.code,
+                            filter = state.audienceFilter.takeIf { it != MapAudienceFilter.ALL }?.name,
+                            friendId = state.selectedFriendId.takeIf { state.audienceFilter == MapAudienceFilter.FRIENDS }
+                        )
+                    )
                 }
             }
 
@@ -412,10 +427,14 @@ class MapViewModel @Inject constructor(
         val zoom = state.camera.zoom
 
         val countablePosts = filteredPosts()
-        val filteredBubbles = mapBubblesFromPosts(countablePosts, zoom, friendIds)
-        // Lọc Bạn bè: chỉ địa danh có ảnh của bạn; còn lại hiện cả địa danh chưa có ảnh (mời người đầu tiên)
-        val catalog = if (state.audienceFilter == MapAudienceFilter.FRIENDS) emptyList() else cachedLandmarks
-        val countedLandmarks = landmarksForMap(catalog, countablePosts, posts.now())
+        // Không vẽ lại địa danh ẩn thành bong bóng địa điểm ở mức zoom đường phố.
+        val activeIds = cachedLandmarks.mapTo(HashSet()) { it.id }
+        val bubblePosts = if (zoom < 13f) countablePosts else countablePosts.filter {
+            it.location.landmarkId == null || it.location.landmarkId in activeIds
+        }
+        val filteredBubbles = mapBubblesFromPosts(bubblePosts, zoom, friendIds)
+        val countedLandmarks = landmarksForMap(cachedLandmarks, countablePosts, posts.now())
+            .filter { state.audienceFilter != MapAudienceFilter.FRIENDS || it.postCount > 0 }
 
         val latSpan = 12.0 / Math.pow(2.0, (zoom - 5f).toDouble())
         val lngSpan = 10.0 / Math.pow(2.0, (zoom - 5f).toDouble())
@@ -467,14 +486,13 @@ fun NavGraphBuilder.mapScreen(navController: NavController) {
             paneEntry
                 ?.takeIf { entry -> entry.destination.hasRoute<Route.RegionAlbum>() }
                 ?.toRoute<Route.RegionAlbum>()
-                ?.let { album -> albumPaneKey(album.level, album.code) }
+                ?.let(::albumPaneKey)
         } else {
             null
         }
         // Rời Expanded khi đang mở album: album mở toàn màn bằng NavController ngoài
         PaneHandoffEffect(expanded = wc.isExpanded, paneNav = paneNav, selectedKey = albumKey) { key ->
-            val (level, code) = key.split('|', limit = 2)
-            navController.navigateSingleTop(Route.RegionAlbum(level = level, code = code))
+            navController.navigateSingleTop(albumFromPaneKey(key))
         }
 
         Row(modifier = Modifier.fillMaxSize()) {
@@ -493,14 +511,14 @@ fun NavGraphBuilder.mapScreen(navController: NavController) {
                     )
             ) {
                 MapRoute(
-                    onNavigateToRegionAlbum = { level, code ->
+                    onNavigateToRegionAlbum = { album ->
                         if (wc.isExpanded) {
-                            // Đang mở đúng album này thì giữ nguyên, không dựng lại
-                            if (albumPaneKey(level, code) != albumKey) {
-                                paneNav.openInPane(Route.RegionAlbum(level = level, code = code))
+                            // Đang mở đúng album này (cùng bộ lọc) thì giữ nguyên, không dựng lại
+                            if (albumPaneKey(album) != albumKey) {
+                                paneNav.openInPane(album)
                             }
                         } else {
-                            navController.navigateSingleTop(Route.RegionAlbum(level = level, code = code))
+                            navController.navigateSingleTop(album)
                         }
                     },
                     onNavigateToLandmark = { landmarkId ->
@@ -560,12 +578,23 @@ fun NavGraphBuilder.mapScreen(navController: NavController) {
     }
 }
 
-/** Khoá album trong khung phải: "level|code". */
-private fun albumPaneKey(level: String, code: String): String = "$level|$code"
+/** Khoá album trong khung phải: "level|code|filter|friendId". */
+private fun albumPaneKey(album: Route.RegionAlbum): String =
+    listOf(album.level, album.code, album.filter.orEmpty(), album.friendId.orEmpty()).joinToString("|")
+
+private fun albumFromPaneKey(key: String): Route.RegionAlbum {
+    val parts = key.split('|', limit = 4)
+    return Route.RegionAlbum(
+        level = parts[0],
+        code = parts.getOrElse(1) { "" },
+        filter = parts.getOrNull(2)?.ifEmpty { null },
+        friendId = parts.getOrNull(3)?.ifEmpty { null }
+    )
+}
 
 @Composable
 fun MapRoute(
-    onNavigateToRegionAlbum: (level: String, code: String) -> Unit,
+    onNavigateToRegionAlbum: (album: Route.RegionAlbum) -> Unit,
     onNavigateToLandmark: (landmarkId: String) -> Unit,
     onNavigateToPostDetail: (postId: String) -> Unit,
     onNavigateToTab: (MainTab) -> Unit = {},
@@ -585,7 +614,9 @@ fun MapRoute(
     LaunchedEffect(viewModel) {
         viewModel.effect.collect { effect ->
             when (effect) {
-                is MapEffect.NavigateToRegionAlbum -> navigateToRegionAlbum(effect.level, effect.code)
+                is MapEffect.NavigateToRegionAlbum -> navigateToRegionAlbum(
+                    Route.RegionAlbum(effect.level, effect.code, effect.filter, effect.friendId)
+                )
                 is MapEffect.NavigateToLandmark -> navigateToLandmark(effect.landmarkId)
                 is MapEffect.NavigateToPostDetail -> navigateToPostDetail(effect.postId)
             }

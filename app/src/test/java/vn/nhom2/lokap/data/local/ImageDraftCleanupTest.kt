@@ -33,6 +33,21 @@ class ImageDraftCleanupTest {
         assertEquals("keep", other.readText())
     }
 
+    @Test fun `dang xuat don voice nhap cua app nhung giu tep khac`() {
+        val cache = temporaryFolder.newFolder("cache")
+        val voice = cache.resolve("voice").apply { mkdirs() }
+        val name = "${java.util.UUID.randomUUID()}.m4a"
+        val clip = voice.resolve(name).apply { writeText("draft") }
+        val music = voice.resolve("music.m4a").apply { writeText("keep") }
+        val outside = cache.resolve(name).apply { writeText("keep") }
+
+        deleteImageDrafts(cache)
+
+        assertFalse(clip.exists())
+        assertTrue(music.exists())
+        assertTrue(outside.exists())
+    }
+
     @Test fun `thu muc rong hoac chua co van chay`() {
         deleteImageDrafts(temporaryFolder.newFolder("empty"))
         deleteImageDrafts(temporaryFolder.root.resolve("missing"))

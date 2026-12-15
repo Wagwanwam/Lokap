@@ -1,6 +1,8 @@
 package vn.nhom2.lokap.feature.auth.setup
 
 import kotlinx.serialization.Serializable
+import vn.nhom2.lokap.feature.auth.AuthValidators
+
 @Serializable
 data object SetupProfileRoute
 
@@ -18,6 +20,7 @@ data class SetupProfileUiState(
     val displayName: String = "",
     val username: String = "",
     val birthYear: Int? = null,
+    val turnedThirteen: Boolean = false,
     val homeProvince: String = "",
     val bio: String = "",
     val displayNameTouched: Boolean = false,
@@ -35,6 +38,9 @@ data class SetupProfileUiState(
     val profileUnavailable: Boolean = false,
     val isReloadingProfile: Boolean = false
 ) {
+    val needsBirthdayConfirmation: Boolean
+        get() = birthYear == AuthValidators.yearTurningThirteen
+
     val isFormValid: Boolean
         get() = displayName.trim().length in 2..30 &&
             displayNameError == null &&
@@ -43,6 +49,7 @@ data class SetupProfileUiState(
             // Bắt buộc năm sinh (kiểm tra đủ 13 tuổi); rules cũng bắt buộc khi tạo hồ sơ riêng
             birthYear != null &&
             birthYearError == null &&
+            (!needsBirthdayConfirmation || turnedThirteen) &&
             bioError == null &&
             !isSubmitting
 }
@@ -52,6 +59,7 @@ sealed interface SetupProfileAction {
     data class DisplayNameChanged(val value: String) : SetupProfileAction
     data class UsernameChanged(val value: String) : SetupProfileAction
     data class BirthYearChanged(val year: Int?) : SetupProfileAction
+    data class ConfirmBirthday(val confirmed: Boolean) : SetupProfileAction
     data class HomeProvinceChanged(val province: String) : SetupProfileAction
     data object ToggleProvincePicker : SetupProfileAction
     data class BioChanged(val bio: String) : SetupProfileAction

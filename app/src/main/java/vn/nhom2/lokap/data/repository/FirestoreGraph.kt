@@ -116,23 +116,14 @@ class FirestoreGraph @Inject constructor(
     fun otherUser(friendship: DocumentSnapshot, me: String): String? =
         (friendship.get(Fs.PAIR_USERS) as? List<*>)?.filterIsInstance<String>()?.firstOrNull { it != me }
 
-    /** Huỷ kết bạn / chặn: bỏ [other] khỏi bài của mình và bỏ mình khỏi bài của [other]. */
+    /** Sau khi ngắt quan hệ chỉ còn quyền đọc bài của mình. Phía kia tự dọn khi làm mới. */
     suspend fun detachViewers(me: String, other: String) {
+        prefs.reconciledFingerprint = null
         val mine = db.collection(Fs.POSTS)
             .whereEqualTo(Fs.AUTHOR_ID, me)
             .whereArrayContains(Fs.VIEWER_IDS, other)
-            .get().await().documents
-        // Rules chỉ cho đọc bài đang active của người khác → truy vấn phải có điều kiện status
-        val theirs = db.collection(Fs.POSTS)
-            .whereEqualTo(Fs.AUTHOR_ID, other)
-            .whereArrayContains(Fs.VIEWER_IDS, me)
-            .whereEqualTo(Fs.STATUS, Fs.ACTIVE)
-            .get().await().documents
-        commitUpdates(
-            mine.map { it.reference to mapOf(Fs.VIEWER_IDS to FieldValue.arrayRemove(other)) } +
-                theirs.map { it.reference to mapOf(Fs.VIEWER_IDS to FieldValue.arrayRemove(me)) }
-        )
-        prefs.reconciledFingerprint = null
+            .get(Source.SERVER).await().documents
+        commitUpdates(mine.map { it.reference to mapOf(Fs.VIEWER_IDS to FieldValue.arrayRemove(other)) })
     }
 
     internal suspend fun reconcileMyPosts(me: User, friends: Friends) {

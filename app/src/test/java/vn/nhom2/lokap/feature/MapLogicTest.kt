@@ -456,7 +456,7 @@ class MapLogicTest {
 
     @Test
     fun `dia danh chi hien bai gan dung dia danh`() = runTest(dispatcher) {
-        val vm = landmarkVm("lm_cau_rong")
+        val vm = landmarkVm("lm_cau_rong", FakeLandmarkRepository(SampleData.landmarks))
         advanceUntilIdle()
         val posts = vm.uiState.value.posts
         assertTrue(posts.isNotEmpty())

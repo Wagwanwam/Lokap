@@ -533,9 +533,9 @@ fun SettingsScreen(
                     SettingsItemRow(
                         icon = Icons.AutoMirrored.Rounded.Logout,
                         iconTint = colors.error,
-                        title = "Đăng xuất",
+                        title = if (uiState.isLoggingOut) "Đang đăng xuất…" else "Đăng xuất",
                         titleColor = colors.error,
-                        onClick = { onAction(SettingsAction.OpenLogoutDialog) }
+                        onClick = if (uiState.isLoggingOut) null else ({ onAction(SettingsAction.OpenLogoutDialog) })
                     )
 
                     SettingsItemRow(
@@ -1035,6 +1035,8 @@ fun SettingsScreen(
 
     if (uiState.showLogoutDialog) {
         LogoutConfirmDialog(
+            pendingSends = uiState.logoutPendingSends,
+            pendingDeletes = uiState.logoutPendingDeletes,
             onDismiss = { onAction(SettingsAction.DismissLogoutDialog) },
             onConfirm = { onAction(SettingsAction.ConfirmLogout) }
         )
@@ -1280,12 +1282,21 @@ private fun BlockedUserItemRow(
     }
 }
 
+/** Dòng cảnh báo trong hộp thoại Đăng xuất (rỗng khi không còn gì dở). */
+internal fun logoutPendingNotes(pendingSends: Int, pendingDeletes: Int): List<String> = buildList {
+    if (pendingDeletes > 0) add("$pendingDeletes ảnh chưa xoá xong trên máy chủ. Lokap xoá tiếp khi bạn đăng nhập lại tài khoản này.")
+    if (pendingSends > 0) add("$pendingSends ảnh chưa gửi sẽ bị huỷ.")
+}
+
 @Composable
 private fun LogoutConfirmDialog(
+    pendingSends: Int,
+    pendingDeletes: Int,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
     val colors = LokapTheme.colors
+    val notes = logoutPendingNotes(pendingSends, pendingDeletes)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
@@ -1296,6 +1307,9 @@ private fun LogoutConfirmDialog(
                 text = "Đăng xuất khỏi Lokap?",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
+        },
+        text = if (notes.isEmpty()) null else {
+            { Text(notes.joinToString("\n"), style = MaterialTheme.typography.bodyMedium) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {

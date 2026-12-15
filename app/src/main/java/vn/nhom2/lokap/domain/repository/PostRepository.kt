@@ -2,6 +2,7 @@ package vn.nhom2.lokap.domain.repository
 
 import java.time.Instant
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import vn.nhom2.lokap.domain.model.Audience
 import vn.nhom2.lokap.domain.model.Landmark
 import vn.nhom2.lokap.domain.model.Post
@@ -20,8 +21,21 @@ data class PostDraft(
     val publishDelay: PublishDelay,
     val recipientId: String? = null,
     /** Toạ độ GPS gốc: chỉ tác giả đọc được (posts/{id}/private/location), null khi chọn "Việt Nam". */
-    val exactLocation: DeviceLocation? = null
+    val exactLocation: DeviceLocation? = null,
+    /** Voice tự ghi (file .m4a trên máy) và độ dài; null = bài không có voice. */
+    val audioPath: String? = null,
+    val audioDurationMs: Long? = null,
+    /**
+     * Ảnh gốc khi [imagePath] là bản đã vẽ khung/dấu (ảnh vẽ lại không còn EXIF): đọc giờ chụp từ ảnh gốc.
+     * null = [imagePath] chính là ảnh gốc.
+     */
+    val captureSourcePath: String? = null
 )
+
+/** Việc còn dở trên máy, hỏi trước khi đăng xuất. */
+data class UnsyncedPosts(val pendingSends: Int = 0, val pendingDeletes: Int = 0) {
+    val isEmpty: Boolean get() = pendingSends == 0 && pendingDeletes == 0
+}
 
 interface PostRepository {
     /** Feed Bạn bè: bài của mình (gồm bài đang gửi), của bạn bè, bài riêng gửi mình. Mới nhất trước. */
@@ -35,6 +49,12 @@ interface PostRepository {
      * Tải cùng [refreshFeeds]; tab Bạn bè trộn với [friendFeed] (Bản đồ, Album chỉ dùng [friendFeed]).
      */
     val friendReposts: Flow<List<Post>>
+
+    /**
+     * Mọi bài của chính mình đang có trên máy, kể cả bài đã rời [friendFeed] (feed chỉ giữ 50 bài mới nhất).
+     * Bản đồ và Album vùng dùng để không làm mất ảnh cũ của mình.
+     */
+    val ownPosts: Flow<List<Post>> get() = flowOf(emptyList())
 
     /** Tab "Đã lưu" ở Hồ sơ (bản Firestore chưa có collection nên trả rỗng). */
     val savedPosts: Flow<List<Post>>
@@ -71,9 +91,18 @@ interface PostRepository {
 
     suspend fun retrySend(postId: String)
 
+    /** Số bài đang chờ gửi / chờ xoá trên máy (hộp thoại Đăng xuất). */
+    suspend fun unsyncedPosts(): UnsyncedPosts = UnsyncedPosts()
+
+    /** Trước khi đăng xuất: thử xoá nốt các bài đang chờ xoá khi còn mạng. Không ném lỗi. */
+    suspend fun flushPendingDeletes() {}
+
     suspend fun updateCaption(postId: String, caption: String?): Result<Unit>
 
     suspend fun deletePost(postId: String): Result<Unit>
+
+    /** Trả về false nếu bài đã xóa, nhưng dịch vụ ảnh chưa xác nhận dọn tệp. */
+    suspend fun deletePostAndCheckImage(postId: String): Result<Boolean> = deletePost(postId).map { true }
 
     /**
      * Ảnh của địa danh: bài public gắn [landmarkId] đã tải về máy (gồm bài của mình và bài bạn bè đang hẹn giờ).

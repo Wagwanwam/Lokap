@@ -683,7 +683,7 @@ private fun AttachPostSheet(posts: List<Post>, busy: Boolean, onAction: (Landmar
                 if (busy) CircularProgressIndicator(color = colors.primary, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
             }
             if (posts.isEmpty()) {
-                EmptyState(title = "Chưa có ảnh công khai")
+                EmptyState(title = "Chưa có ảnh công khai cùng tỉnh có thể gắn")
             } else {
                 LazyVerticalGrid(
                     columns = PhotoGridCells,

@@ -1,5 +1,7 @@
 package vn.nhom2.lokap.data.local
 
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -54,8 +56,14 @@ data class PostEntity(
     /** Toạ độ gốc chờ ghi vào posts/{id}/private/location; xoá khỏi máy sau khi gửi xong. */
     val pendingExactLat: Double? = null,
     val pendingExactLng: Double? = null,
-    val pendingAccuracyM: Float? = null
+    val pendingAccuracyM: Float? = null,
+    /** Voice kèm ảnh: file trên máy (đang gửi), URL Cloudinary (đã gửi) và độ dài. */
+    val localAudioPath: String? = null,
+    val remoteAudioUrl: String? = null,
+    val audioDurationMs: Long? = null
 )
+
+data class PendingDelete(val id: String, val authorId: String)
 
 @Dao
 interface PostDao {
@@ -82,13 +90,34 @@ interface PostDao {
     )
     fun observeByRegion(code: String, ward: Boolean): Flow<List<PostEntity>>
 
-    /** Bài công khai của người khác trong vùng không còn trên server (xoá, ẩn, đổi chỗ) thì bỏ khỏi máy. */
+    /** Chỉ đối soát cửa sổ PUBLIC đã tải đủ từ server. Không động tới ảnh đang gửi hoặc hẹn giờ. */
     @Query(
-        "DELETE FROM posts WHERE audience = 'PUBLIC' AND sendState = 'SENT' AND authorId != :me " +
-            "AND inFriendFeed = 0 AND inPublicFeed = 0 AND landmarkId IS NULL AND id NOT IN (:keepIds) AND " +
+        "SELECT id FROM posts WHERE audience = 'PUBLIC' AND sendState = 'SENT' AND authorId != :me " +
+            "AND publicVisibleAt <= :cutoff AND " +
             "((:ward = 0 AND provinceCode = :code) OR (:ward = 1 AND wardCode = :code))"
     )
-    suspend fun deleteStaleByRegion(code: String, ward: Boolean, me: String, keepIds: List<String>)
+    suspend fun publishedRegionIds(code: String, ward: Boolean, me: String, cutoff: Long): List<String>
+
+    @Query("DELETE FROM posts WHERE id IN (:ids) AND sendState = 'SENT'")
+    suspend fun deleteSentByIds(ids: List<String>)
+
+    @Transaction
+    suspend fun deleteStaleByRegion(code: String, ward: Boolean, me: String, cutoff: Long, keepIds: List<String>) {
+        // Một bài gắn địa danh có thể vẫn còn cờ feed cũ dù server đã xoá. Không giữ chỉ vì các cờ đó.
+        // Chia nhỏ để album lớn không chạm giới hạn số tham số của SQLite.
+        val stale = publishedRegionIds(code, ward, me, cutoff) - keepIds.toSet()
+        stale.chunked(500).forEach { deleteSentByIds(it) }
+    }
+
+    @Query("SELECT id FROM posts WHERE authorId = :authorId AND sendState = 'SENT' AND createdAt < :before")
+    suspend fun sentIdsByAuthorBefore(authorId: String, before: Long): List<String>
+
+    /** Đã có đủ lịch sử bài của mình: bài gửi trước [before] mà server không còn thì bỏ (chia nhỏ theo giới hạn SQLite). */
+    @Transaction
+    suspend fun deleteStaleOwnPosts(authorId: String, before: Long, keepIds: List<String>) {
+        val stale = sentIdsByAuthorBefore(authorId, before) - keepIds.toSet()
+        stale.chunked(500).forEach { deleteSentByIds(it) }
+    }
 
     @Query("SELECT * FROM posts WHERE id = :id")
     suspend fun getById(id: String): PostEntity?
@@ -107,8 +136,26 @@ interface PostDao {
     @Query("SELECT localImagePath FROM posts WHERE localImagePath IS NOT NULL")
     suspend fun localImagePaths(): List<String>
 
+    /** File voice tạm còn được bài nào dùng (cùng thư mục với ảnh tạm). */
+    @Query("SELECT localAudioPath FROM posts WHERE localAudioPath IS NOT NULL")
+    suspend fun localAudioPaths(): List<String>
+
     @Query("SELECT id FROM posts WHERE authorId = :authorId AND sendState = 'DELETING'")
     suspend fun pendingDeletes(authorId: String): List<String>
+
+    @Query("SELECT id, authorId FROM posts WHERE sendState = 'DELETING'")
+    suspend fun allPendingDeletes(): List<PendingDelete>
+
+    @Query("SELECT COUNT(*) FROM posts WHERE authorId = :authorId AND sendState IN ('PENDING', 'FAILED')")
+    suspend fun unsentCount(authorId: String): Int
+
+    /** File voice của bài chờ gửi đã mất: bỏ đường dẫn, giữ độ dài để biết bài từng có voice. */
+    @Query("UPDATE posts SET localAudioPath = NULL WHERE id = :id AND sendState = 'PENDING' AND remoteAudioUrl IS NULL")
+    suspend fun markVoiceLost(id: String)
+
+    /** Người dùng chọn gửi lại sau khi mất voice: gửi ảnh không kèm voice. */
+    @Query("UPDATE posts SET audioDurationMs = NULL, localAudioPath = NULL WHERE id = :id AND sendState = 'FAILED'")
+    suspend fun dropVoice(id: String)
 
     @Upsert
     suspend fun upsert(item: PostEntity)
@@ -149,10 +196,12 @@ interface PostDao {
     @Query(
         "UPDATE posts SET sendState = 'SENT', imagePath = :publicId, remoteImageUrl = :url, " +
             "publicVisibleAt = COALESCE(:visibleAt, publicVisibleAt), localImagePath = NULL, " +
-            "pendingExactLat = NULL, pendingExactLng = NULL, pendingAccuracyM = NULL " +
+            "pendingExactLat = NULL, pendingExactLng = NULL, pendingAccuracyM = NULL, " +
+            "remoteAudioUrl = :audioUrl, localAudioPath = NULL, " +
+            "audioDurationMs = CASE WHEN :audioUrl IS NULL THEN NULL ELSE audioDurationMs END " +
             "WHERE id = :id AND sendState = 'PENDING'"
     )
-    suspend fun markSent(id: String, publicId: String, url: String?, visibleAt: Long?)
+    suspend fun markSent(id: String, publicId: String, url: String?, visibleAt: Long?, audioUrl: String?)
 
     @Query("UPDATE posts SET sendState = :state WHERE id = :id")
     suspend fun updateSendState(id: String, state: String)
@@ -171,15 +220,12 @@ interface PostDao {
     )
     suspend fun deleteStaleByAuthor(authorId: String, keepIds: List<String>)
 
-    /**
-     * Bài của người khác không còn gắn địa danh trên server (bị gỡ, xoá, ẩn) thì bỏ khỏi máy.
-     * Giữ bài của mình và bài đang nằm trong feed (feed tự làm mới các bài đó).
-     */
+    /** Ảnh hẹn giờ chưa thuộc kết quả truy vấn công khai. */
     @Query(
         "DELETE FROM posts WHERE landmarkId = :landmarkId AND sendState = 'SENT' AND authorId != :me " +
-            "AND inFriendFeed = 0 AND inPublicFeed = 0 AND id NOT IN (:keepIds)"
+            "AND audience = 'PUBLIC' AND publicVisibleAt <= :cutoff AND id NOT IN (:keepIds)"
     )
-    suspend fun deleteStaleByLandmark(landmarkId: String, me: String, keepIds: List<String>)
+    suspend fun deleteStaleByLandmark(landmarkId: String, me: String, cutoff: Long, keepIds: List<String>)
 
     @Query("DELETE FROM posts WHERE id = :id AND sendState = 'SENT'")
     suspend fun deleteSentById(id: String)
@@ -195,7 +241,18 @@ interface PostDao {
 }
 
 // v2: chuyển sang Firestore + Cloudinary (đổi cột ảnh, thêm toạ độ chờ gửi). Cache nên xoá bảng cũ là đủ.
-@Database(entities = [PostEntity::class], version = 2, exportSchema = false)
+// v3: voice kèm ảnh. Thêm cột (không xoá bảng) để giữ bài đang chờ gửi.
+@Database(entities = [PostEntity::class], version = 3, exportSchema = false)
 abstract class LokapDatabase : RoomDatabase() {
     abstract fun postDao(): PostDao
+
+    companion object {
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE posts ADD COLUMN localAudioPath TEXT")
+                db.execSQL("ALTER TABLE posts ADD COLUMN remoteAudioUrl TEXT")
+                db.execSQL("ALTER TABLE posts ADD COLUMN audioDurationMs INTEGER")
+            }
+        }
+    }
 }

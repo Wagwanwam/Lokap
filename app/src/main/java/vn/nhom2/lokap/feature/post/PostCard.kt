@@ -1,5 +1,6 @@
 package vn.nhom2.lokap.feature.post
 
+import vn.nhom2.lokap.core.designsystem.component.VoicePlayButton
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -236,6 +237,16 @@ fun PostCard(
                             .align(Alignment.Center)
                             .size(72.dp)
                             .scale(heartScale)
+                    )
+                }
+                // Voice kèm ảnh: chạm để nghe (không tự phát khi lướt)
+                val audio = post.audioUrl
+                val audioMs = post.audioDurationMs
+                if (audio != null && audioMs != null) {
+                    VoicePlayButton(
+                        source = audio,
+                        durationMs = audioMs,
+                        modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
                     )
                 }
             }

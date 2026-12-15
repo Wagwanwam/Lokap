@@ -106,6 +106,14 @@ class PostDetailLogicTest {
         assertFalse(vm.uiState.value.isLoading)
     }
 
+    @Test fun editCaptionNeverSplitsEmoji() {
+        val vm = detail("p_04")
+        vm.onAction(PostDetailAction.OnOpenEditCaption)
+        val prefix = "đ".repeat(44)
+        vm.onAction(PostDetailAction.OnChangeCaptionInput(prefix + "😀"))
+        assertEquals(prefix, vm.uiState.value.editCaptionInput)
+    }
+
     @Test
     fun `sua loi nhan toi da 45 ky tu, luu thi cap nhat bai`() {
         val vm = detail("p_04")

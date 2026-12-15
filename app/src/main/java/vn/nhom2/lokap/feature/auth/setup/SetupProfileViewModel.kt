@@ -76,9 +76,14 @@ class SetupProfileViewModel @Inject constructor(
                 _uiState.update { state ->
                     state.copy(
                         birthYear = action.year,
+                        turnedThirteen = state.turnedThirteen && action.year == state.birthYear,
                         birthYearError = action.year?.let(AuthValidators::validateBirthYear)
                     )
                 }
+            }
+
+            is SetupProfileAction.ConfirmBirthday -> {
+                _uiState.update { it.copy(turnedThirteen = it.needsBirthdayConfirmation && action.confirmed) }
             }
 
             is SetupProfileAction.HomeProvinceChanged -> {
@@ -237,6 +242,7 @@ class SetupProfileViewModel @Inject constructor(
                     avatarUrl = current.selectedAvatarUrl,
                     bio = current.bio,
                     birthYear = current.birthYear,
+                    turnedThirteen = current.turnedThirteen,
                     // Ô quê quán chọn theo tên trong ProvinceCatalog (34 tỉnh mới) → lưu mã tỉnh
                     homeProvinceCode = ProvinceCatalog.allProvinces.firstOrNull { it.name == current.homeProvince }?.code
                 )

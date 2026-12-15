@@ -78,12 +78,20 @@ service cloud.firestore {
     }
 
     function validPrivateProfile(d) {
-      return d.keys().hasOnly(['email', 'birthYear', 'homeProvinceCode', 'defaultLocationLevel',
+      return d.keys().hasOnly(['email', 'birthYear', 'turnedThirteen', 'homeProvinceCode', 'defaultLocationLevel',
                                'notifyNewPhotos', 'notifyReactions', 'notifyMessages', 'notifyFriendRequests', 'showOnline'])
-        && (!('showOnline' in d) || d.showOnline is bool)
-        && (!('birthYear' in d) || d.birthYear == null
-            || (d.birthYear is int && d.birthYear >= 1900 && d.birthYear <= request.time.year() - 13))
+        && d.get('showOnline', true) is bool && d.get('notifyNewPhotos', true) is bool
+        && d.get('notifyReactions', true) is bool && d.get('notifyMessages', true) is bool
+        && d.get('notifyFriendRequests', true) is bool && d.get('turnedThirteen', false) is bool
         && (!('defaultLocationLevel' in d) || d.defaultLocationLevel in ['PLACE', 'WARD', 'PROVINCE', 'COUNTRY']);
+    }
+
+    // Chỉ hỏi xác nhận đã qua sinh nhật lần thứ 13 ở năm biên, không lưu ngày/tháng sinh.
+    function ageConfirmed(d) {
+      let cutoff = (request.time + duration.value(7, 'h')).year() - 13;
+      let year = d.get('birthYear', null);
+      return year is int && year >= 1920
+        && (year < cutoff || (year == cutoff && d.get('turnedThirteen', false) == true));
     }
 
     // Một dấu riêng cho mỗi người thực hiện, không công khai ID bạn vừa thêm/xoá.
@@ -138,6 +146,7 @@ service cloud.firestore {
         && request.resource.data.friendCount == 0
         && request.resource.data.createdAt == request.time
         && !exists(docPath('deletedAccounts', userId))
+        && ageConfirmed(getAfter(/databases/$(database)/documents/users/$(userId)/private/profile).data)
         && getAfter(docPath('usernames', request.resource.data.username)).data.uid == userId;
       allow update: if verified() && changedKeys().hasOnly(['friendCount']) && validCountChange(userId);
       // Đổi username phải nhả tên cũ trong cùng lệnh ghi (không giữ chỗ nhiều tên).
@@ -154,16 +163,22 @@ service cloud.firestore {
 
       // Email, năm sinh, cài đặt: chỉ chủ tài khoản
       match /private/{docId} {
-        allow read, delete: if signedIn() && uid() == userId;
-        // Năm sinh bắt buộc khi tạo (đủ 13 tuổi, validPrivateProfile kiểm). Tài khoản cũ chưa có năm sinh
-        // vẫn sửa cài đặt được, nhưng không ai xoá năm sinh đã có về null.
+        allow read: if signedIn() && uid() == userId;
+        allow delete: if signedIn() && uid() == userId
+          && (docId != 'profile' || !existsAfter(docPath('users', userId)));
+        // Chỉ tài khoản có sẵn hồ sơ công khai mới được tạo riêng phần cài đặt bị thiếu.
+        // Tạo hồ sơ mới yêu cầu cả hai tài liệu, cùng lệnh ghi.
         allow create: if verified() && uid() == userId && docId == 'profile'
           && validPrivateProfile(request.resource.data)
-          && request.resource.data.get('birthYear', null) is int;
+          && existsAfter(docPath('users', userId))
+          && (ageConfirmed(request.resource.data)
+              || (hasProfile() && request.resource.data.keys().hasOnly([
+                  'defaultLocationLevel', 'notifyNewPhotos', 'notifyReactions',
+                  'notifyMessages', 'notifyFriendRequests', 'showOnline'
+              ])));
         allow update: if verified() && uid() == userId && docId == 'profile'
           && validPrivateProfile(request.resource.data)
-          && (request.resource.data.get('birthYear', null) is int
-              || request.resource.data.get('birthYear', null) == resource.data.get('birthYear', null));
+          && (!changedKeys().hasAny(['birthYear', 'turnedThirteen']) || ageConfirmed(request.resource.data));
       }
 
       // Hạn mức tạo địa danh: tối đa 5 địa danh trong 24 giờ kể từ địa danh đầu của đợt. Mỗi lần tạo địa danh
@@ -326,25 +341,38 @@ service cloud.firestore {
       return verified() && uid() in members && areFriends(members[0], members[1])
         && !blockedEitherWay(members[0], members[1]);
     }
+    // Sau khi kết bạn lại, viewerIds có thể còn tên từ lần kết bạn cũ.
+    function friendAtPublication(p) {
+      let pair = sortedPair(uid(), p.authorId);
+      let link = docPath('friendships', pair[0] + '_' + pair[1]);
+      return exists(link) && get(link).data.status == 'accepted'
+        && (get(link).data.get('acceptedAt', null) == null || p.createdAt >= get(link).data.acceptedAt);
+    }
+    // Dấu thời gian tạo bài bắt buộc bằng giờ máy chủ, không sửa được. Với đăng ngay,
+    // hai dấu thời gian trùng nhau ngay cả khi luồng đọc bắt đầu trước lúc bài được tạo.
+    function published(p) {
+      return p.audience == 'public' && (p.publicVisibleAt <= request.time
+        || (p.delayDays == 0 && p.publicVisibleAt is timestamp && p.publicVisibleAt == p.createdAt));
+    }
+    function visiblePost(p) {
+      return signedIn() && (p.authorId == uid() || (
+        p.status == 'active' && !blockedEitherWay(uid(), p.authorId)
+        && (published(p)
+          || (uid() in p.viewerIds && friendAtPublication(p)))
+      ));
+    }
     function readablePost(id) {
-      let p = get(docPath('posts', id)).data;
-      return signedIn() && (p.authorId == uid() || (p.status == 'active'
-        && ((uid() in p.viewerIds && areFriends(uid(), p.authorId)) || (p.audience == 'public' && p.publicVisibleAt <= request.time))))
-        && !blockedEitherWay(uid(), p.authorId);
+      return visiblePost(get(docPath('posts', id)).data);
     }
     function textBody(text) { return text is string && text.size() > 0 && text.size() <= 1000; }
-    // Tin nhắn trả lời ảnh (thanh "Gửi tin nhắn…" dưới ảnh): bản chụp phải khớp bài gốc mà người gửi xem được,
-    // và ảnh là của 1 trong 2 người trong cuộc trò chuyện.
+    // Tin chỉ tham chiếu bài. Ảnh và chú thích phải đọc lại theo quyền hiện tại.
     function validPhotoReply(d, members) {
       return !('replyTo' in d) || (
-        d.replyTo is map
-        && d.replyTo.keys().hasOnly(['postId', 'authorId', 'imageUrl', 'caption', 'takenAt'])
-        && d.replyTo.postId is string && readablePost(d.replyTo.postId)
-        && d.replyTo.authorId in members
+        d.replyTo is map && d.replyTo.keys().hasOnly(['postId', 'authorId'])
+        && d.replyTo.postId is string && d.replyTo.authorId in members
+        && readablePost(d.replyTo.postId)
         && d.replyTo.authorId == get(docPath('posts', d.replyTo.postId)).data.authorId
-        && d.replyTo.imageUrl == get(docPath('posts', d.replyTo.postId)).data.imageUrl
-        && d.replyTo.get('caption', null) == get(docPath('posts', d.replyTo.postId)).data.get('caption', null)
-        && d.replyTo.takenAt == get(docPath('posts', d.replyTo.postId)).data.takenAt
+        && getAfter(docPath('posts', d.replyTo.postId)).data.status == 'active'
       );
     }
 
@@ -377,6 +405,11 @@ service cloud.firestore {
         allow update: if chatWritable(id) && resource.data.senderId == uid()
           && changedKeys().hasOnly(['body', 'updatedAt']) && textBody(request.resource.data.body)
           && request.resource.data.updatedAt == request.time;
+        // Tác giả ảnh thu hồi được phần ảnh của mình, kể cả tin cũ sau khi hủy bạn.
+        // Nội dung lời nhắn, người gửi và thời gian phải giữ nguyên.
+        allow update: if verified() && chatMember(id)
+          && resource.data.replyTo.authorId == uid()
+          && changedKeys().hasOnly(['replyTo']) && !('replyTo' in request.resource.data);
         allow delete: if verified() && chatMember(id) && resource.data.senderId == uid();
       }
     }
@@ -407,7 +440,7 @@ service cloud.firestore {
     // hiện ở feed bạn bè và tab "Đăng lại" trong Hồ sơ. Tác giả xoá được khi xoá bài.
     function repostablePost(id) {
       let p = get(docPath('posts', id)).data;
-      return p.audience == 'public' && p.status == 'active' && p.publicVisibleAt <= request.time
+      return p.status == 'active' && published(p)
         && p.authorId != uid() && !blockedEitherWay(uid(), p.authorId);
     }
     match /posts/{postId}/reposts/{reposterId} {
@@ -443,6 +476,12 @@ service cloud.firestore {
         && request.resource.data.presetId is string && request.resource.data.presetId.size() <= 50
         && (request.resource.data.customWallpaperUri == null || (request.resource.data.customWallpaperUri is string && request.resource.data.customWallpaperUri.size() <= 2000))
         && request.resource.data.wallpaperAlignment in ['CENTER', 'TOP', 'BOTTOM'];
+    }
+    // Dọn thông báo đã phát sinh ở hộp thư khác trước khi xóa Firebase Auth.
+    // Chỉ mở sau khi xóa hẳn hồ sơ, không cấp quyền cho tài khoản đang hoạt động.
+    match /{path=**}/notifications/{notificationId} {
+      allow list, delete: if signedIn() && resource.data.actorId == uid()
+        && !hasProfile() && exists(docPath('deletedAccounts', uid()));
     }
     match /users/{userId}/notifications/{notificationId} {
       function validSource(d) {
@@ -517,6 +556,9 @@ service cloud.firestore {
       // Người nhận xoá được mọi thông báo. Người gửi xoá được thông báo tin nhắn của mình khi xoá chính tin đó
       // trong cùng lệnh ghi; xoá id không còn tồn tại thì không làm gì nên cho qua.
       allow delete: if signedIn() && (uid() == userId || resource == null
+        || (resource.data.type == 'NEW_POST' && resource.data.actorId == uid()
+            && get(docPath('posts', resource.data.postId)).data.authorId == uid()
+            && !existsAfter(docPath('posts', resource.data.postId)))
         || (resource.data.type == 'NEW_MESSAGE' && resource.data.actorId == uid()
             && !existsAfter(/databases/$(database)/documents/conversations/$(resource.data.conversationId)/messages/$(resource.data.sourceId))));
       allow create: if verified() && hasProfile() && userId != uid()
@@ -528,6 +570,13 @@ service cloud.firestore {
             || hiddenNotice(request.resource.data));
       allow update: if verified() && uid() == userId && changedKeys().hasOnly(['isRead'])
         && request.resource.data.isRead is bool;
+      // Gửi lại sau thu hồi: chỉ làm mới đúng dòng của cặp trong lệnh tạo lời mời mới.
+      // Giữ nguyên ID và createTime để biên nhận push vẫn chống gửi trùng.
+      allow update: if verified() && hasProfile() && userId != uid()
+        && resource.data.type == 'FRIEND_REQUEST' && resource.data.actorId == uid()
+        && changedKeys().hasOnly(['createdAt', 'isRead'])
+        && request.resource.data.createdAt == request.time && request.resource.data.isRead == false
+        && !blockedEitherWay(uid(), userId) && friendRequest(request.resource.data);
     }
 
     // ------------------------------------------------------------------ landmarks
@@ -603,18 +652,6 @@ service cloud.firestore {
 
     match /posts/{postId} {
 
-      // Luật hiển thị: tác giả; hoặc bài đang active và (có tên trong viewerIds = bạn bè / người nhận,
-      // hoặc bài public đã tới giờ hiện theo giờ server).
-      function canRead() {
-        return signedIn() && (
-          resource.data.authorId == uid()
-          || (resource.data.status == 'active' && (
-                uid() in resource.data.viewerIds
-                || (resource.data.audience == 'public' && resource.data.publicVisibleAt <= request.time)
-             ))
-        );
-      }
-
       function validLocation(d) {
         return d.locationLevel in ['place', 'ward', 'province', 'country']
           && ((d.locationLevel == 'country'
@@ -663,12 +700,22 @@ service cloud.firestore {
               && d.provinceCode == get(docPath('landmarks', d.landmarkId)).data.provinceCode);
       }
 
+      // Voice kèm ảnh (tuỳ chọn): cùng folder + public_id với ảnh nhưng ở video/upload (Cloudinary để audio
+      // ở loại video), ≤ 30 giây. URL và độ dài luôn đi cùng nhau; authorUpdate không cho đổi sau khi đăng.
+      function validAudio(d) {
+        return (!('audioUrl' in d) && !('audioDurationMs' in d))
+          || (d.audioUrl is string
+              && d.audioUrl.matches('^https://res[.]cloudinary[.]com/[A-Za-z0-9_-]+/video/upload/(v[0-9]+/)?'
+                   + d.imagePublicId + '[.][A-Za-z0-9]{2,5}$')
+              && d.audioDurationMs is int && d.audioDurationMs >= 1 && d.audioDurationMs <= 30000);
+      }
+
       function validNewPost(d) {
         return d.keys().hasOnly(['authorId', 'author', 'imageUrl', 'imagePublicId', 'caption', 'audience',
                                  'viewerIds', 'recipientId', 'locationLevel', 'provinceCode', 'provinceName',
                                  'wardCode', 'wardName', 'placeId', 'placeName', 'landmarkId',
                                  'displayLat', 'displayLng', 'delayDays', 'publicVisibleAt', 'takenAt',
-                                 'createdAt', 'status', 'reactions', 'reportCount'])
+                                 'createdAt', 'status', 'reactions', 'reportCount', 'audioUrl', 'audioDurationMs'])
           && d.authorId == uid()
           && authorMatchesProfile(d.author)
           // Ảnh gắn với chính bài này: public_id kết thúc bằng postId (app tải lên với public_id = postId),
@@ -679,6 +726,7 @@ service cloud.firestore {
           && d.imageUrl.matches('^https://res[.]cloudinary[.]com/[A-Za-z0-9_-]+/image/upload/(v[0-9]+/)?'
                + d.imagePublicId + '[.][A-Za-z0-9]{2,5}$')
           && (d.caption == null || (d.caption is string && d.caption.size() <= 45))
+          && validAudio(d)
           && validAudience(d)
           && validLocation(d)
           && validLandmarkTag(d)
@@ -706,6 +754,47 @@ service cloud.firestore {
               || authorMatchesProfile(request.resource.data.author));
       }
 
+      // Cùng nguồn với ProvinceCatalog.kt. Chỉ kiểm tra khi gỡ địa danh, tránh hồi quy bài cũ.
+      function atProvinceCenter(d) {
+        let centers = {
+          'ha-noi': [21.0285, 105.8542],
+          'hue': [16.4637, 107.5909],
+          'hai-phong': [20.8449, 106.6881],
+          'da-nang': [16.0544, 108.2022],
+          'tp-ho-chi-minh': [10.7769, 106.7009],
+          'can-tho': [10.0452, 105.7469],
+          'lai-chau': [22.3864, 103.4703],
+          'dien-bien': [21.3860, 103.0230],
+          'son-la': [21.3256, 103.9188],
+          'lang-son': [21.8537, 106.7615],
+          'quang-ninh': [20.9599, 107.0425],
+          'thanh-hoa': [19.8067, 105.7852],
+          'nghe-an': [18.6796, 105.6813],
+          'ha-tinh': [18.3559, 105.8877],
+          'cao-bang': [22.6663, 106.2522],
+          'tuyen-quang': [21.8236, 105.2142],
+          'lao-cai': [22.4856, 103.9707],
+          'thai-nguyen': [21.5942, 105.8482],
+          'phu-tho': [21.3227, 105.4019],
+          'bac-ninh': [21.1861, 106.0763],
+          'hung-yen': [20.6464, 106.0511],
+          'ninh-binh': [20.2506, 105.9745],
+          'quang-tri': [16.8163, 107.1003],
+          'quang-ngai': [15.1214, 108.8044],
+          'gia-lai': [13.9833, 108.0000],
+          'khanh-hoa': [12.2388, 109.1967],
+          'lam-dong': [11.9404, 108.4583],
+          'dak-lak': [12.6667, 108.0500],
+          'dong-nai': [10.9574, 106.8427],
+          'tay-ninh': [11.3352, 106.1099],
+          'vinh-long': [10.2537, 105.9722],
+          'dong-thap': [10.4598, 105.6326],
+          'ca-mau': [9.1768, 105.1524],
+          'an-giang': [10.3864, 105.4352]
+        };
+        return centers.get(d.provinceCode, []) == [d.displayLat, d.displayLng];
+      }
+
       // Tác giả gắn bài public đã gửi vào địa danh (đổi vị trí sang điểm của địa danh) hoặc gỡ ra
       function authorLandmarkUpdate() {
         let d = request.resource.data;
@@ -715,7 +804,7 @@ service cloud.firestore {
                                     'wardName', 'placeId', 'placeName', 'displayLat', 'displayLng'])
           && d.provinceCode == resource.data.provinceCode
           && ((d.landmarkId == null && resource.data.get('landmarkId', null) != null
-                && d.locationLevel == 'province' && validLocation(d)
+                && d.locationLevel == 'province' && validLocation(d) && atProvinceCenter(d)
                 && d.get('wardCode', null) == null && d.get('wardName', null) == null
                 && d.get('placeId', null) == null && d.get('placeName', null) == null)
               || (d.landmarkId is string && validLocation(d) && validLandmarkTag(d)));
@@ -755,11 +844,9 @@ service cloud.firestore {
 
       // get bài không tồn tại → trả "không có" thay vì lỗi quyền (app phân biệt được bài đã xoá)
       allow get: if signedIn() && (resource == null || readablePost(postId));
-      // Truy vấn bảng tin có nhiều tác giả. Rules của list không gọi được get() theo từng bài (tác giả khác nhau),
-      // nên không kiểm được "còn là bạn" và "bị chặn" như allow get: người có tên trong viewerIds (kể cả do tác giả
-      // tự ghi tên người lạ) và người bị chặn vẫn lấy được bài qua truy vấn. App lọc lại bằng FeedVisibility
-      // (bạn bè + feedExclusions); thông báo NEW_POST, mở bài, cảm xúc, bình luận, báo cáo đều kiểm đủ.
-      allow list: if canRead();
+      // Chỉ chấp nhận truy vấn chứng minh được quyền với từng tác giả (authorId == / in).
+      // viewerIds cũ không còn đủ quyền sau khi chặn, hủy bạn hoặc kết bạn lại.
+      allow list: if visiblePost(resource.data);
       allow create: if verified() && hasProfile() && validNewPost(request.resource.data);
       allow update: if verified()
         && ((resource.data.authorId == uid() && changedKeys().hasOnly(['status'])

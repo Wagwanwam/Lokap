@@ -74,6 +74,53 @@ test('prefix deletes follow next_cursor until Cloudinary reports no partial resu
     [['lokap/posts/alice/', null], ['lokap/posts/alice/', 'c1']]);
 });
 
+test('audio (Cloudinary resource type video) is deleted through the video/upload endpoint', async () => {
+  const { calls, fetch } = fakeFetch([
+    { status: 200, body: { deleted: { 'lokap/posts/alice/p1': 'deleted' } } },
+    { status: 200, body: { deleted: { a: 'deleted' }, partial: false } }
+  ]);
+  const admin = createCloudinaryAdmin(CONFIG, { fetch });
+  assert.equal(await admin.deleteByPublicIds(['lokap/posts/alice/p1'], 'video'), 1);
+  assert.equal(await admin.deleteByPrefix('lokap/posts/alice/', 'video'), 1);
+  for (const { url } of calls) {
+    assert.equal(`${url.origin}${url.pathname}`, 'https://api.cloudinary.com/v1_1/demo-cloud/resources/video/upload');
+  }
+  await assert.rejects(admin.deleteByPrefix('lokap/posts/alice/', 'raw'), /resource type/);
+});
+
+test('HTTP 200 must acknowledge every requested asset even when deleting voice', async () => {
+  const deleted = { a: 'deleted', b: 'not_found' };
+  for (const body of [
+    { deleted: { a: 'deleted' } }, { deleted: {} }, { deleted, partial: true, next_cursor: 'more' },
+    { deleted, next_cursor: 'more' }, { deleted: { a: 'deleted', b: 'error' } }
+  ]) {
+    const { fetch } = fakeFetch([{ status: 200, body }]);
+    await assert.rejects(createCloudinaryAdmin(CONFIG, { fetch }).deleteByPublicIds(['a', 'b'], 'video'),
+      /Cloudinary delete response/);
+  }
+});
+
+test('malformed or failed HTTP 200 deletion never reports success or leaks identifiers', async () => {
+  for (const body of [
+    null, {}, { deleted: [] }, { deleted: null }, { deleted: {}, error: { message: 'private-id' } },
+    { deleted: { 'private-id': 'failed' } }, { deleted: {}, partial: 'false' }
+  ]) {
+    const { fetch } = fakeFetch([{ status: 200, body }]);
+    await assert.rejects(createCloudinaryAdmin(CONFIG, { fetch }).deleteByPrefix('private-id/', 'video'),
+      { message: 'Invalid Cloudinary delete response' });
+  }
+});
+
+test('a partial prefix response needs a usable cursor, but an empty complete page is valid', async () => {
+  for (const next_cursor of [undefined, '', '  ', 123]) {
+    const { fetch } = fakeFetch([{ status: 200, body: { deleted: {}, partial: true, next_cursor } }]);
+    await assert.rejects(createCloudinaryAdmin(CONFIG, { fetch }).deleteByPrefix('lokap/posts/alice/'),
+      /Incomplete Cloudinary prefix/);
+  }
+  const { fetch } = fakeFetch([{ status: 200, body: { deleted: {}, partial: false } }]);
+  assert.equal(await createCloudinaryAdmin(CONFIG, { fetch }).deleteByPrefix('lokap/posts/alice/'), 0);
+});
+
 test('an HTTP error throws with the status only', async () => {
   const { fetch } = fakeFetch([{ status: 401, body: { error: { message: 'Invalid api_key for lokap/posts/alice/a1' } } }]);
   const admin = createCloudinaryAdmin(CONFIG, { fetch });

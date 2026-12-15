@@ -32,7 +32,8 @@ data class ProfileDraft(
     val avatarUrl: String?,
     val bio: String = "",
     val birthYear: Int? = null,
-    val homeProvinceCode: String? = null
+    val homeProvinceCode: String? = null,
+    val turnedThirteen: Boolean = false
 )
 
 interface AuthRepository {
@@ -89,6 +90,9 @@ interface AuthRepository {
 
     /** Xoá tài khoản và toàn bộ dữ liệu trên Firestore (không hoàn tác). */
     suspend fun deleteAccount(): Result<Unit>
+
+    /** Cảnh báo dọn dữ liệu chưa hoàn tất của lần xóa thành công vừa rồi. */
+    val deletionWarning: String? get() = null
 
     /** Tài khoản đang đăng nhập xác thực lại bằng gì trước việc nhạy cảm (xoá tài khoản). */
     fun reauthMethod(): ReauthMethod = ReauthMethod.PASSWORD

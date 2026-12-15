@@ -88,6 +88,23 @@ class BusinessQaTest {
         assertEquals("Hiện Online sau khi mở lại", false, settings().uiState.value.isOnlineStatusVisible)
     }
 
+    @Test fun thirteenthBirthdayNeedsConfirmationAndEditingYearClearsIt() {
+        val vm = SetupProfileViewModel(FakeAuthRepository())
+        vm.onAction(SetupProfileAction.DisplayNameChanged("QA Tester"))
+        vm.onAction(SetupProfileAction.UsernameChanged("qa_tester"))
+        val year = vn.nhom2.lokap.feature.auth.AuthValidators.yearTurningThirteen
+        vm.onAction(SetupProfileAction.BirthYearChanged(year))
+        assertTrue(vm.uiState.value.needsBirthdayConfirmation)
+        assertFalse(vm.uiState.value.isFormValid)
+        vm.onAction(SetupProfileAction.ConfirmBirthday(true))
+        assertTrue(vm.uiState.value.isFormValid)
+        vm.onAction(SetupProfileAction.BirthYearChanged(year + 1))
+        assertFalse(vm.uiState.value.isFormValid)
+        vm.onAction(SetupProfileAction.BirthYearChanged(year))
+        assertFalse(vm.uiState.value.turnedThirteen)
+        assertFalse(vm.uiState.value.isFormValid)
+    }
+
     @Test fun clearedBirthYearMatchesBlank() {
         val vm = SetupProfileViewModel(FakeAuthRepository())
         vm.onAction(SetupProfileAction.DisplayNameChanged("QA Tester"))

@@ -294,8 +294,21 @@ class SettingsRegressionTest {
         assertEquals(AuthStoreException.NetworkError().message, vm.uiState.value.deleteAccountError)
     }
 
+    @Test fun `xoa tai khoan bao canh bao tep anh truoc khi dieu huong`() = runTest(dispatcher) {
+        val warning = "Chưa xác nhận xóa tệp ảnh"
+        val vm = settings(auth = DeleteAuth(ReauthMethod.PASSWORD, deletionWarning = warning))
+        vm.onAction(SettingsAction.OpenDeleteAccountDialog)
+        vm.onAction(SettingsAction.ChangeDeleteConfirmText("XOÁ"))
+        vm.onAction(SettingsAction.ChangeDeletePassword(FakeAuthRepository.FAKE_PASSWORD))
+        vm.onAction(SettingsAction.ConfirmDeleteAccount)
+        assertFalse(vm.uiState.value.showDeleteAccountDialog)
+        assertEquals(SettingsEffect.ShowMessage(warning), vm.effects.first())
+        assertEquals(SettingsEffect.NavigateToLogin, vm.effects.first())
+    }
+
     private class DeleteAuth(
         private val method: ReauthMethod,
+        override val deletionWarning: String? = null,
         private val deleteResult: Result<Unit> = Result.success(Unit),
         private val base: FakeAuthRepository = FakeAuthRepository()
     ) : AuthRepository by base {

@@ -20,7 +20,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import vn.nhom2.lokap.core.navigation.Route
 import vn.nhom2.lokap.data.location.ProvinceCatalog
-import vn.nhom2.lokap.domain.model.landmarksFromPosts
+import vn.nhom2.lokap.domain.model.PostSendState
+import vn.nhom2.lokap.domain.model.Audience
+import vn.nhom2.lokap.domain.model.landmarksForMap
+import vn.nhom2.lokap.domain.repository.LandmarkRepository
 import vn.nhom2.lokap.domain.repository.MessagingRepository
 import vn.nhom2.lokap.domain.model.FriendStatus
 import vn.nhom2.lokap.domain.model.MapBubble
@@ -47,7 +50,8 @@ class ProfileViewModel @Inject constructor(
     private val auth: AuthRepository,
     private val messages: MessagingRepository,
     private val social: SocialRepository,
-    private val posts: PostRepository
+    private val posts: PostRepository,
+    private val landmarks: LandmarkRepository
 ) : ViewModel() {
 
     private val routeUserId: String? = runCatching {
@@ -112,6 +116,7 @@ class ProfileViewModel @Inject constructor(
                 posts.refreshUserPosts(targetId).onFailure { e -> _uiState.update { it.copy(isOffline = e.isOffline) } }
             }
 
+            launch { landmarks.refresh(force = false) }
             val userFlow: Flow<User?> = if (isMe) auth.currentUser else flowOf(otherUser)
             combine(
                 posts.observeUserPosts(targetId),
@@ -122,12 +127,15 @@ class ProfileViewModel @Inject constructor(
                 posts.observeRepostedPosts(targetId).onStart { emit(emptyList()) }
             ) { userPosts, graph, user, saved, reposted ->
                 Snapshot(userPosts, graph, user, saved, reposted)
-            }.collect { snap ->
+            }.combine(landmarks.landmarks) { snap, active -> snap to active }.collect { (snap, active) ->
                 val user = snap.user ?: return@collect // đã đăng xuất
                 val provinces = ProvinceCatalog.allProvinces
                 val provinceByCode = provinces.associateBy { it.code }
 
-                val postsByProvince = snap.userPosts
+                val published = snap.userPosts.filter {
+                    it.sendState == PostSendState.SENT && it.audience != Audience.DIRECT
+                }
+                val postsByProvince = published
                     .mapNotNull { post -> post.location.provinceCode?.let(provinceByCode::get)?.let { it to post } }
                     .groupBy({ it.first }, { it.second })
 
@@ -164,8 +172,8 @@ class ProfileViewModel @Inject constructor(
                         savedPosts = snap.saved,
                         repostedPosts = snap.reposted,
                         visitedProvinces = visitedProvinces,
-                        mapBubbles = provinceBubbles(snap.userPosts, provinces),
-                        landmarks = landmarksFromPosts(snap.userPosts),
+                        mapBubbles = provinceBubbles(published, provinces),
+                        landmarks = landmarksForMap(active, published, posts.now()).filter { it.postCount > 0 },
                         mapCamera = if (prev.isLoading) initialCamera else prev.mapCamera
                     )
                 }

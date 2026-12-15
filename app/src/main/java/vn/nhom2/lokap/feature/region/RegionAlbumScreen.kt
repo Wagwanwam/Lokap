@@ -66,7 +66,12 @@ private const val REGION_SERVER_PAGE = 60L
 enum class RegionAudienceFilter(val label: String) {
     ALL("Tất cả"),
     FRIENDS("Bạn bè"),
-    PUBLIC("Public")
+    PUBLIC("Public");
+
+    companion object {
+        /** Tên bộ lọc của Bản đồ (MapAudienceFilter) → bộ lọc album; lạ / null = Tất cả. */
+        fun fromRoute(name: String?): RegionAudienceFilter = entries.firstOrNull { it.name == name } ?: ALL
+    }
 }
 
 data class RegionAlbumUiState(
@@ -77,6 +82,9 @@ data class RegionAlbumUiState(
     val isLoadingMore: Boolean = false,
     val errorMessage: String? = null,
     val filter: RegionAudienceFilter = RegionAudienceFilter.ALL,
+    /** Lọc Bạn bè của riêng một người (mở từ Bản đồ đang chọn người bạn đó). */
+    val friendId: String? = null,
+    val friendName: String? = null,
     val displayedPosts: List<Post> = emptyList(),
     val totalPostCount: Int = 0,
     val canLoadMore: Boolean = false,
@@ -111,16 +119,22 @@ class RegionAlbumViewModel @Inject constructor(
     }.getOrElse {
         Route.RegionAlbum(
             level = savedStateHandle["level"] ?: "PROVINCE",
-            code = savedStateHandle["code"] ?: ""
+            code = savedStateHandle["code"] ?: "",
+            filter = savedStateHandle["filter"],
+            friendId = savedStateHandle["friendId"]
         )
     }
+    private val initialFilter = RegionAudienceFilter.fromRoute(routeArgs.filter)
 
     private val _uiState = MutableStateFlow(
         RegionAlbumUiState(
             level = routeArgs.level,
             code = routeArgs.code,
             regionName = ProvinceCatalog.findByCode(routeArgs.code)?.name ?: "Khu vực",
-            isLoading = true
+            isLoading = true,
+            // Giữ bộ lọc của Bản đồ: đang xem ảnh của riêng B thì album cũng chỉ có ảnh của B
+            filter = initialFilter,
+            friendId = routeArgs.friendId?.takeIf { initialFilter == RegionAudienceFilter.FRIENDS }
         )
     )
     val uiState: StateFlow<RegionAlbumUiState> = _uiState.asStateFlow()
@@ -160,9 +174,14 @@ class RegionAlbumViewModel @Inject constructor(
                 posts.observeRegionPosts(routeArgs.level, routeArgs.code),
                 social.graph
             ) { visible, region, graph ->
-                (visible + region).distinctBy { it.id } to graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys
-            }.collectLatest { (base, friends) ->
+                Triple((visible + region).distinctBy { it.id }, graph.statuses.filterValues { it == FriendStatus.FRIENDS }.keys, graph.users)
+            }.collectLatest { (base, friends, users) ->
                 friendIds = friends
+                _uiState.value.friendId?.let { id ->
+                    val name = users[id]?.displayName?.ifBlank { null }
+                        ?: base.firstOrNull { it.author.id == id }?.author?.displayName
+                    _uiState.update { it.copy(friendName = name ?: it.friendName) }
+                }
 
                 allRegionPosts = base
                     .filter { it.location.level != LocationLevel.COUNTRY }
@@ -177,7 +196,7 @@ class RegionAlbumViewModel @Inject constructor(
                 val location = allRegionPosts.firstOrNull()?.location
                 val name = if (routeArgs.level.equals("WARD", true)) location?.wardName else location?.provinceName
                 _uiState.update { it.copy(regionName = name ?: it.regionName) }
-                applyFilterAndPagination(resetPage = true)
+                applyFilterAndPagination(resetPage = false)
             }
         }
     }
@@ -185,7 +204,8 @@ class RegionAlbumViewModel @Inject constructor(
     fun onAction(action: RegionAlbumAction) {
         when (action) {
             is RegionAlbumAction.OnFilterSelected -> {
-                _uiState.update { it.copy(filter = action.filter) }
+                // Chọn lại nhóm thì bỏ lọc theo một người bạn
+                _uiState.update { it.copy(filter = action.filter, friendId = null, friendName = null) }
                 applyFilterAndPagination(resetPage = true)
             }
 
@@ -242,6 +262,7 @@ class RegionAlbumViewModel @Inject constructor(
     private fun applyFilterAndPagination(resetPage: Boolean) {
         if (resetPage) currentPage = 1
         val currentFilter = _uiState.value.filter
+        val friendId = _uiState.value.friendId
         val myId = auth.currentUser.value?.id
 
         val filtered = allRegionPosts.filter { post ->
@@ -249,7 +270,8 @@ class RegionAlbumViewModel @Inject constructor(
                 RegionAudienceFilter.ALL -> true
                 // Vòng bạn bè gồm cả bài của chính mình
                 RegionAudienceFilter.FRIENDS ->
-                    post.author.id == myId || post.author.id in friendIds
+                    (post.author.id == myId || post.author.id in friendIds) &&
+                        (friendId == null || post.author.id == friendId)
                 RegionAudienceFilter.PUBLIC -> post.audience == Audience.PUBLIC &&
                     (post.publicVisibleAt == null || !post.publicVisibleAt.isAfter(posts.now()))
             }
@@ -437,9 +459,16 @@ fun RegionAlbumScreen(
                                     RegionAudienceFilter.entries.forEach { filter ->
                                         GlassChip(
                                             label = filter.label,
-                                            selected = uiState.filter == filter,
+                                            selected = uiState.filter == filter && uiState.friendId == null,
                                             onClick = { onAction(RegionAlbumAction.OnFilterSelected(filter)) }
                                         )
+                                        // Mở từ Bản đồ đang lọc một người bạn: chip tên người đó, chạm "Bạn bè" để xem mọi bạn
+                                        if (filter == RegionAudienceFilter.FRIENDS && uiState.friendId != null) {
+                                            GlassChip(
+                                                label = uiState.friendName ?: "Một người bạn",
+                                                selected = true
+                                            )
+                                        }
                                     }
                                     Spacer(modifier = Modifier.weight(1f))
                                     Text(

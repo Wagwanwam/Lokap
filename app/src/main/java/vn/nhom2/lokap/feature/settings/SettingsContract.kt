@@ -32,6 +32,11 @@ data class SettingsUiState(
     val hasCameraPermission: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val showLogoutDialog: Boolean = false,
+    /** Ảnh đang chờ gửi (sẽ huỷ) và đang chờ xoá (xoá tiếp khi đăng nhập lại) lúc mở hộp thoại Đăng xuất. */
+    val logoutPendingSends: Int = 0,
+    val logoutPendingDeletes: Int = 0,
+    /** Đã bấm Đăng xuất, đang chờ xoá nốt bài (tối đa vài giây): chặn bấm lần hai. */
+    val isLoggingOut: Boolean = false,
     val showDeleteAccountDialog: Boolean = false,
     val deleteConfirmTextInput: String = "",
     /** Xoá tài khoản phải xác thực lại ngay trước đó: mật khẩu, hoặc chọn lại tài khoản Google. */

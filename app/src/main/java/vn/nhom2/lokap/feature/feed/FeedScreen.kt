@@ -85,6 +85,7 @@ import vn.nhom2.lokap.core.navigation.navigateSingleTop
 import vn.nhom2.lokap.core.navigation.navigateToTab
 import vn.nhom2.lokap.domain.model.*
 import vn.nhom2.lokap.feature.post.CommentCountButton
+import vn.nhom2.lokap.core.designsystem.component.VoicePlayButton
 import vn.nhom2.lokap.feature.post.PhotoMessageBar
 import vn.nhom2.lokap.feature.post.PostCard
 import vn.nhom2.lokap.feature.post.PostCommentsSheet
@@ -630,6 +631,7 @@ private fun FriendsVerticalPager(
         val post = posts[page]
         LocketFriendPageItem(
             post = post,
+            isCurrentPage = page == pagerState.currentPage,
             now = state.now,
             canMessage = state.canMessage(post),
             messageDraft = state.messageDrafts[post.id].orEmpty(),
@@ -652,6 +654,7 @@ private fun FriendsVerticalPager(
 @Composable
 private fun LocketFriendPageItem(
     post: Post,
+    isCurrentPage: Boolean,
     now: java.time.Instant,
     canMessage: Boolean,
     messageDraft: String,
@@ -812,10 +815,13 @@ private fun LocketFriendPageItem(
                 }
             }
 
+            val audio = post.audioUrl
+            val duration = post.audioDurationMs
             if (!post.caption.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .padding(bottom = if (audio != null && duration != null) 48.dp else 0.dp)
                         .padding(spacing.md)
                         .clip(shapes.pill)
                         .background(colors.background.copy(alpha = 0.78f))
@@ -879,8 +885,16 @@ private fun LocketFriendPageItem(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.error
                             )
+                            // File ghi âm chờ gửi đã mất: nói rõ trước khi Thử lại gửi ảnh không kèm ghi âm
+                            if (post.voiceLost) {
+                                Text(
+                                    text = "Mất ghi âm",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary
+                                )
+                            }
                             PinkButton(
-                                text = "Thử lại",
+                                text = if (post.voiceLost) "Gửi không kèm ghi âm" else "Thử lại",
                                 leadingIcon = Icons.Rounded.Refresh,
                                 onClick = { onAction(FeedAction.OnRetrySendPost(post.id)) }
                             )
@@ -889,6 +903,14 @@ private fun LocketFriendPageItem(
                 }
 
                 PostSendState.SENT -> Unit
+            }
+            // Pager giữ sẵn trang liền kề. Bỏ nút khỏi composition khi chuyển trang để dừng phát ngay.
+            if (isCurrentPage && audio != null && duration != null) {
+                VoicePlayButton(
+                    source = audio,
+                    durationMs = duration,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
+                )
             }
         }
 

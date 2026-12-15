@@ -63,6 +63,7 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): LokapDatabase =
         Room.databaseBuilder(context, LokapDatabase::class.java, "lokap.db")
+            .addMigrations(LokapDatabase.MIGRATION_2_3)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
 

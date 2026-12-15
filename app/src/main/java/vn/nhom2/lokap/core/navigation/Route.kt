@@ -28,7 +28,14 @@ sealed interface Route {
     data object Map : Route
 
     @Serializable
-    data class RegionAlbum(val level: String, val code: String) : Route
+    data class RegionAlbum(
+        val level: String,
+        val code: String,
+        /** Bộ lọc đang chọn ở Bản đồ (ALL / FRIENDS / PUBLIC); null = Tất cả. */
+        val filter: String? = null,
+        /** Đang lọc ảnh của riêng một người bạn ở Bản đồ. */
+        val friendId: String? = null
+    ) : Route
 
     @Serializable
     data class Landmark(val id: String) : Route

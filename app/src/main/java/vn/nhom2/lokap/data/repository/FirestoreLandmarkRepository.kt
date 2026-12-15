@@ -12,6 +12,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import vn.nhom2.lokap.data.local.RefreshThrottles
+import vn.nhom2.lokap.data.local.ReportedPostStore
 import vn.nhom2.lokap.data.remote.Fs
 import vn.nhom2.lokap.data.remote.isPermissionDenied
 import vn.nhom2.lokap.data.remote.toAppException
@@ -40,20 +42,24 @@ import vn.nhom2.lokap.domain.repository.LandmarkRepository.Companion.NAME_MAX_LE
 class FirestoreLandmarkRepository @Inject constructor(
     private val dbLazy: dagger.Lazy<FirebaseFirestore>,
     private val auth: AuthRepository,
-    private val refreshThrottles: RefreshThrottles
+    private val refreshThrottles: RefreshThrottles,
+    private val reports: ReportedPostStore
 ) : LandmarkRepository {
 
     private val db: FirebaseFirestore get() = dbLazy.get()
     private val collection get() = db.collection(Fs.LANDMARKS)
     private val cache = MutableStateFlow<Map<String, Landmark>>(emptyMap())
 
-    override val landmarks: Flow<List<Landmark>> = cache.map { it.values.sortedBy { lm -> lm.name } }
+    // Danh mục công khai dùng chung, nhưng danh sách ẩn phụ thuộc tài khoản hiện tại.
+    private val visible = combine(cache, auth.currentUser) { all, user ->
+        if (user == null) emptyMap() else all - reports.landmarkIds(user.id)
+    }
+    override val landmarks: Flow<List<Landmark>> = visible.map { it.values.sortedBy { lm -> lm.name } }
 
-    override fun observeLandmark(id: String): Flow<Landmark?> = cache.map { it[id] }.distinctUntilChanged()
+    override fun observeLandmark(id: String): Flow<Landmark?> = visible.map { it[id] }.distinctUntilChanged()
 
-    // Mỗi lần mở Bản đồ đều gọi; danh mục giống nhau cho mọi tài khoản, thêm/ẩn địa danh đã sửa thẳng vào cache
     override suspend fun refresh(force: Boolean): Result<Unit> =
-        refreshThrottles.landmarks.run(CATALOG_THROTTLE_KEY, force) { refreshCatalog() }
+        refreshThrottles.landmarks.run(auth.currentUser.value?.id.orEmpty(), force) { refreshCatalog() }
 
     private suspend fun refreshCatalog(): Result<Unit> = appCall {
         requireSignedIn()
@@ -90,9 +96,14 @@ class FirestoreLandmarkRepository @Inject constructor(
         }
 
         // Cùng tên ở gần đó (VietMap có thể trả 2 mã cho cùng một chỗ) → dùng địa danh có sẵn
-        cache.value.values.firstOrNull { it.isDuplicateOf(name, place.lat, place.lng) }?.let { return@appCall it }
+        val reported = reports.landmarkIds(me)
+        cache.value.values.firstOrNull { it.isDuplicateOf(name, place.lat, place.lng) }?.let {
+            if (it.id in reported) throw AppException("Bạn đã báo cáo địa danh này")
+            return@appCall it
+        }
 
         val ref = collection.document(landmarkIdFor(place.id.ifBlank { "$name@${place.lat},${place.lng}" }))
+        if (ref.id in reported) throw AppException("Bạn đã báo cáo địa danh này")
         val data = mapOf(
             Fs.NAME to name,
             Fs.SEARCH_NAME to Fs.searchKey(name).take(120),
@@ -195,7 +206,8 @@ class FirestoreLandmarkRepository @Inject constructor(
             }
             null
         }.await()
-        // Đã báo cáo thì không hiện địa danh này nữa trên máy mình
+        // Chỉ ghi sau transaction thành công. Các lần tải sau vẫn lọc theo tài khoản.
+        reports.addLandmark(me, id)
         cache.update { it - id }
     }
 
@@ -243,7 +255,6 @@ class FirestoreLandmarkRepository @Inject constructor(
 
     companion object {
         private const val CATALOG_LIMIT = 500L
-        private const val CATALOG_THROTTLE_KEY = "catalog"
         private const val QUOTA = "quota"
         private const val QUOTA_LANDMARKS = "landmarks"
         private const val WINDOW_START = "windowStart"
