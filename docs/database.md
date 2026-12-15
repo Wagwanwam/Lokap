@@ -287,3 +287,34 @@ Trong phần này, `T` là `trips/{tripId}`, `J` là `T/tenures/{joinId}`. Mọi
 - Đọc danh sách grants của lần vào hiện tại, sau đó đọc trực tiếp từng ảnh. Rules xét lại tác giả, trạng thái, chặn, phiên bản và mục đích. Không dùng giờ EXIF để phân quyền. App bỏ snapshot từ cache và không lưu ảnh nhóm vào bộ đệm Coil.
 - Chỉ gửi bản JPEG đã xử lý qua `/api/sign-trip-upload`, đường dẫn `lokap/trips/{tripId}/{mediaId}`, cấm ghi đè. Ký thất bại thì dừng. Ảnh không tạo post hoặc thông báo. URL Cloudinary công khai có thể được dùng bên ngoài sau khi rút quyền. Chưa có cơ chế xoá tệp mồ côi hoặc thu hồi URL. Chỉ dùng ảnh giả trong môi trường thử được phép.
 - Kiểm thử bằng `firebase/tests/collab.rules.test.js`, `firebase/functions/test/sign-trip-upload.test.js` và [kịch bản trên điện thoại](kiem-thu/collab-chuyen-di.md).
+
+## Thành phố đổi thay · phần 4a (15/12/2026)
+
+Tư liệu ảnh cũ của địa danh. Rules ở khu THÀNH PHỐ, test ở `firebase/tests/city.rules.test.js`.
+
+| Đường dẫn | Trường và luật |
+| --- | --- |
+| `reviewers/{uid}` | Tạo tay trên Firebase Console. Mỗi người chỉ `get` được document của chính mình; app dùng để hiện nút "Duyệt tư liệu". |
+| `landmarks/{landmarkId}/history/{historyId}` | `landmarkId, authorId, author{username, displayName, avatarUrl}, imageUrl, imagePublicId (lokap/history/<uid>/<historyId>), yearKind (exact, approx, range, unknown), yearFrom, yearTo, angle, story, originalAuthor, source, edition (original, restored, colorized), allowReshoot, status (pending, needs_info, approved, withdrawn), version, reviewedVersion, reviewNote, reviewedBy, reviewedAt, submittedAt, updatedAt, withdrawnBy, withdrawReason`. Không có trường vị trí nào. `historyId` là UUID bỏ gạch (32 ký tự hex) và cũng là public_id của ảnh. |
+| `landmarks/{landmarkId}/history/{historyId}/historyReports/{uid}` | `landmarkId, historyId, reason, createdAt`. Báo sai tư liệu đã duyệt: mỗi người một phiếu, không báo tư liệu của mình, không tự ẩn. Người duyệt đọc theo nhóm và xoá phiếu sau khi xử lý. |
+| `cityQuota/{uid}` | `windowStart, count, lastLandmarkId, lastHistoryId, updatedAt`. Tối đa 10 tư liệu mỗi 24 giờ, tăng trong cùng lệnh ghi tạo tư liệu. |
+
+Vòng đời một tư liệu:
+
+- **Gửi**: app chép ảnh chọn từ máy ra file tạm (`newImageDraft`), vẽ lại thành JPEG mới trong `filesDir/city/<uid>/` (giữ tỉ lệ, cạnh dài ≤ 1600, không còn EXIF/GPS). Nháp nằm trong Room riêng `city.db` (không đổi `LokapDatabase`), lọc theo `ownerUid`. Khi gửi, ảnh lên Cloudinary ở `lokap/history/<uid>/<historyId>`, rồi một giao dịch ghi tư liệu `pending, version 1` cùng hạn mức. Bài đăng gốc (nếu có) không đổi.
+- **Duyệt**: chỉ người có `reviewers/{uid}`, không duyệt tư liệu của mình. Lệnh duyệt ghi `reviewedVersion` = phiên bản đang xem; rules ép bằng `version` hiện tại nên tác giả vừa gửi bản mới thì lệnh duyệt bản cũ bị từ chối. `needs_info` phải có `reviewNote`.
+- **Bổ sung**: chỉ từ `needs_info`, tác giả sửa năm, nguồn, câu chuyện…, `version + 1`, về lại `pending`. Không đổi được ảnh (đổi ảnh thì góp tư liệu mới).
+- **Đã duyệt**: tác giả không sửa được nữa, chỉ rút được.
+- **Rút**: tác giả rút bất cứ lúc nào; người duyệt ẩn phải ghi lý do. Trạng thái cuối, không quay lại.
+
+Ai đọc được (`match /{path=**}/history/{historyId}`, áp cả cho truy vấn nhóm):
+
+- Đã duyệt: ai đăng nhập cũng đọc, trừ người bị chặn hai phía khi mở một tư liệu (`get`). Truy vấn danh sách không kiểm được chặn theo từng tác giả nên app lọc lại theo `SocialGraph.excludedUserIds`.
+- Chờ duyệt, cần bổ sung, đã rút: chỉ tác giả và người duyệt. Đã rút thì người ngoài bị từ chối ngay, kể cả khi mở từ liên kết cũ.
+- Thanh năm, bìa theo năm, so sánh và số đếm chỉ tính tư liệu đã duyệt (`TimeMap` trong `domain/city`). Năm trống hiện "Chưa có ảnh năm …" và gợi ý năm gần nhất, không lấy ảnh năm khác bù vào. Ảnh "Chưa rõ năm" ở nhóm riêng. Tải tối đa 200 tư liệu, nhiều hơn thì hiện "200+".
+
+Index: `history (status, submittedAt)` phạm vi COLLECTION_GROUP cho hàng chờ, `fieldOverrides` cho `history.authorId` phạm vi COLLECTION_GROUP cho "Tư liệu của tôi" (giống `comments.authorId`).
+
+Relay `sign-upload` nhận thêm `kind: history` và `kind: reshoot` (public_id là UUID bỏ gạch). Chưa deploy relay thì bản có relay sẽ báo "yêu cầu không hợp lệ" khi gửi tư liệu; chế độ Firebase Emulator dùng preset Unsigned như ảnh bài.
+
+Để sau: xoá tư liệu, phiếu báo sai và `cityQuota` khi xoá tài khoản (chờ Chuyến đi 2c gộp `account-deletion.js`); thông báo kết quả duyệt; làm mờ khuôn mặt hoặc biển số trong ảnh trước khi công khai.

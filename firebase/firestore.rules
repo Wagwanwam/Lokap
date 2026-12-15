@@ -1014,8 +1014,168 @@ service cloud.firestore {
     }
     // ===== HẾT KHU COLLAB =====
 
-    // ===== BẮT ĐẦU KHU THÀNH PHỐ (Codex: history, reviewers) =====
-    // Test: tests/city.rules.test.js
+    // ===== BẮT ĐẦU KHU THÀNH PHỐ (Claude: history, reviewers, historyReports, cityQuota) =====
+    // Test: tests/city.rules.test.js. Tên subcollection `history` dành riêng cho tư liệu địa danh:
+    // luật nhóm /{path=**}/history bên dưới áp cho mọi `history` trong database.
+
+    // Người duyệt tạo tay trên Console (reviewers/{uid}). Mỗi người chỉ đọc được document của chính mình.
+    function isReviewer() {
+      return signedIn() && exists(docPath('reviewers', uid()));
+    }
+    match /reviewers/{reviewerId} {
+      allow get: if signedIn() && reviewerId == uid();
+    }
+
+    function cityText(v, max) { return v is string && v.size() <= max; }
+    function cityFilled(v, max) { return cityText(v, max) && v.size() > 0; }
+    function cityOptional(v, max) { return v == null || cityText(v, max); }
+    function historyPath(landmarkId, historyId) {
+      return /databases/$(database)/documents/landmarks/$(landmarkId)/history/$(historyId);
+    }
+
+    // Năm do người góp nhập: chính xác, khoảng một năm, một khoảng năm (≤ 50 năm) hoặc chưa rõ.
+    // Không có năm sau năm hiện tại theo giờ server.
+    function validHistoryYears(d) {
+      return (d.yearKind == 'unknown' && d.yearFrom == null && d.yearTo == null)
+        || (d.yearKind in ['exact', 'approx'] && d.yearFrom is int && d.yearTo == d.yearFrom
+            && d.yearFrom >= 1800 && d.yearFrom <= request.time.year())
+        || (d.yearKind == 'range' && d.yearFrom is int && d.yearTo is int && d.yearFrom >= 1800
+            && d.yearFrom < d.yearTo && d.yearTo <= request.time.year() && d.yearTo - d.yearFrom <= 50);
+    }
+
+    // Phần tác giả nhập được, lúc gửi lần đầu và lúc bổ sung. Không có trường vị trí nào.
+    function validHistoryContent(d) {
+      return validHistoryYears(d)
+        && cityText(d.angle, 60) && cityText(d.story, 500)
+        && cityOptional(d.originalAuthor, 100) && cityFilled(d.source, 200)
+        && d.edition in ['original', 'restored', 'colorized']
+        && d.allowReshoot is bool;
+    }
+
+    function historyKeys() {
+      return ['landmarkId', 'authorId', 'author', 'imageUrl', 'imagePublicId', 'yearKind', 'yearFrom', 'yearTo',
+              'angle', 'story', 'originalAuthor', 'source', 'edition', 'allowReshoot', 'status', 'version',
+              'reviewedVersion', 'reviewNote', 'reviewedBy', 'reviewedAt', 'submittedAt', 'updatedAt',
+              'withdrawnBy', 'withdrawReason'];
+    }
+
+    // Đọc tư liệu, kể cả truy vấn nhóm (hàng chờ duyệt, "Tư liệu của tôi", xoá tài khoản).
+    // Đã duyệt: ai đăng nhập cũng đọc. Còn lại chỉ tác giả và người duyệt. Đã rút thì người ngoài bị từ chối ngay,
+    // kể cả khi mở từ liên kết cũ. Truy vấn danh sách không kiểm được chặn theo từng tác giả: app lọc lại.
+    match /{path=**}/history/{historyId} {
+      allow get: if signedIn() && (resource.data.authorId == uid() || isReviewer()
+        || (resource.data.status == 'approved' && !blockedEitherWay(uid(), resource.data.authorId)));
+      allow list: if signedIn()
+        && (resource.data.authorId == uid() || resource.data.status == 'approved' || isReviewer());
+    }
+
+    // Phiếu báo sai của tư liệu đã duyệt: người duyệt đọc theo nhóm để xử lý.
+    match /{path=**}/historyReports/{reporterId} {
+      allow list: if isReviewer();
+    }
+
+    match /landmarks/{landmarkId}/history/{historyId} {
+      function landmarkActive() {
+        return exists(docPath('landmarks', landmarkId))
+          && get(docPath('landmarks', landmarkId)).data.status == 'active';
+      }
+
+      // Gửi duyệt: bản sao riêng trong thư mục của tác giả, đúng id document; không lần ngược về bài gốc.
+      function validNewHistory(d) {
+        return d.keys().hasOnly(historyKeys()) && d.keys().hasAll(historyKeys())
+          && d.landmarkId == landmarkId
+          && d.authorId == uid() && authorMatchesProfile(d.author)
+          && d.imagePublicId == 'lokap/history/' + uid() + '/' + historyId
+          && d.imageUrl is string
+          && d.imageUrl.matches('^https://res[.]cloudinary[.]com/[A-Za-z0-9_-]+/image/upload/(v[0-9]+/)?'
+               + d.imagePublicId + '[.]jpg$')
+          && validHistoryContent(d)
+          && d.status == 'pending' && d.version == 1
+          && d.reviewedVersion == null && d.reviewNote == null && d.reviewedBy == null && d.reviewedAt == null
+          && d.withdrawnBy == null && d.withdrawReason == null
+          && d.submittedAt == request.time && d.updatedAt == request.time;
+      }
+
+      // Hạn mức gửi trong cùng lệnh ghi (cityQuota).
+      function quotaCounted() {
+        let q = getAfter(docPath('cityQuota', uid())).data;
+        return q.lastLandmarkId == landmarkId && q.lastHistoryId == historyId && q.updatedAt == request.time;
+      }
+
+      // Người duyệt quyết định đúng phiên bản đã xem: reviewedVersion phải bằng version hiện tại,
+      // tác giả kịp gửi bản mới thì lệnh duyệt bản cũ bị từ chối. Không tự duyệt tư liệu của mình.
+      function reviewDecision() {
+        let d = request.resource.data;
+        return isReviewer() && resource.data.authorId != uid() && resource.data.status == 'pending'
+          && changedKeys().hasOnly(['status', 'reviewedVersion', 'reviewNote', 'reviewedBy', 'reviewedAt', 'updatedAt'])
+          && d.reviewedVersion == resource.data.version
+          && d.reviewedBy == uid() && d.reviewedAt == request.time && d.updatedAt == request.time
+          && ((d.status == 'approved' && cityOptional(d.reviewNote, 300))
+              || (d.status == 'needs_info' && cityFilled(d.reviewNote, 300)));
+      }
+
+      // Cần bổ sung → gửi lại: phiên bản mới, không đổi ảnh (đổi ảnh thì góp tư liệu mới).
+      // Đã duyệt thì tác giả chỉ rút được, không sửa được.
+      function authorResubmit() {
+        let d = request.resource.data;
+        return resource.data.authorId == uid() && resource.data.status == 'needs_info'
+          && changedKeys().hasOnly(['yearKind', 'yearFrom', 'yearTo', 'angle', 'story', 'originalAuthor', 'source',
+                                    'edition', 'allowReshoot', 'status', 'version', 'submittedAt', 'updatedAt'])
+          && validHistoryContent(d)
+          && d.status == 'pending' && d.version == resource.data.version + 1
+          && d.submittedAt == request.time && d.updatedAt == request.time;
+      }
+
+      // Rút: tác giả bất cứ lúc nào, người duyệt ẩn phải ghi lý do. Không quay lại được.
+      function withdraw() {
+        let d = request.resource.data;
+        return resource.data.status != 'withdrawn'
+          && changedKeys().hasOnly(['status', 'withdrawnBy', 'withdrawReason', 'updatedAt'])
+          && d.status == 'withdrawn' && d.withdrawnBy == uid() && d.updatedAt == request.time
+          && ((resource.data.authorId == uid() && cityOptional(d.withdrawReason, 300))
+              || (isReviewer() && cityFilled(d.withdrawReason, 300)));
+      }
+
+      allow create: if verified() && hasProfile() && historyId.matches('^[0-9a-f]{32}$')
+        && landmarkActive() && validNewHistory(request.resource.data) && quotaCounted();
+      allow update: if verified() && (reviewDecision() || authorResubmit() || withdraw());
+      // Xoá hẳn chỉ khi xoá tài khoản (app tìm bằng truy vấn nhóm theo authorId).
+      allow delete: if signedIn() && resource.data.authorId == uid();
+
+      // Báo sai: mỗi người một phiếu trên tư liệu đã duyệt của người khác. Không tự ẩn, người duyệt quyết định.
+      match /historyReports/{reporterId} {
+        allow get: if signedIn() && (reporterId == uid() || isReviewer());
+        allow create: if verified() && reporterId == uid()
+          && request.resource.data.keys().hasOnly(['landmarkId', 'historyId', 'reason', 'createdAt'])
+          && request.resource.data.landmarkId == landmarkId && request.resource.data.historyId == historyId
+          && cityFilled(request.resource.data.reason, 300)
+          && request.resource.data.createdAt == request.time
+          && get(historyPath(landmarkId, historyId)).data.status == 'approved'
+          && get(historyPath(landmarkId, historyId)).data.authorId != uid();
+        allow delete: if isReviewer();
+      }
+    }
+
+    // Hạn mức: tối đa 10 tư liệu mỗi 24 giờ một người, tăng cùng lệnh tạo tư liệu (như quota/landmarks).
+    // Chỉ xoá được cùng lệnh xoá hồ sơ.
+    match /cityQuota/{userId} {
+      allow read: if signedIn() && uid() == userId;
+      allow delete: if signedIn() && uid() == userId && !existsAfter(docPath('users', userId));
+      allow create, update: if verified() && uid() == userId
+        && request.resource.data.keys().hasOnly(['windowStart', 'count', 'lastLandmarkId', 'lastHistoryId', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && ((resource != null && resource.data.windowStart > request.time - duration.value(1, 'd')
+              && request.resource.data.windowStart == resource.data.windowStart
+              && request.resource.data.count == resource.data.count + 1)
+            || ((resource == null || resource.data.windowStart <= request.time - duration.value(1, 'd'))
+              && request.resource.data.windowStart == request.time
+              && request.resource.data.count == 1))
+        && request.resource.data.count <= 10
+        && request.resource.data.lastLandmarkId is string && request.resource.data.lastHistoryId is string
+        && !exists(historyPath(request.resource.data.lastLandmarkId, request.resource.data.lastHistoryId))
+        && getAfter(historyPath(request.resource.data.lastLandmarkId, request.resource.data.lastHistoryId))
+             .data.authorId == uid();
+    }
     // ===== HẾT KHU THÀNH PHỐ =====
   }
 }
