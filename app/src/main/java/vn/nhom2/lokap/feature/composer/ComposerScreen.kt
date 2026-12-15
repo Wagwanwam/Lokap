@@ -508,7 +508,10 @@ fun ComposerScreen(
                         lockedPublic = state.isLandmarkMode,
                         onSelectAudience = { onAction(ComposerAction.OnSelectAudience(it)) },
                         // Ảnh địa danh luôn đăng công khai; đang gửi thì không rời màn
-                        onAddToTrip = onAddToTrip.takeIf { !state.isLandmarkMode && !state.isSubmitting },
+                        onAddToTrip = onAddToTrip.takeIf {
+                            !state.isLandmarkMode && !state.isSubmitting && state.audience != Audience.DIRECT &&
+                                state.directRecipient == null && source != null
+                        },
                         modifier = Modifier.widthIn(max = FormMaxWidth).fillMaxWidth()
                     )
                     AudienceExtras(

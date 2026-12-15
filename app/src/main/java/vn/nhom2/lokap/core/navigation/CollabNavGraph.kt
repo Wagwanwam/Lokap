@@ -1,6 +1,8 @@
 package vn.nhom2.lokap.core.navigation
 
 import androidx.navigation.NavController
+import androidx.navigation.toRoute
+import vn.nhom2.lokap.feature.trip.TripDestination
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 
@@ -11,10 +13,12 @@ fun NavGraphBuilder.collabGraph(navController: NavController) {
     val back: () -> Unit = { navController.popBackStack() }
     composable<StudioHomeRoute> { PlaceholderScreen(title = "Studio", onBack = back) }
     composable<StudioBookRoute> { PlaceholderScreen(title = "Sách ảnh", onBack = back) }
-    composable<TripsRoute> { PlaceholderScreen(title = "Chuyến đi", onBack = back) }
-    composable<TripRoute> { PlaceholderScreen(title = "Chuyến đi", onBack = back) }
-    composable<TripJoinRoute> { PlaceholderScreen(title = "Tham gia chuyến đi", onBack = back) }
-    composable<TripAddPhotoRoute> { PlaceholderScreen(title = "Thêm vào chuyến đi", onBack = back) }
+    val open: (String) -> Unit = { navController.navigateSingleTop(TripRoute(it)) }
+    val join: (String) -> Unit = { navController.navigateSingleTop(TripJoinRoute(it)) }
+    composable<TripsRoute> { TripDestination(back,open,join) }
+    composable<TripRoute> { TripDestination(back,open,join,id=it.toRoute<TripRoute>().tripId) }
+    composable<TripJoinRoute> { TripDestination(back,open,join,token=it.toRoute<TripJoinRoute>().token) }
+    composable<TripAddPhotoRoute> { TripDestination(back,open,join,image=it.toRoute<TripAddPhotoRoute>().imagePath) }
     composable<TwinShotRoute> { PlaceholderScreen(title = "TwinShot", onBack = back) }
     composable<TwinShotSessionRoute> { PlaceholderScreen(title = "Buổi hẹn", onBack = back) }
 }

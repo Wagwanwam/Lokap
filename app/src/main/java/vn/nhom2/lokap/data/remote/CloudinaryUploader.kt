@@ -53,6 +53,34 @@ class CloudinaryUploader @Inject constructor(private val relay: RelayClient) {
     val isConfigured: Boolean
         get() = BuildConfig.CLOUDINARY_CLOUD_NAME.isNotBlank() && BuildConfig.CLOUDINARY_UPLOAD_PRESET.isNotBlank()
 
+    /** Ảnh nhóm luôn cần chữ ký và biên nhận ràng buộc UID. Không dùng preset Unsigned. */
+    suspend fun uploadTripImage(
+        file: File, uid: String, tripId: String, joinId: String, intakeId: String,
+        stageId: String, mediaId: String, sessionMatches: () -> Boolean
+    ): UploadedImage {
+        check(relay.isEnabled && sessionMatches()) { "Chưa thể xác minh quyền tải ảnh" }
+        val body = buildJsonObject {
+            put("uid", uid)
+            put("tripId", tripId)
+            put("joinId", joinId)
+            put("intakeId", intakeId)
+            put("stageId", stageId)
+            put("mediaId", mediaId)
+        }.toString()
+        val path = "/api/sign-trip-upload"
+        val first = relay.post(path, body)
+        val reply = if (first.code == 401 && sessionMatches()) relay.post(path, body, refreshToken = true) else first
+        check(reply.code == 200) { if (reply.code == 403) "Bạn không còn quyền góp ảnh" else "Chưa thể ký ảnh chuyến đi" }
+        val sig = checkNotNull(reply.body.toSignature())
+        check(sig.folder == "lokap/trips/$tripId" && sig.publicId == mediaId &&
+            sig.cloudName == BuildConfig.CLOUDINARY_CLOUD_NAME && sessionMatches())
+        val result = signedUpload(file, sig)
+        check(sessionMatches() && result.publicId == "${sig.folder}/$mediaId" &&
+            result.url.startsWith("https://res.cloudinary.com/${sig.cloudName}/image/upload/") &&
+            result.url.endsWith("/${result.publicId}.jpg"))
+        return result
+    }
+
     suspend fun uploadPostImage(file: File, authorId: String, postId: String): UploadedImage =
         upload(file, kind = "post", folder = "lokap/posts/$authorId", publicId = postId)
 

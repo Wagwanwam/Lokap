@@ -503,7 +503,7 @@ private fun CameraPermissionPrompt(
 }
 
 @Composable
-private fun QrCameraPreview(
+internal fun QrCameraPreview(
     torchOn: Boolean,
     isScanning: Boolean,
     onTorchAvailable: (Boolean) -> Unit,
